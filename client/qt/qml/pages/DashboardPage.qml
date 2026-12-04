@@ -67,6 +67,76 @@ Flickable {
         : (root.futuresSelected ? root.account.futuresUnrealised
                                 : (root.cfdSelected ? root.account.cfdUnrealised : 0.0))
 
+    // -- Portfolio KPIs across every present leg ---------------------------
+    //
+    // CFD balances are denominated in USD while the futures/spot legs use
+    // USDT; the engine reports both as numbers and the operator watches them
+    // side by side, so the summary treats 1 USD ~= 1 USDT and labels the
+    // figure as approximate. The per-market tiles below stay authoritative.
+    readonly property bool anyAccountPresent: root.account
+        ? (root.account.spotPresent || root.account.cfdPresent
+           || root.account.futuresPresent)
+        : false
+    readonly property double totalEquity: !root.account ? 0.0
+        : (root.account.spotPresent ? root.account.spotTotal : 0.0)
+          + (root.account.cfdPresent ? root.account.cfdTotal : 0.0)
+          + (root.account.futuresPresent ? root.account.futuresTotal : 0.0)
+    readonly property double totalUnrealised: !root.account ? 0.0
+        : (root.account.cfdPresent ? root.account.cfdUnrealised : 0.0)
+          + (root.account.futuresPresent ? root.account.futuresUnrealised : 0.0)
+    readonly property double totalMargin: !root.account ? 0.0
+        : (root.account.cfdPresent ? root.account.cfdMargin : 0.0)
+          + (root.account.futuresPresent
+             ? root.account.futuresPositionMargin + root.account.futuresOrderMargin
+             : 0.0)
+
+    /// One-shot fallback: when the saved tab has no rows but the engine's
+    /// active market does, show the market the engine is actually trading.
+    property bool marketFallbackDone: false
+
+    function applyMarketFallback() {
+        if (root.marketFallbackDone || !root.controller) {
+            return
+        }
+        if (root.controller.connectionState !== EngineController.Ready) {
+            return
+        }
+
+        // Wait for at least one positions/orders reply. get_status normally
+        // answers before the REST socket, and latching on that first event
+        // consumed the one-shot while both counts were still zero.
+        if (root.controller.lastPositionsMs <= 0
+            && root.controller.lastOrdersMs <= 0) {
+            return
+        }
+
+        const active = root.controller.activeMarket
+        const activeIndex = root.markets.indexOf(active)
+        if (activeIndex < 0 || activeIndex === root.marketIndex) {
+            root.marketFallbackDone = true
+            return
+        }
+        const currentCount = root.positionCount + root.orderCount
+        const activeModelPositions = [root.controller.spotPositions,
+                                      root.controller.cfdPositions,
+                                      root.controller.futuresPositions][activeIndex]
+        const activeModelOrders = [root.controller.spotOrders,
+                                   root.controller.cfdOrders,
+                                   root.controller.futuresOrders][activeIndex]
+        const activeCount = (activeModelPositions ? activeModelPositions.count : 0)
+                            + (activeModelOrders ? activeModelOrders.count : 0)
+        if (0 === currentCount && activeCount > 0) {
+            dashboardSettings.market = active
+        }
+        root.marketFallbackDone = true
+    }
+
+    Connections {
+        target: root.controller
+        function onStatusChanged() { root.applyMarketFallback() }
+        function onPositionsSummaryChanged() { root.applyMarketFallback() }
+    }
+
     function modelForMarket(spotModel, cfdModel, futuresModel) {
         if (root.spotSelected) {
             return spotModel
@@ -127,37 +197,142 @@ Flickable {
         width: root.width - 2 * Style.pad
         spacing: Style.gap
 
-        // -- Engine-wide tiles (independent of the selected market) ----------
+        PageHeader {
+            Layout.fillWidth: true
+            title: qsTr("Dashboard")
+            subtitle: qsTr("Balances, positions and orders by market")
+            badges: root.controller
+                    ? ([]).concat(
+                        root.controller.mode.length > 0
+                        ? [ { text: root.controller.mode.toUpperCase(),
+                              tone: root.controller.mode } ] : [],
+                        root.controller.activeMarket.length > 0
+                        ? [ { text: qsTr("Active %1").arg(
+                                root.controller.activeMarket),
+                              tone: "neutral" } ] : [])
+                    : []
+
+            FreshnessLabel {
+                lastUpdatedMs: root.controller
+                               ? root.controller.lastPositionsMs : 0
+                prefix: qsTr("positions")
+            }
+
+            // The money tiles come from get_account on a separate, slow
+            // socket with a 120 s timeout. Without its own age the operator
+            // could see fresh positions stamped next to frozen balances.
+            FreshnessLabel {
+                lastUpdatedMs: root.controller
+                               ? root.controller.lastAccountMs : 0
+                prefix: qsTr("balances")
+                warningAfterMs: 15000
+            }
+
+            MacButton {
+                text: qsTr("Refresh")
+                onClicked: if (root.controller) root.controller.refreshAll()
+            }
+        }
+
+        // -- Portfolio KPIs (all legs, present-only) -------------------------
+        //
+        // The old first row answered engine questions (uptime, network,
+        // strategy count) before financial ones. Equity, PnL, open positions
+        // and margin are now the first numbers on the page; engine telemetry
+        // moved into the collapsed Engine card below.
         GridLayout {
             Layout.fillWidth: true
-            columns: 4
+            // Two columns at the 860 px minimum keep the money figures
+            // readable; four tiles of ~150 px clipped the value text.
+            columns: root.width < 760 ? 2 : 4
             columnSpacing: Style.gap
             rowSpacing: Style.gap
 
             MetricTile {
+                Layout.fillWidth: true
+                label: qsTr("Total equity (approx.)")
+                present: root.anyAccountPresent
+                value: root.anyAccountPresent
+                       ? "≈ %1 USDT".arg(Format.money(root.totalEquity)) : "—"
+            }
+
+            MetricTile {
+                Layout.fillWidth: true
+                label: qsTr("Unrealised PnL")
+                present: root.anyAccountPresent
+                value: root.anyAccountPresent
+                       ? Format.signed(root.totalUnrealised) : "—"
+                valueColor: root.totalUnrealised >= 0 ? Style.upColor
+                                                      : Style.downColor
+            }
+
+            MetricTile {
+                Layout.fillWidth: true
                 label: qsTr("Open positions")
-                value: root.controller ? String(root.controller.openPositions) : "—"
+                // openPositions defaults to 0; without a presence flag the
+                // row would assert a flat book before the first status reply.
+                present: root.controller && root.controller.lastStatusMs > 0
+                value: present
+                       ? String(root.controller.openPositions) : Format.dash
             }
 
             MetricTile {
-                label: qsTr("Strategies")
-                value: root.controller
-                       ? "%1 / %2".arg(root.controller.strategiesRunning)
-                                    .arg(root.controller.strategiesTotal)
-                       : "—"
+                Layout.fillWidth: true
+                label: qsTr("Margin used")
+                present: root.anyAccountPresent
+                value: root.anyAccountPresent
+                       ? Format.money(root.totalMargin) : "—"
             }
+        }
 
-            MetricTile {
-                label: qsTr("Network")
-                value: root.controller ? root.controller.network : "—"
-                valueColor: Style.accent
-            }
+        // -- Engine telemetry, collapsed -------------------------------------
+        SectionCard {
+            Layout.fillWidth: true
+            title: qsTr("Engine")
+            subtitle: root.controller && root.controller.engineVersion.length > 0
+                      ? qsTr("v%1 · %2 · uptime %3 min")
+                            .arg(root.controller.engineVersion)
+                            .arg(root.controller.network)
+                            .arg(Math.round(root.controller.engineUptimeSec / 60))
+                      : qsTr("waiting for the first status reply")
+            collapsible: true
+            expanded: false
 
-            MetricTile {
-                label: qsTr("Uptime")
-                value: root.controller
-                       ? qsTr("%1 min").arg(Math.round(root.controller.engineUptimeSec / 60))
-                       : "—"
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 4
+                columnSpacing: Style.gap
+                rowSpacing: Style.gap
+
+                MetricTile {
+                    Layout.fillWidth: true
+                    label: qsTr("Open positions")
+                    value: root.controller ? String(root.controller.openPositions) : "—"
+                }
+
+                MetricTile {
+                    Layout.fillWidth: true
+                    label: qsTr("Strategies")
+                    value: root.controller
+                           ? "%1 / %2".arg(root.controller.strategiesRunning)
+                                        .arg(root.controller.strategiesTotal)
+                           : "—"
+                }
+
+                MetricTile {
+                    Layout.fillWidth: true
+                    label: qsTr("Network")
+                    value: root.controller ? root.controller.network : "—"
+                    valueColor: Style.accent
+                }
+
+                MetricTile {
+                    Layout.fillWidth: true
+                    label: qsTr("Uptime")
+                    value: root.controller
+                           ? qsTr("%1 min").arg(Math.round(root.controller.engineUptimeSec / 60))
+                           : "—"
+                }
             }
         }
 
@@ -165,17 +340,18 @@ Flickable {
         // The 2026-11-27 audit's account identity, made visible: every leg must
         // satisfy cash + locked == deposits + realized - fees. A non-zero
         // residual turns red instead of silently drifting.
-        Rectangle {
+        SectionCard {
             id: ledgerCard
             Layout.fillWidth: true
             visible: root.controller && root.controller.simulated
                      && root.controller.paperLedger
                      && root.controller.paperLedger.legs !== undefined
-            implicitHeight: ledgerColumn.implicitHeight + 2 * Style.pad
-            radius: Style.radius
-            color: Style.contentBackground
-            border.width: 1
-            border.color: Style.separator
+            title: qsTr("Paper ledger · reconciliation")
+            subtitle: ledgerCard.ledger.identity_ok
+                      ? qsTr("identity holds")
+                      : qsTr("residual detected")
+            collapsible: true
+            expanded: false
 
             readonly property var ledger: root.controller
                 ? root.controller.paperLedger : ({})
@@ -183,31 +359,8 @@ Flickable {
 
             ColumnLayout {
                 id: ledgerColumn
-                anchors.fill: parent
-                anchors.margins: Style.pad
+                Layout.fillWidth: true
                 spacing: Style.gapSmall
-
-                RowLayout {
-                    Layout.fillWidth: true
-
-                    SelectableText {
-                        text: qsTr("Paper ledger · reconciliation")
-                        color: Style.text
-                        font.pixelSize: 13
-                        font.bold: true
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    SelectableText {
-                        text: ledgerCard.ledger.identity_ok
-                              ? qsTr("identity holds")
-                              : qsTr("residual detected")
-                        color: ledgerCard.ledger.identity_ok
-                               ? Style.success : Style.danger
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-                }
 
                 RowLayout {
                     Layout.fillWidth: true

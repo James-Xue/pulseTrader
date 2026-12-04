@@ -8,15 +8,34 @@ import Pulse.Client
 /// The connection itself is configured on the profile page before the engine
 /// starts; this page only reports it and offers a clean shutdown (stop the
 /// engine process, detach the sockets, wipe the vault key).
-ColumnLayout {
+Flickable {
     id: root
 
     property var controller
     property var account
     property var launcher
     property var dataServer
+    /// The profile page owns connectRequested; sign-out and the engine
+    /// switch go through it so the shell latch is always released.
+    property var profile
 
+    // The page content is taller than the 521 px viewport at the minimum
+    // window; without a scroll container the action row (switch engine /
+    // sign out) lands below the window edge and cannot be reached.
+    contentWidth: width
+    contentHeight: content.implicitHeight
+    clip: true
+
+    ColumnLayout {
+    id: content
+    width: root.width
     spacing: Style.gap
+
+    PageHeader {
+        Layout.fillWidth: true
+        title: qsTr("Settings")
+        subtitle: qsTr("Connection, data endpoints and display preferences")
+    }
 
     // The spot-holdings preference is owned by EngineController (persisted as
     // [dashboard] spotHoldings) so the Dashboard switch and this page stay in
@@ -48,19 +67,42 @@ ColumnLayout {
 
         SelectableText { text: qsTr("Engine process"); color: Style.secondaryText; font.pixelSize: 12 }
         SelectableText {
-            text: root.launcher && root.launcher.running ? qsTr("running") : qsTr("stopped")
-            color: root.launcher && root.launcher.running ? Style.success : Style.secondaryText
+            // In paper mode no local process is launched: the client attaches
+            // to the team's engine. Reporting "stopped" there was technically
+            // true and practically misleading.
+            text: root.controller && root.controller.paperMode
+                  ? (root.controller.connectionState === EngineController.Ready
+                     ? qsTr("attached to the paper engine")
+                     : qsTr("paper engine not attached"))
+                  : (root.launcher && root.launcher.running
+                     ? qsTr("running") : qsTr("stopped"))
+            color: root.controller
+                   && root.controller.connectionState === EngineController.Ready
+                   ? Style.success
+                   : (root.launcher && root.launcher.running
+                      ? Style.success : Style.secondaryText)
             font.pixelSize: 13
         }
 
         SelectableText { text: qsTr("Control socket"); color: Style.secondaryText; font.pixelSize: 12 }
-        SelectableText {
-            text: qsTr("State: %1").arg(root.controller
-                  ? (root.controller.connectionState === EngineController.Ready
-                     ? qsTr("ready") : qsTr("not ready"))
-                  : qsTr("no controller"))
-            color: Style.secondaryText
-            font.pixelSize: 13
+        RowLayout {
+            spacing: Style.gapSmall
+
+            SelectableText {
+                text: qsTr("State: %1").arg(root.controller
+                      ? (root.controller.connectionState === EngineController.Ready
+                         ? qsTr("ready") : qsTr("not ready"))
+                      : qsTr("no controller"))
+                color: Style.secondaryText
+                font.pixelSize: 13
+            }
+
+            SelectableText {
+                visible: root.controller && root.controller.endpoint.length > 0
+                text: root.controller ? root.controller.endpoint : ""
+                color: Style.tertiaryText
+                font.pixelSize: 12
+            }
         }
     }
 
@@ -283,23 +325,69 @@ ColumnLayout {
             onToggled: if (root.controller) root.controller.setPollingEnabled(checked)
         }
 
+        SelectableText {
+            Layout.fillWidth: true
+            text: qsTr("Turning polling off freezes every page; ages in the headers keep counting so stale data stays obvious.")
+            color: Style.tertiaryText
+            font.pixelSize: Style.fontSizeSmall
+            wrapMode: TextEdit.Wrap
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.pad
+        Layout.rightMargin: Style.pad
+        spacing: Style.gap
+
         Item { Layout.fillWidth: true }
 
         MacButton {
-            text: qsTr("Stop engine & sign out")
+            text: qsTr("Switch engine…")
             onClicked: {
-                if (root.launcher) {
-                    root.launcher.stop()
+                if (root.profile) {
+                    root.profile.disconnectToProfile()
                 }
-                if (root.controller) {
-                    root.controller.disconnectFromEngine()
-                }
-                if (root.account) {
-                    root.account.signOut()
-                }
+            }
+        }
+
+        MacButton {
+            text: qsTr("Sign out…")
+            destructive: true
+            onClicked: signOutDialog.open()
+        }
+    }
+
+    /// Sign-out is irreversible enough to ask once: it stops the engine and
+    /// locks the vault. Open positions are explicitly called out because the
+    /// exchange keeps them after the client goes away.
+    ConfirmDialog {
+        id: signOutDialog
+
+        title: qsTr("Sign out?")
+        message: qsTr("This stops the local engine, detaches the sockets and locks the account vault. Open exchange positions are not closed and remain visible in the Gate app.")
+        confirmText: qsTr("Sign out")
+        destructive: true
+
+        onConfirmed: {
+            if (root.profile) {
+                root.profile.signOut()
+                return
+            }
+            // Defensive fallback for hosts that instantiate this page without
+            // a profile reference (tests, previews).
+            if (root.launcher) {
+                root.launcher.stop()
+            }
+            if (root.controller) {
+                root.controller.disconnectFromEngine()
+            }
+            if (root.account) {
+                root.account.signOut()
             }
         }
     }
 
     Item { Layout.fillHeight: true }
+    }
 }

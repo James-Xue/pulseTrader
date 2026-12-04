@@ -50,11 +50,16 @@ Dialog {
             }
             SelectableText {
                 visible: root.member.role !== "leader"
-                text: qsTr("Budget") + " "
-                      + Number(root.member.budget || 0).toFixed(0)
-                      + "  ·  " + qsTr("Risk/trade") + " "
-                      + Number(root.member.risk_per_trade || 0).toFixed(2)
-                color: Style.secondaryText
+                // Same units and precision as the Team table: the dialog used
+                // to round the budget to whole USDT while the table kept two
+                // decimals, and neither named the currency.
+                text: root.member.configured === false
+                      ? qsTr("Not in the team roster")
+                      : qsTr("Budget %1 USDT · Risk/trade %2 USDT")
+                            .arg(Format.money(root.member.budget))
+                            .arg(Format.money(root.member.risk_per_trade))
+                color: root.member.configured === false
+                       ? Style.warning : Style.secondaryText
                 font.pixelSize: Style.fontSizeSmall
             }
         }

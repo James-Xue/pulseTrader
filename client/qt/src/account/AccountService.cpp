@@ -31,25 +31,55 @@ QString profileString(const QJsonObject& payload, const char* key)
 /// Normalize the active-market watchlist: uppercase, comma/space separated,
 /// deduplicated, capped at 12 entries. Malformed tokens are dropped instead
 /// of failing the whole save; the caller rejects an empty result.
-QString normalizeWatchSymbols(const QString& input)
+///
+/// The shape rule is market-aware: spot and futures pairs are BASE_QUOTE,
+/// but Gate's TradFi CFD names are exchange-native and carry no underscore
+/// (XAUUSD, XAGUSD). Requiring '_' there rejected the product's own one-click
+/// gold preset, which is why `market` is part of the contract.
+QString normalizeWatchSymbols(const QString& input, const QString& market)
 {
     QString text = input;
     text.replace(QLatin1Char(','), QLatin1Char(' '));
 
     const QStringList parts = text.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    const bool tradfi = (QStringLiteral("cfd") == market);
     QStringList symbols;
 
     for (QString part : parts)
     {
         part = part.trimmed().toUpper();
 
-        // A Gate pair is BASE_QUOTE. Anything else would only produce
-        // SYMBOL_NOT_EXISTS noise in the engine log.
-        if (part.isEmpty() || !part.contains(QLatin1Char('_'))
-            || part.startsWith(QLatin1Char('_'))
+        if (part.isEmpty() || part.startsWith(QLatin1Char('_'))
             || part.endsWith(QLatin1Char('_')))
         {
             continue;
+        }
+
+        // 1. Spot/futures: a Gate pair is BASE_QUOTE. Anything else would only
+        //    produce SYMBOL_NOT_EXISTS noise in the engine log.
+        if (!tradfi && !part.contains(QLatin1Char('_')))
+        {
+            continue;
+        }
+
+        // 2. TradFi: the exchange names the instrument directly. Reject only
+        //    characters that cannot appear in such a name, so a typo still
+        //    fails here instead of at the engine.
+        if (tradfi)
+        {
+            bool clean = true;
+            for (const QChar character : part)
+            {
+                if (!character.isLetterOrNumber())
+                {
+                    clean = false;
+                    break;
+                }
+            }
+            if (!clean)
+            {
+                continue;
+            }
         }
 
         if (!symbols.contains(part))
@@ -254,11 +284,13 @@ bool AccountService::saveProfile(const QString& network,
 
     // 1b. The engine requires at least one symbol for its feed subscriptions;
     //     the watchlist replaces the fixed default here.
-    const QString normalizedSymbols = normalizeWatchSymbols(symbols);
+    const QString normalizedSymbols = normalizeWatchSymbols(symbols, market);
 
     if (normalizedSymbols.isEmpty())
     {
-        setError(tr("Enter at least one watch symbol, e.g. BTC_USDT."));
+        setError(QStringLiteral("cfd") == market
+                     ? tr("Enter at least one watch symbol, e.g. XAUUSD.")
+                     : tr("Enter at least one watch symbol, e.g. BTC_USDT."));
         return false;
     }
 

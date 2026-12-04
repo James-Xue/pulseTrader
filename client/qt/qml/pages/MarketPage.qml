@@ -11,6 +11,11 @@ import Pulse.Client
 /// as a QVariantList. The chart is drawn locally with Canvas, so the client
 /// stays free of charting dependencies.
 ///
+/// Feed state: the page derives an explicit idle/connecting/warming/live/
+/// stale/failed state from the stream's own flags, the last sample arrival and
+/// the controller's error. The old placeholder claimed it was collecting
+/// samples whenever `streaming` was true, including while every poll failed.
+///
 /// Layout note: the toolbar is deliberately narrow (symbol picker, market
 /// picker, period selector, Start/Stop) and the live price block lives inside
 /// the chart card. The page also has to fit the 860 px minimum window, where
@@ -42,10 +47,218 @@ ColumnLayout {
                                       ? root.stream.candles : []
     readonly property int candleCount: root.candleData.length
 
-    readonly property string lastSampleText:
-        (root.stream && root.stream.lastSampleMs > 0)
-        ? Qt.formatTime(new Date(root.stream.lastSampleMs), "hh:mm:ss")
-        : "—"
+    readonly property string lastSampleText: root.stream
+                                            ? Format.time(root.stream.lastSampleMs)
+                                            : Format.dash
+
+    // -- Feed state ---------------------------------------------------------
+    //
+    // One derived state, so every surface (header pill, chart placeholder,
+    // retry action) agrees on whether the feed is actually working:
+    // 1. idle       - never started, or the operator pressed Stop.
+    // 2. failed     - the stream carries an error; it must be shown in full.
+    // 3. connecting - streaming, but no ticker has produced a price yet.
+    // 4. stale      - a ticker arrived, but the exchange stamp or the poll
+    //                 cadence says it is older than the 5 s freshness window.
+    // 5. warming    - fresh ticks arrive, but the first candle has not closed,
+    //                 so the chart has no completed bar yet.
+    // 6. live       - fresh ticks and at least one closed candle.
+    readonly property bool hasClosedCandle: {
+        for (let i = 0; i < root.candleCount; ++i) {
+            if (root.candleData[i].closed) {
+                return true
+            }
+        }
+        return false
+    }
+
+    readonly property string feedState: {
+        if (!root.stream || !root.stream.streaming) {
+            return "idle"
+        }
+        if (root.stream.lastError.length > 0) {
+            return "failed"
+        }
+        if (!root.stream.engineReady) {
+            return "connecting"
+        }
+        if (root.stream.stale) {
+            return "stale"
+        }
+        if (!root.hasClosedCandle) {
+            return "warming"
+        }
+        return "live"
+    }
+
+    readonly property string feedLabel: {
+        if ("live" === root.feedState) {
+            return qsTr("LIVE")
+        }
+        if ("warming" === root.feedState) {
+            return qsTr("WARMING")
+        }
+        if ("connecting" === root.feedState) {
+            return qsTr("CONNECTING")
+        }
+        if ("stale" === root.feedState) {
+            return qsTr("STALE")
+        }
+        if ("failed" === root.feedState) {
+            return qsTr("FAILED")
+        }
+        return qsTr("STOPPED")
+    }
+
+    readonly property string feedTone: {
+        if ("live" === root.feedState) {
+            return "success"
+        }
+        if ("warming" === root.feedState) {
+            return "accent"
+        }
+        if ("stale" === root.feedState) {
+            return "warning"
+        }
+        if ("failed" === root.feedState) {
+            return "danger"
+        }
+        return "neutral"
+    }
+
+    /// Symbol actually plotted: the live stream once it runs, the pending
+    /// selection before that. The chart card itself does not name the
+    /// instrument, so the header must.
+    readonly property string activeSymbol: {
+        if (root.stream && root.stream.symbol.length > 0) {
+            return root.stream.symbol
+        }
+        return root.effectiveSymbol()
+    }
+
+    readonly property string activeMarketLabel: {
+        if (root.stream && root.stream.streaming) {
+            return root.stream.marketType.length > 0
+                   ? root.stream.marketType : qsTr("auto")
+        }
+        return root.marketTypeValue().length > 0
+               ? root.marketTypeValue() : qsTr("auto")
+    }
+
+    readonly property int periodSec: root.stream ? root.stream.candlePeriodSec : 10
+
+    readonly property string marketSubtitle: {
+        if (root.activeSymbol.length === 0) {
+            return qsTr("No symbol selected")
+        }
+        return qsTr("%1 · %2 candles · %3")
+                .arg(root.activeSymbol)
+                .arg(root.periodSec + "s")
+                .arg(root.activeMarketLabel)
+    }
+
+    /// Engine identity for the header pill. Before the first status reply the
+    /// controller's persisted paper flag is the only trustworthy answer; using
+    /// its `mode` default would label a paper attach as LIVE for the first
+    /// second, the exact ambiguity this redesign removes.
+    readonly property string engineModeLabel: {
+        if (!root.controller) {
+            return ""
+        }
+        if (root.controller.connectionState === EngineController.Ready) {
+            return root.controller.mode
+        }
+        return root.controller.paperMode ? "paper" : "live"
+    }
+
+    /// Mode identity plus feed state: the two facts a screenshot of this page
+    /// must never leave ambiguous.
+    readonly property var headerBadges: {
+        const badges = []
+        if (root.engineModeLabel.length > 0) {
+            badges.push({ text: root.engineModeLabel.toUpperCase(),
+                          tone: root.engineModeLabel })
+        }
+        badges.push({ text: root.feedLabel, tone: root.feedTone })
+        return badges
+    }
+
+    /// What the chart card shows when it has nothing usable to draw, mapped
+    /// onto StateView's loading/empty/error/ready vocabulary. A failure always
+    /// wins, because stale candles under an error message read as live data.
+    readonly property string overlayState: {
+        if ("failed" === root.feedState) {
+            return "error"
+        }
+        // Warming already has a forming candle, but showing the progress
+        // message until the first bar closes is the honest version of the old
+        // "collecting samples" placeholder.
+        if ("warming" === root.feedState) {
+            return "loading"
+        }
+        if (root.candleCount > 0) {
+            return "ready"
+        }
+        if ("idle" === root.feedState || "stale" === root.feedState) {
+            return "empty"
+        }
+        return "loading"
+    }
+
+    readonly property string overlayTitle: {
+        if ("failed" === root.feedState) {
+            return qsTr("Market feed failed")
+        }
+        if ("stale" === root.feedState) {
+            return qsTr("No fresh samples")
+        }
+        if ("idle" === root.feedState) {
+            return qsTr("Market feed is stopped")
+        }
+        if ("warming" === root.feedState) {
+            return qsTr("Collecting the first candle…")
+        }
+        return qsTr("Connecting to the market feed…")
+    }
+
+    readonly property string overlayMessage: {
+        if ("failed" === root.feedState) {
+            // The whole message, not the old clipped footer fragment: the
+            // difference between a bad symbol and a dead socket is exactly
+            // what the operator needs to read here.
+            return root.stream ? root.stream.lastError : ""
+        }
+        if ("stale" === root.feedState) {
+            return qsTr("The engine answers, but every sample is older than "
+                        + "the 5 s freshness window. Check the feed's clock "
+                        + "and the engine log.")
+        }
+        if ("idle" === root.feedState) {
+            if (root.effectiveSymbol().length === 0) {
+                return qsTr("Choose a symbol and press Start.")
+            }
+            if (root.controller && !root.controller.pollingEnabled) {
+                return qsTr("Polling is disabled in Settings; enable it to "
+                            + "stream the market.")
+            }
+            if (root.controller
+                && root.controller.connectionState !== EngineController.Ready) {
+                return qsTr("The engine is not connected yet. The feed starts "
+                            + "as soon as the control socket is ready.")
+            }
+            return qsTr("Press Start to stream this market.")
+        }
+        if ("warming" === root.feedState) {
+            return qsTr("Fresh ticks are arriving; the chart appears when the "
+                        + "first candle closes.")
+        }
+        if (root.controller
+            && root.controller.connectionState !== EngineController.Ready
+            && root.controller.lastError.length > 0) {
+            return root.controller.lastError
+        }
+        return qsTr("Waiting for the first ticker from the engine.")
+    }
 
     spacing: 0
 
@@ -57,33 +270,27 @@ ColumnLayout {
 
     // -- helpers ------------------------------------------------------------
 
-    /// Price formatting that keeps four decimals for liquid crypto pairs and
-    /// two for index-sized values, without a third-party formatter.
+    /// Price formatting shared by the chart, the overlay and the terminal log.
+    /// Format.price owns precision and thousands grouping, so this instrument
+    /// cannot print a different precision here than on the other pages; a
+    /// non-positive price means "no value yet" and renders as the shared dash
+    /// rather than a misleading 0.00.
     function fmtPrice(value) {
         if (!isFinite(value) || value <= 0) {
-            return "—"
+            return Format.dash
         }
-        if (value >= 1000) {
-            return value.toFixed(2)
-        }
-        if (value >= 100) {
-            return value.toFixed(3)
-        }
-        if (value >= 1) {
-            return value.toFixed(4)
-        }
-        return value.toFixed(6)
+        return Format.price(value)
     }
 
     /// One EMA value from the stream's 1-minute kline strip, or an em dash
     /// when the engine has not published enough closed bars yet.
     function emaText(period) {
         if (!root.stream || !root.stream.ema) {
-            return "—"
+            return Format.dash
         }
         const value = root.stream.ema[String(period)]
         if (!isFinite(value) || value <= 0) {
-            return "—"
+            return Format.dash
         }
         return root.fmtPrice(value)
     }
@@ -104,9 +311,8 @@ ColumnLayout {
             return
         }
 
-        const change = (root.stream.changePct >= 0 ? "+" : "")
-                       + root.stream.changePct.toFixed(2) + "%"
-        const line = root.padRight(Qt.formatTime(new Date(), "hh:mm:ss"), 9)
+        const change = Format.percent(root.stream.changePct)
+        const line = root.padRight(Format.time(Date.now()), 9)
                      + root.padRight(root.stream.symbol, 13)
                      + root.padRight(root.fmtPrice(root.stream.lastPrice), 12)
                      + root.padRight(change, 9)
@@ -155,6 +361,22 @@ ColumnLayout {
         }
     }
 
+    /// Header Refresh / failure Retry.
+    ///
+    /// Restarting with the same symbol is a cheap resume inside MarketStream:
+    /// it keeps the collected candles, clears the last error and polls again,
+    /// so a failed feed recovers without discarding the chart history.
+    function refreshStream() {
+        if (!root.stream) {
+            return
+        }
+        if (root.stream.streaming && root.stream.symbol.length > 0) {
+            root.stream.start(root.stream.symbol, root.stream.marketType)
+            return
+        }
+        root.startStream()
+    }
+
     /// Auto-start only when the page is actually on screen, the engine is
     /// Ready, polling is enabled, and the user has not pressed Stop on this
     /// visit.
@@ -178,12 +400,40 @@ ColumnLayout {
         root.stream.start(symbol, root.marketTypeValue())
     }
 
+    // -- page header ---------------------------------------------------------
+
+    PageHeader {
+        Layout.fillWidth: true
+        title: qsTr("Market")
+        subtitle: root.marketSubtitle
+        badges: root.headerBadges
+
+        FreshnessLabel {
+            lastUpdatedMs: root.stream ? root.stream.lastSampleMs : 0
+            // Match MarketStream::kStaleAfterMs: past it the feed itself calls
+            // the data stale, so the label must not keep looking healthy.
+            warningAfterMs: 5000
+            prefix: qsTr("last sample")
+        }
+
+        MacButton {
+            text: qsTr("Refresh")
+            // Starting needs a symbol and active polling; when either is
+            // missing the button would be a silent no-op.
+            enabled: root.effectiveSymbol().length > 0
+                     && (!root.controller || root.controller.pollingEnabled)
+            onClicked: root.refreshStream()
+        }
+    }
+
     // -- toolbar ------------------------------------------------------------
 
     RowLayout {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        Layout.margins: Style.pad
+        Layout.leftMargin: Style.pad
+        Layout.rightMargin: Style.pad
+        Layout.bottomMargin: Style.gap
         spacing: Style.gap
 
         MacComboBox {
@@ -467,11 +717,10 @@ ColumnLayout {
                 ctx.fillStyle = axisColor
                 ctx.textBaseline = "top"
                 ctx.textAlign = "left"
-                ctx.fillText(Qt.formatTime(new Date(candles[0].t), "hh:mm:ss"),
-                             padLeft, h - padBottom + 6)
+                ctx.fillText(Format.time(candles[0].t), padLeft,
+                             h - padBottom + 6)
                 ctx.textAlign = "right"
-                ctx.fillText(Qt.formatTime(new Date(candles[candles.length - 1].t),
-                                           "hh:mm:ss"),
+                ctx.fillText(Format.time(candles[candles.length - 1].t),
                              w - padRight, h - padBottom + 6)
             }
 
@@ -515,19 +764,32 @@ ColumnLayout {
                     font.pixelSize: Style.fontSizeSmall
                 }
                 SelectableText {
-                    text: root.stream
-                          ? ((root.stream.changePct >= 0 ? "+" : "")
-                             + root.stream.changePct.toFixed(2) + "%")
-                          : "—"
+                    text: root.stream ? Format.percent(root.stream.changePct)
+                                      : Format.dash
                     color: (root.stream && root.stream.changePct < 0)
                            ? Style.downColor : Style.upColor
                     font.pixelSize: Style.fontSizeSmall
                 }
+                // The same derived state as the header pill: the old
+                // LIVE/WAITING pair called a deliberate Stop and a dead feed
+                // by one name, so a normal idle page looked like a fault.
                 SelectableText {
-                    text: (root.stream && root.stream.engineReady && !root.stream.stale)
-                          ? "● LIVE" : "● WAITING"
-                    color: (root.stream && root.stream.engineReady && !root.stream.stale)
-                           ? Style.success : Style.warning
+                    text: "● " + root.feedLabel
+                    color: {
+                        if ("live" === root.feedState) {
+                            return Style.success
+                        }
+                        if ("failed" === root.feedState) {
+                            return Style.danger
+                        }
+                        if ("stale" === root.feedState) {
+                            return Style.warning
+                        }
+                        if ("warming" === root.feedState) {
+                            return Style.accent
+                        }
+                        return Style.secondaryText
+                    }
                     font.pixelSize: Style.fontSizeSmall
                 }
             }
@@ -550,14 +812,28 @@ ColumnLayout {
             }
         }
 
-        SelectableText {
-            anchors.centerIn: parent
-            visible: !root.terminalMode && root.candleCount === 0
-            text: (root.stream && root.stream.streaming)
-                  ? qsTr("Collecting the first 1-second samples…")
-                  : qsTr("Choose a symbol and press Start")
-            color: Style.tertiaryText
-            font.pixelSize: Style.fontSize
+        // Failure covers the chart: the candles under an error describe a
+        // feed that is no longer trusted, and the prices must not be read as
+        // live. Other states draw no candles yet, so they need no backdrop;
+        // leaving the warming chart and the live price visible is more useful
+        // than hiding the first ticks behind a full-card overlay.
+        Rectangle {
+            anchors.fill: parent
+            visible: !root.terminalMode
+                     && "error" === root.overlayState
+                     && root.candleCount > 0
+            color: Style.contentBackground
+            opacity: 0.94
+        }
+
+        StateView {
+            anchors.fill: parent
+            visible: !root.terminalMode && "ready" !== root.overlayState
+            state: root.overlayState
+            title: root.overlayTitle
+            message: root.overlayMessage
+            actionText: "failed" === root.feedState ? qsTr("Retry") : ""
+            onActionTriggered: root.refreshStream()
         }
 
         // -- discreet terminal mode ----------------------------------------
@@ -662,14 +938,10 @@ ColumnLayout {
             visible: root.stream && root.stream.streaming && root.stream.stale
         }
 
-        SelectableText {
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
-            text: root.stream ? root.stream.lastError : ""
-            color: Style.danger
-            font.pixelSize: Style.fontSizeSmall
-            horizontalAlignment: Text.AlignRight
-        }
+        // The error lives in the chart's StateView now: a full-width, wrapped
+        // message with a Retry, instead of an 11 px right-aligned string that
+        // was clipped before its first words on the minimum window.
+        Item { Layout.fillWidth: true }
 
         MacSwitch {
             text: qsTr("Raw")

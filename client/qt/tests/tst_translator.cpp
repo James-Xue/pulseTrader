@@ -68,7 +68,7 @@ void TstTranslator::startsInSavedLanguage()
     QCOMPARE(translator->language(), QStringLiteral("en"));
     // English is the source language: with no translator installed the string
     // comes back untouched.
-    QCOMPARE(QCoreApplication::translate("StatusBar", "connected"), QStringLiteral("connected"));
+    QCOMPARE(QCoreApplication::translate("StatusBar", "Connected"), QStringLiteral("Connected"));
 }
 
 void TstTranslator::switchesToChinese()
@@ -83,7 +83,7 @@ void TstTranslator::switchesToChinese()
 
     // Both a QML context and a C++ context: the catalog covers qsTr() in the
     // QML layer and tr() in AccountService/EngineLauncher alike.
-    QCOMPARE(QCoreApplication::translate("StatusBar", "connected"), QStringLiteral("已连接"));
+    QCOMPARE(QCoreApplication::translate("StatusBar", "Connected"), QStringLiteral("已连接"));
     QCOMPARE(QCoreApplication::translate("pulse::client::AccountService",
                                          "The two passwords do not match."),
              QStringLiteral("两次输入的密码不一致。"));
@@ -105,7 +105,7 @@ void TstTranslator::switchingBackRevivesSourceStrings()
     translator->setLanguage(QStringLiteral("en"));
 
     QCOMPARE(translator->language(), QStringLiteral("en"));
-    QCOMPARE(QCoreApplication::translate("StatusBar", "connected"), QStringLiteral("connected"));
+    QCOMPARE(QCoreApplication::translate("StatusBar", "Connected"), QStringLiteral("Connected"));
 }
 
 void TstTranslator::normalisesLanguageVariants()
@@ -196,10 +196,15 @@ void TstTranslator::catalogMatchesTheTsFile()
             }
             else if (xml.name() == u"translation")
             {
-                const bool unfinished = xml.attributes().value("type") == u"unfinished";
+                // lrelease drops both unfinished and vanished entries from the
+                // .qm, so the comparison below must ignore them too. A
+                // vanished entry is a string the UI no longer references
+                // (lupdate keeps it for translators, not for the runtime).
+                const auto type = xml.attributes().value("type");
+                const bool excluded = (type == u"unfinished") || (type == u"vanished");
                 translation = xml.readElementText();
 
-                if (unfinished)
+                if (excluded)
                 {
                     translation.clear();
                 }

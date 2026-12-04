@@ -221,3 +221,21 @@ target_link_libraries(tst_marketstream PRIVATE
     Qt6::Test Qt6::Core Qt6::Network)
 
 add_test(NAME marketstream COMMAND tst_marketstream)
+
+# Account profile validation: the vault is created under a temporary
+# QStandardPaths test directory, so no operator credentials are touched.
+qt_add_executable(tst_accountservice
+    tst_accountservice.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/account/AccountService.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/security/SecretStore.cpp
+)
+
+set_target_properties(tst_accountservice PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_accountservice PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+target_link_libraries(tst_accountservice PRIVATE
+    Qt6::Test Qt6::Core OpenSSL::Crypto)
+
+add_test(NAME accountservice COMMAND tst_accountservice)

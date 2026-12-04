@@ -53,6 +53,9 @@ class EngineController : public QObject
     Q_PROPERTY(double engineUptimeSec READ engineUptimeSec NOTIFY statusChanged)
     Q_PROPERTY(QString network READ network NOTIFY statusChanged)
     /// Engine mode: "live" | "testnet" | "paper" (see get_status.mode).
+    /// Empty until the first status reply, except for a paper attach where
+    /// the persisted profile already knows the answer. The UI must not guess
+    /// "live" while a testnet engine is still connecting.
     Q_PROPERTY(QString mode READ mode NOTIFY statusChanged)
     /// True when the engine runs the in-process simulated venue.
     Q_PROPERTY(bool simulated READ simulated NOTIFY statusChanged)
@@ -89,9 +92,31 @@ class EngineController : public QObject
     Q_PROPERTY(QString activeMarket READ activeMarket NOTIFY statusChanged)
     Q_PROPERTY(QStringList symbols READ symbols NOTIFY statusChanged)
     Q_PROPERTY(int openPositions READ openPositions NOTIFY statusChanged)
+    /// Sum of notional_value / unrealized_pnl across every open position.
+    /// QML cannot iterate a list model by index, and the positions page needs
+    /// a totals row, so the controller sums the raw rows once per poll.
+    Q_PROPERTY(double positionsNotional READ positionsNotional
+               NOTIFY positionsSummaryChanged)
+    Q_PROPERTY(double positionsUnrealised READ positionsUnrealised
+               NOTIFY positionsSummaryChanged)
     Q_PROPERTY(int strategiesRunning READ strategiesRunning NOTIFY statusChanged)
     Q_PROPERTY(int strategiesTotal READ strategiesTotal NOTIFY statusChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
+    /// Host:port of the control socket the controller is attached to.
+    Q_PROPERTY(QString endpoint READ endpoint NOTIFY endpointChanged)
+    /// `get_signals.aggregate` — the aggregator consensus row that used to be
+    /// discarded. Empty until the engine publishes one.
+    Q_PROPERTY(QVariantMap signalAggregate READ signalAggregate
+               NOTIFY signalAggregateChanged)
+    /// Epoch milliseconds of the last successful reply per poll kind. Pages
+    /// turn these into a live age with FreshnessLabel; 0 means "not yet".
+    Q_PROPERTY(double lastStatusMs READ lastStatusMs NOTIFY freshnessChanged)
+    Q_PROPERTY(double lastPositionsMs READ lastPositionsMs NOTIFY freshnessChanged)
+    Q_PROPERTY(double lastOrdersMs READ lastOrdersMs NOTIFY freshnessChanged)
+    Q_PROPERTY(double lastAccountMs READ lastAccountMs NOTIFY freshnessChanged)
+    Q_PROPERTY(double lastSignalsMs READ lastSignalsMs NOTIFY freshnessChanged)
+    Q_PROPERTY(double lastHistoryMs READ lastHistoryMs NOTIFY freshnessChanged)
+    Q_PROPERTY(double lastGoldMs READ lastGoldMs NOTIFY freshnessChanged)
     Q_PROPERTY(bool pollingEnabled READ pollingEnabled NOTIFY pollingEnabledChanged)
     Q_PROPERTY(bool spotHoldingsEnabled READ spotHoldingsEnabled
                NOTIFY spotHoldingsEnabledChanged)
@@ -226,9 +251,38 @@ public:
     [[nodiscard]] QString activeMarket() const { return m_activeMarket; }
     [[nodiscard]] QStringList symbols() const { return m_symbols; }
     [[nodiscard]] int openPositions() const { return m_openPositions; }
+    [[nodiscard]] double positionsNotional() const { return m_positionsNotional; }
+    [[nodiscard]] double positionsUnrealised() const
+    {
+        return m_positionsUnrealised;
+    }
     [[nodiscard]] int strategiesRunning() const { return m_strategiesRunning; }
     [[nodiscard]] int strategiesTotal() const { return m_strategiesTotal; }
     [[nodiscard]] QString lastError() const { return m_lastError; }
+    [[nodiscard]] QString endpoint() const { return m_endpoint; }
+    [[nodiscard]] QVariantMap signalAggregate() const { return m_signalAggregate; }
+    [[nodiscard]] double lastStatusMs() const { return lastSuccessMs(PollKind::Status); }
+    [[nodiscard]] double lastPositionsMs() const
+    {
+        return lastSuccessMs(PollKind::Positions);
+    }
+    [[nodiscard]] double lastOrdersMs() const { return lastSuccessMs(PollKind::Orders); }
+    [[nodiscard]] double lastAccountMs() const
+    {
+        return lastSuccessMs(PollKind::Account);
+    }
+    [[nodiscard]] double lastSignalsMs() const
+    {
+        return lastSuccessMs(PollKind::Signals);
+    }
+    [[nodiscard]] double lastHistoryMs() const
+    {
+        return lastSuccessMs(PollKind::TradeHistory);
+    }
+    [[nodiscard]] double lastGoldMs() const
+    {
+        return lastSuccessMs(PollKind::GoldTrader);
+    }
     [[nodiscard]] bool pollingEnabled() const { return m_pollingEnabled; }
     [[nodiscard]] bool spotHoldingsEnabled() const { return m_spotHoldingsEnabled; }
     [[nodiscard]] bool redUp() const { return m_redUp; }
@@ -279,7 +333,13 @@ signals:
     void paperLedgerChanged();
     void connectionStateChanged();
     void statusChanged();
+    /// Fires after each positions poll that changes the aggregate totals.
+    void positionsSummaryChanged();
     void lastErrorChanged();
+    void endpointChanged();
+    void signalAggregateChanged();
+    /// Fires when any poll kind records a successful reply.
+    void freshnessChanged();
     void pollingEnabledChanged();
     void spotHoldingsEnabledChanged();
     void redUpChanged();
@@ -331,10 +391,20 @@ private:
     void handleParamsFailure(const QString& strategyId, const RpcError& error);
     void maybeReissueParams();
     void clearStrategySelection();
-    void handleFailure(const RpcError& error);
+    void handleFailure(PollKind kind, const RpcError& error);
     void onConnectionStateChanged();
     void setLastError(const QString& message);
     void clearInFlight(PollKind kind);
+
+    /// Record a successful reply of `kind` and publish the freshness change.
+    void markFresh(PollKind kind);
+    [[nodiscard]] double lastSuccessMs(PollKind kind) const;
+    /// Recompute `lastError` from the newest outstanding per-kind error.
+    void recomputeLastError();
+    /// Drop every account-scoped row before attaching to another engine, so
+    /// one engine's positions/history can never be read under another's
+    /// header (the paper 8082 <-> mainnet 8081 switch).
+    void clearSessionData();
 
     [[nodiscard]] bool isInFlight(PollKind kind) const;
 
@@ -381,7 +451,7 @@ private:
     QString m_engineVersion;
     double m_engineUptimeSec = 0.0;
     QString m_network;
-    QString m_mode{ QStringLiteral("live") };
+    QString m_mode;
     bool m_simulated{ false };
     QVariantList m_tradeHistory;
     /// Local day filter for the history view ("" = every date). Derived from
@@ -418,14 +488,26 @@ private:
     QString m_activeMarket;
     QStringList m_symbols;
     int m_openPositions = 0;
+    double m_positionsNotional = 0.0;
+    double m_positionsUnrealised = 0.0;
     int m_strategiesRunning = 0;
     int m_strategiesTotal = 0;
     /// Last `list_strategies` payload, so selectedStrategy() can return the
     /// row without a model-row lookup.
     QJsonArray m_strategiesRaw;
     QVariantMap m_goldTrader;
+    QVariantMap m_signalAggregate;
     QString m_selectedStrategyId;
     QString m_lastError;
+    /// Target of the current connection, rendered by the chrome.
+    QString m_endpoint;
+    /// Last success time per poll kind (epoch ms). Stored as qint64 and
+    /// exposed as double because QML numbers are doubles.
+    QHash<int, qint64> m_lastSuccessMs;
+    /// Newest outstanding error per poll kind. A successful poll of one kind
+    /// clears only its own error; unrelated successes must not erase it.
+    QHash<int, QString> m_kindErrors;
+    QHash<int, qint64> m_kindErrorMs;
     bool m_pollingEnabled = true;
     bool m_spotHoldingsEnabled = true;
     bool m_redUp = true;

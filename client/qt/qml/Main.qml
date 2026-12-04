@@ -25,7 +25,13 @@ ApplicationWindow {
     minimumWidth: 860
     minimumHeight: 560
     visible: true
-    title: qsTr("pulseTrader")
+    /// The mode is part of the window identity: a capture or a screenshot of
+    /// this client should never be ambiguous about the account behind it.
+    /// Before the first status reply a live/testnet engine has no known mode,
+    /// so the suffix stays absent rather than claiming LIVE.
+    title: root.engineMode.length > 0
+           ? "pulseTrader · " + root.engineMode.toUpperCase()
+           : "pulseTrader"
     // Transparent so the rounded chrome below defines the visible shape; the
     // compositor composites the four corners away.
     color: "transparent"
@@ -51,9 +57,15 @@ ApplicationWindow {
     /// on the profile screen for the whole engine boot, and RpcClient's retry
     /// backoff briefly reports Disconnected — without the latch the shell
     /// would bounce back to the profile form between attempts.
+    ///
+    /// The latch is scoped to an UNLOCKED vault: signing out locks the vault
+    /// and must return to the login page. Previously the latch outlived
+    /// sign-out and stranded the operator on a dead dashboard with no way to
+    /// unlock again short of restarting the app.
     readonly property bool showShell: engine.autoConnect
-                                      || profile.connectRequested
-                                      || engine.connectionState !== EngineController.Disconnected
+                                      || (accounts.unlocked
+                                          && (profile.connectRequested
+                                              || engine.connectionState !== EngineController.Disconnected))
 
     EngineController {
         id: engine
@@ -67,6 +79,45 @@ ApplicationWindow {
         property: "redUp"
         value: engine.redUp
     }
+
+    /// Engine identity used by the chrome. Before the first status reply the
+    /// persisted mode is the best available answer; once the engine answers,
+    /// its own `mode` field wins (it also distinguishes testnet).
+    readonly property string engineMode: engine.connectionState === EngineController.Ready
+                                         ? engine.mode
+                                         : (engine.paperMode ? "paper" : "")
+
+    // Mode is a global design token so the sidebar selection, page-header
+    // pills and window title cannot disagree with each other.
+    Binding {
+        target: Style
+        property: "mode"
+        value: root.engineMode
+    }
+
+    /// One error surface for the three possible sources. A failed launch used
+    /// to be invisible in the shell, and each source used to overwrite the
+    /// others. Launcher wins because a dead process explains every following
+    /// socket error.
+    readonly property string bannerMessage: launcher.lastError.length > 0
+                                           ? launcher.lastError
+                                           : (accounts.lastError.length > 0
+                                              ? accounts.lastError
+                                              : engine.lastError)
+    readonly property string bannerSource: launcher.lastError.length > 0
+                                          ? qsTr("engine launcher")
+                                          : (accounts.lastError.length > 0
+                                             ? qsTr("account")
+                                             : qsTr("control socket"))
+    /// refreshAll() cannot repair a dead engine process or a vault error, so
+    /// only a control-socket failure offers Retry.
+    readonly property bool bannerCanRetry: launcher.lastError.length === 0
+                                           && accounts.lastError.length === 0
+    property string bannerTime: ""
+
+    onBannerMessageChanged: root.bannerTime = root.bannerMessage.length > 0
+                                             ? Qt.formatTime(new Date(), "hh:mm:ss")
+                                             : ""
 
     /// Local account vault and the engine process the client owns. Both are
     /// destroyed with the window, and the launcher stops the engine in its
@@ -109,6 +160,17 @@ ApplicationWindow {
         z: 100
     }
 
+    // Navigation shortcuts. The sidebar surfaces the same numbers on hover, so
+    // the keyboard path is discoverable without a separate help screen.
+    Shortcut { sequence: "Ctrl+1"; onActivated: pages.currentIndex = 0 }
+    Shortcut { sequence: "Ctrl+2"; onActivated: pages.currentIndex = 1 }
+    Shortcut { sequence: "Ctrl+3"; onActivated: pages.currentIndex = 2 }
+    Shortcut { sequence: "Ctrl+4"; onActivated: pages.currentIndex = 3 }
+    Shortcut { sequence: "Ctrl+5"; onActivated: pages.currentIndex = 4 }
+    Shortcut { sequence: "Ctrl+6"; onActivated: pages.currentIndex = 5 }
+    Shortcut { sequence: "Ctrl+7"; onActivated: pages.currentIndex = 6 }
+    Shortcut { sequence: "Ctrl+8"; onActivated: pages.currentIndex = 7 }
+
     // Hairline around the rounded chrome so the window stays defined against a
     // light wallpaper or another window. A plain Rectangle takes no input, so
     // it does not block clicks.
@@ -146,15 +208,25 @@ ApplicationWindow {
                 }
             }
 
+            // The title lives in the space left of the controls. Centring it
+            // over the whole bar let the right-aligned status cluster paint
+            // over it once the cluster grew to ~540 px.
             Text {
-                anchors.centerIn: parent
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.right: controlsRow.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
                 text: root.title
                 color: Style.secondaryText
                 font.pixelSize: Style.fontSizeSmall
                 font.weight: Font.DemiBold
+                elide: Text.ElideRight
             }
 
             Row {
+                id: controlsRow
+
                 anchors.right: parent.right
                 anchors.rightMargin: 14
                 anchors.verticalCenter: parent.verticalCenter
@@ -192,8 +264,11 @@ ApplicationWindow {
 
         ErrorBanner {
             Layout.fillWidth: true
-            message: engine.lastError
-            visible: root.showShell && engine.lastError.length > 0
+            message: root.showShell ? root.bannerMessage : ""
+            source: root.bannerSource
+            occurredAt: root.bannerTime
+            canRetry: root.bannerCanRetry
+            onRetryRequested: engine.refreshAll()
         }
 
         // -- Login, profile or shell ---------------------------------------
@@ -269,6 +344,9 @@ ApplicationWindow {
                             account: accounts
                             launcher: launcher
                             dataServer: dataServer
+                            /// Sign-out must go through the profile page's
+                            /// signOut(), the only owner of the shell latch.
+                            profile: profile
                         }
                     }
                 }
