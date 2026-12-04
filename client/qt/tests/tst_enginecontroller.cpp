@@ -37,6 +37,7 @@ private slots:
     void mergedHistoryPairsLegs();
     void historyPaginationAppendsOlderRows();
     void freshnessAndPerKindErrors();
+    void autoConnectCanBeDisabled();
 
 private:
     QTemporaryDir m_settingsDir;
@@ -990,6 +991,47 @@ void TestEngineController::freshnessAndPerKindErrors()
     QTRY_VERIFY_WITH_TIMEOUT(controller.lastError().isEmpty(), 5000);
 
     controller.disconnectFromEngine();
+}
+
+void TestEngineController::autoConnectCanBeDisabled()
+{
+    // The dual-engine dashboard creates a second controller. It must not join
+    // the PULSE_CLIENT_HOST headless path, or both controllers would race for
+    // the same endpoint. Disabling the flag before the queued auto-connect
+    // fires must leave the mirror completely silent.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    int accepted = 0;
+    QObject context;
+    connect(&server, &QTcpServer::newConnection, &context, [&server, &accepted]()
+    {
+        while (server.hasPendingConnections())
+        {
+            server.nextPendingConnection()->deleteLater();
+            ++accepted;
+        }
+    });
+
+    qputenv("PULSE_CLIENT_HOST", "127.0.0.1");
+    qputenv("PULSE_CLIENT_PORT",
+            QByteArray::number(server.serverPort()));
+
+    {
+        EngineController mirror;
+        mirror.setAutoConnectEnabled(false);
+        QTest::qWait(300);
+        QCOMPARE(accepted, 0);
+    }
+
+    {
+        EngineController primary;
+        QTRY_VERIFY_WITH_TIMEOUT(accepted > 0, 3000);
+        primary.disconnectFromEngine();
+    }
+
+    qunsetenv("PULSE_CLIENT_HOST");
+    qunsetenv("PULSE_CLIENT_PORT");
 }
 
 QTEST_MAIN(TestEngineController)

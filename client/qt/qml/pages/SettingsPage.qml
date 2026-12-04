@@ -18,6 +18,32 @@ Flickable {
     /// The profile page owns connectRequested; sign-out and the engine
     /// switch go through it so the shell latch is always released.
     property var profile
+    /// Paper process owner and the controller attached to it (the dashboard's
+    /// PAPER side).
+    property var paperLauncher
+    property var paperController
+
+    readonly property bool paperAttached: root.paperController
+        && root.paperController.connectionState === EngineController.Ready
+    readonly property bool paperConnecting: root.paperController
+        && root.paperController.connectionState === EngineController.Connecting
+    readonly property string paperStateText: root.paperAttached
+        ? qsTr("ATTACHED")
+        : (root.paperConnecting ? qsTr("CONNECTING") : qsTr("NOT RUNNING"))
+    readonly property string paperStateTone: root.paperAttached ? "success"
+        : (root.paperConnecting ? "warning" : "neutral")
+    readonly property string paperStateDetail: {
+        if (root.paperAttached) {
+            return qsTr("The dashboard PAPER card is live.")
+        }
+        if (root.paperConnecting) {
+            return qsTr("Waiting for the paper engine on 127.0.0.1:8082.")
+        }
+        if (root.paperLauncher && root.paperLauncher.running) {
+            return qsTr("Started by this client; waiting for the control socket.")
+        }
+        return qsTr("Start it here or run ./run.sh paper.")
+    }
 
     // The page content is taller than the 521 px viewport at the minimum
     // window; without a scroll container the action row (switch engine /
@@ -103,6 +129,72 @@ Flickable {
                 color: Style.tertiaryText
                 font.pixelSize: 12
             }
+        }
+    }
+
+    // -- Paper engine -------------------------------------------------------
+    //
+    // The engine side already allows a live and a paper engine to run at the
+    // same time (they take different lock files). This card owns the paper
+    // process the client can start itself and reports whether the dashboard's
+    // PAPER card is actually attached.
+    SectionCard {
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.pad
+        Layout.rightMargin: Style.pad
+
+        title: qsTr("Paper engine")
+        subtitle: qsTr("Simulated venue on 127.0.0.1:8082, beside the live engine.")
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.gapSmall
+
+            StatusPill {
+                compact: true
+                text: root.paperStateText
+                tone: root.paperStateTone
+            }
+
+            SelectableText {
+                Layout.fillWidth: true
+                text: root.paperStateDetail
+                color: Style.secondaryText
+                font.pixelSize: Style.fontSizeSmall
+                elide: Text.ElideRight
+            }
+
+            MacButton {
+                visible: !root.paperAttached && !root.paperConnecting
+                         && !(root.paperLauncher && root.paperLauncher.running)
+                text: qsTr("Start paper engine")
+                onClicked: if (root.paperLauncher) root.paperLauncher.startPaper()
+            }
+
+            MacButton {
+                visible: root.paperLauncher && root.paperLauncher.running
+                text: qsTr("Stop paper engine")
+                destructive: true
+                onClicked: if (root.paperLauncher) root.paperLauncher.stop()
+            }
+        }
+
+        SelectableText {
+            Layout.fillWidth: true
+            visible: root.paperLauncher
+                     && root.paperLauncher.lastError.length > 0
+            text: root.paperLauncher ? root.paperLauncher.lastError : ""
+            color: Style.danger
+            font.pixelSize: Style.fontSizeSmall
+            wrapMode: TextEdit.Wrap
+        }
+
+        SelectableText {
+            Layout.fillWidth: true
+            text: qsTr("Uses trading.paper.toml; live credentials are never written for it. Closing the client stops an engine it started.")
+            color: Style.tertiaryText
+            font.pixelSize: Style.fontSizeSmall
+            wrapMode: TextEdit.Wrap
         }
     }
 

@@ -72,6 +72,64 @@ ApplicationWindow {
         objectName: "engineController"
     }
 
+    /// Read-only mirror of the OTHER engine. The primary keeps its existing
+    /// paper/live behaviour; this controller attaches to the opposite port so
+    /// the dashboard can show both accounts at once. autoConnectEnabled=false
+    /// keeps it out of the PULSE_CLIENT_HOST headless path.
+    EngineController {
+        id: secondaryEngine
+        objectName: "secondaryEngineController"
+        autoConnectEnabled: false
+    }
+
+    /// Port the mirror is attached to (0 = never attached this session).
+    property int secondaryPort: 0
+
+    readonly property int livePort: 8081
+    readonly property int paperPort: 8082
+
+    /// The two sides of the dashboard's account comparison. The primary
+    /// engine is whichever mode the operator chose; the mirror is the other.
+    readonly property var liveController: engine.paperMode ? secondaryEngine
+                                                           : engine
+    readonly property var paperController: engine.paperMode ? engine
+                                                            : secondaryEngine
+
+    /// Attach the mirror once the primary is ready. Re-attaches when the
+    /// operator flips paper/live (the ports swap) and never runs in the login
+    /// or profile state.
+    function attachSecondaryEngine() {
+        if (!root.showShell) {
+            return
+        }
+        if (engine.connectionState !== EngineController.Ready) {
+            return
+        }
+
+        const port = engine.paperMode ? root.livePort : root.paperPort
+
+        if (root.secondaryPort !== port) {
+            secondaryEngine.disconnectFromEngine()
+            root.secondaryPort = port
+        }
+
+        if (secondaryEngine.connectionState === EngineController.Disconnected) {
+            secondaryEngine.connectToEngine("127.0.0.1", port, false, "")
+        }
+    }
+
+    Connections {
+        target: engine
+        function onConnectionStateChanged() { root.attachSecondaryEngine() }
+    }
+
+    onShowShellChanged: {
+        if (!root.showShell) {
+            secondaryEngine.disconnectFromEngine()
+            root.secondaryPort = 0
+        }
+    }
+
     // The Settings page toggles the red-up / green-up convention; every page
     // reads Style.upColor / downColor, so one binding flips the whole UI.
     Binding {
@@ -128,6 +186,13 @@ ApplicationWindow {
 
     EngineLauncher {
         id: launcher
+    }
+
+    /// Owns a paper engine the client starts itself. Kept separate from
+    /// `launcher` because each EngineLauncher owns at most one process, and
+    /// running live + paper together is the point of the dual dashboard.
+    EngineLauncher {
+        id: paperLauncher
     }
 
     /// Local market-data server for downstream consumers (the gold-trader
@@ -429,7 +494,11 @@ ApplicationWindow {
                         objectName: "pagesStack"
                         anchors.fill: parent
 
-                        DashboardPage { controller: engine }
+                        DashboardPage {
+                            controller: engine
+                            liveController: root.liveController
+                            paperController: root.paperController
+                        }
                         PositionsPage { controller: engine }
                         OrdersPage { controller: engine }
                         SignalsPage { controller: engine }
@@ -443,6 +512,8 @@ ApplicationWindow {
                             controller: engine
                             account: accounts
                             launcher: launcher
+                            paperLauncher: paperLauncher
+                            paperController: root.paperController
                             dataServer: dataServer
                             /// Sign-out must go through the profile page's
                             /// signOut(), the only owner of the shell latch.

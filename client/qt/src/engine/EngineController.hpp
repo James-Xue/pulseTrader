@@ -126,6 +126,12 @@ class EngineController : public QObject
     Q_PROPERTY(bool paperMode READ paperMode WRITE setPaperMode
                NOTIFY paperModeChanged)
     Q_PROPERTY(bool autoConnect READ autoConnect CONSTANT)
+    /// Lets a second controller (the dual-engine dashboard's read-only mirror)
+    /// join the object graph without also honouring PULSE_CLIENT_HOST. The
+    /// primary controller leaves this true; the mirror sets it false before
+    /// the queued auto-connect fires.
+    Q_PROPERTY(bool autoConnectEnabled READ autoConnectEnabled
+               WRITE setAutoConnectEnabled)
 
     Q_PROPERTY(pulse::client::PositionsModel* positionsModel READ positionsModel CONSTANT)
     Q_PROPERTY(pulse::client::OrdersModel* ordersModel READ ordersModel CONSTANT)
@@ -292,6 +298,14 @@ public:
     /// controller connected without waiting for the dialog. Used by smoke
     /// tests and headless runs.
     [[nodiscard]] bool autoConnect() const { return m_autoConnect; }
+    [[nodiscard]] bool autoConnectEnabled() const
+    {
+        return m_autoConnectEnabled;
+    }
+    void setAutoConnectEnabled(bool enabled)
+    {
+        m_autoConnectEnabled = enabled;
+    }
 
     [[nodiscard]] PositionsModel* positionsModel() const { return m_positionsModel; }
     [[nodiscard]] OrdersModel* ordersModel() const { return m_ordersModel; }
@@ -513,6 +527,7 @@ private:
     bool m_redUp = true;
     bool m_paperMode = false;
     bool m_autoConnect = false;
+    bool m_autoConnectEnabled = true;
 };
 
 } // namespace pulse::client

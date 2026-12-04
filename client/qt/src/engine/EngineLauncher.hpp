@@ -43,6 +43,12 @@ public:
                            const QString& proxy, const QString& symbols,
                            int port);
 
+    /// Spawn the SIMULATED engine (`pulsetrader paper --config
+    /// trading.paper.toml`) so the client can run live and paper side by
+    /// side. The profile is located next to the client or the engine binary;
+    /// no credentials are written or needed (paper mode forbids them).
+    Q_INVOKABLE bool startPaper();
+
     /// Terminate the engine (SIGTERM, then SIGKILL after five seconds) and
     /// delete the runtime config that contains the credentials.
     Q_INVOKABLE void stop();

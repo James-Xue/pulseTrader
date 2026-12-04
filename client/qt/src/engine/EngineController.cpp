@@ -260,6 +260,12 @@ EngineController::EngineController(QObject* parent)
         // Queued so the whole object graph exists before the first signal.
         QTimer::singleShot(0, this, [this, autoHost, autoPort, autoTls, autoToken]()
         {
+            // A secondary controller sets autoConnectEnabled=false at creation
+            // time so it does not race the primary for the env endpoint.
+            if (!m_autoConnectEnabled)
+            {
+                return;
+            }
             connectToEngine(autoHost, autoPort > 0 ? autoPort : 8081,
                             autoTls, autoToken);
         });
