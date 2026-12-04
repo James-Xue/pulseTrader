@@ -88,6 +88,12 @@ field and combo box already show an accent border).
   Settings, `Ctrl+1..8` shortcuts, hover shortcut hints. A header chevron
   (and `Ctrl+B`) collapses the rail to a 56 px icon-only strip; the collapsed
   state persists under `[ui] sidebarCollapsed` and the icons show tooltips.
+- **Shortcuts**: fifteen configurable actions live in `ShortcutRegistry`
+  (navigation, sidebar, next/previous page, refresh, Settings, theme and
+  language). Bindings are stored as JSON under `[shortcuts] overridesJson`;
+  Settings → Keyboard shortcuts offers Change / Reset / Reset all and a capture
+  dialog with conflict detection and a Disable option. Global shortcuts are
+  muted while capture is open so the pressed chord reaches the dialog.
 - **Status**: four honest states (Connected / Connecting / Reconnecting /
   Disconnected) plus a data-age label from the controller's
   `lastStatusMs`.

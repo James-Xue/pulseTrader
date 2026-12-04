@@ -1056,7 +1056,7 @@
         <translation>控制连接</translation>
     </message>
     <message>
-        <location filename="../qml/Main.qml" line="447" />
+        <location filename="../qml/Main.qml" line="518" />
         <source>Copied %1 chars to clipboard</source>
         <translation>已复制 %1 个字符到剪贴板</translation>
     </message>
@@ -2405,27 +2405,57 @@
         <translation>关闭轮询会冻结所有页面；页头的时间仍在累计，数据过期会一目了然。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="346" />
+        <location filename="../qml/pages/SettingsPage.qml" line="347" />
+        <source>Keyboard shortcuts</source>
+        <translation>键盘快捷键</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="348" />
+        <source>Select Change, then press the new combination. Escape cancels.</source>
+        <translation>选择「更改」，然后按下新的组合键。按 Esc 取消。</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="380" />
+        <source>Disabled</source>
+        <translation>已禁用</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="389" />
+        <source>Change</source>
+        <translation>更改</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="395" />
+        <source>Reset</source>
+        <translation>重置</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="408" />
+        <source>Reset all</source>
+        <translation>全部重置</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="423" />
         <source>Switch engine…</source>
         <translation>切换引擎…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="355" />
+        <location filename="../qml/pages/SettingsPage.qml" line="432" />
         <source>Sign out…</source>
         <translation>退出登录…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="367" />
+        <location filename="../qml/pages/SettingsPage.qml" line="448" />
         <source>Sign out?</source>
         <translation>退出登录？</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="368" />
+        <location filename="../qml/pages/SettingsPage.qml" line="449" />
         <source>This stops the local engine, detaches the sockets and locks the account vault. Open exchange positions are not closed and remain visible in the Gate app.</source>
         <translation>这会停止本地引擎、断开连接并锁定账户保险库。交易所持仓不会被平掉，仍可在 Gate App 中查看。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="369" />
+        <location filename="../qml/pages/SettingsPage.qml" line="450" />
         <source>Sign out</source>
         <translation>退出登录</translation>
     </message>
@@ -2442,6 +2472,158 @@
         <location filename="../qml/pages/SettingsPage.qml" line="296" />
         <source>Colours price direction and PnL for the Chinese convention; uncheck for green-up / red-down.</source>
         <translation>上涨/盈利显示红色、下跌/亏损显示绿色；取消勾选则相反（绿涨红跌）。</translation>
+    </message>
+</context>
+<context>
+    <name>ShortcutCaptureDialog</name>
+    <message>
+        <location filename="../qml/components/ShortcutCaptureDialog.qml" line="29" />
+        <source>Set shortcut — %1</source>
+        <translation>设置快捷键 — %1</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ShortcutCaptureDialog.qml" line="50" />
+        <source>Press the new key combination. Escape cancels.</source>
+        <translation>请按下新的组合键。按 Esc 取消。</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ShortcutCaptureDialog.qml" line="71" />
+        <source>Waiting for keys…</source>
+        <translation>等待按键…</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ShortcutCaptureDialog.qml" line="107" />
+        <source>Clear</source>
+        <translation>清除</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ShortcutCaptureDialog.qml" line="117" />
+        <source>Cancel</source>
+        <translation>取消</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ShortcutCaptureDialog.qml" line="154" />
+        <source>That key cannot be used.</source>
+        <translation>该按键不可用。</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ShortcutCaptureDialog.qml" line="166" />
+        <source>Add Ctrl, Alt or Meta, or use a function key.</source>
+        <translation>请配合 Ctrl、Alt 或 Meta 使用，或使用功能键。</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ShortcutCaptureDialog.qml" line="173" />
+        <source>%1 is already used by "%2".</source>
+        <translation>%1 已被「%2」占用。</translation>
+    </message>
+</context>
+<context>
+    <name>ShortcutRegistry</name>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="31" />
+        <location filename="../qml/ShortcutRegistry.qml" line="33" />
+        <location filename="../qml/ShortcutRegistry.qml" line="35" />
+        <location filename="../qml/ShortcutRegistry.qml" line="37" />
+        <location filename="../qml/ShortcutRegistry.qml" line="39" />
+        <location filename="../qml/ShortcutRegistry.qml" line="41" />
+        <location filename="../qml/ShortcutRegistry.qml" line="43" />
+        <location filename="../qml/ShortcutRegistry.qml" line="45" />
+        <source>Navigation</source>
+        <translation>导航</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="32" />
+        <source>Go to Dashboard</source>
+        <translation>转到仪表盘</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="34" />
+        <source>Go to Positions</source>
+        <translation>转到持仓</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="36" />
+        <source>Go to Orders</source>
+        <translation>转到订单</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="38" />
+        <source>Go to Signals</source>
+        <translation>转到信号</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="40" />
+        <source>Go to Market</source>
+        <translation>转到市场</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="42" />
+        <source>Go to Gold Traders</source>
+        <translation>转到黄金交易员</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="44" />
+        <source>Go to Team</source>
+        <translation>转到团队</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="46" />
+        <source>Go to Settings</source>
+        <translation>转到设置</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="47" />
+        <location filename="../qml/ShortcutRegistry.qml" line="49" />
+        <location filename="../qml/ShortcutRegistry.qml" line="51" />
+        <location filename="../qml/ShortcutRegistry.qml" line="55" />
+        <source>Window</source>
+        <translation>窗口</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="48" />
+        <source>Collapse or expand the sidebar</source>
+        <translation>收起或展开侧栏</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="50" />
+        <source>Next page</source>
+        <translation>下一页</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="52" />
+        <source>Previous page</source>
+        <translation>上一页</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="53" />
+        <source>Data</source>
+        <translation>数据</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="54" />
+        <source>Refresh all data</source>
+        <translation>刷新全部数据</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="56" />
+        <source>Open the Settings page</source>
+        <translation>打开设置页</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="57" />
+        <location filename="../qml/ShortcutRegistry.qml" line="59" />
+        <source>View</source>
+        <translation>视图</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="58" />
+        <source>Toggle dark mode</source>
+        <translation>切换深色模式</translation>
+    </message>
+    <message>
+        <location filename="../qml/ShortcutRegistry.qml" line="60" />
+        <source>Toggle interface language</source>
+        <translation>切换界面语言</translation>
     </message>
 </context>
 <context>
