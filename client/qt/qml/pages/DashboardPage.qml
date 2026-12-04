@@ -14,6 +14,10 @@ Flickable {
     id: root
 
     property var controller
+    /// The two sides of the comparison. Both may be connected at once; the
+    /// dashboard never switches between them, it renders both.
+    property var liveController
+    property var paperController
 
     /// Last selected tab, restored across launches.
     Settings {
@@ -67,28 +71,9 @@ Flickable {
         : (root.futuresSelected ? root.account.futuresUnrealised
                                 : (root.cfdSelected ? root.account.cfdUnrealised : 0.0))
 
-    // -- Portfolio KPIs across every present leg ---------------------------
-    //
-    // CFD balances are denominated in USD while the futures/spot legs use
-    // USDT; the engine reports both as numbers and the operator watches them
-    // side by side, so the summary treats 1 USD ~= 1 USDT and labels the
-    // figure as approximate. The per-market tiles below stay authoritative.
-    readonly property bool anyAccountPresent: root.account
-        ? (root.account.spotPresent || root.account.cfdPresent
-           || root.account.futuresPresent)
-        : false
-    readonly property double totalEquity: !root.account ? 0.0
-        : (root.account.spotPresent ? root.account.spotTotal : 0.0)
-          + (root.account.cfdPresent ? root.account.cfdTotal : 0.0)
-          + (root.account.futuresPresent ? root.account.futuresTotal : 0.0)
-    readonly property double totalUnrealised: !root.account ? 0.0
-        : (root.account.cfdPresent ? root.account.cfdUnrealised : 0.0)
-          + (root.account.futuresPresent ? root.account.futuresUnrealised : 0.0)
-    readonly property double totalMargin: !root.account ? 0.0
-        : (root.account.cfdPresent ? root.account.cfdMargin : 0.0)
-          + (root.account.futuresPresent
-             ? root.account.futuresPositionMargin + root.account.futuresOrderMargin
-             : 0.0)
+    // The cross-leg equity/PnL/margin aggregates moved into
+    // AccountSnapshotCard: the dashboard now renders one card per engine, so
+    // the same formula serves live and paper without duplication.
 
     /// One-shot fallback: when the saved tab has no rows but the engine's
     /// active market does, show the market the engine is actually trading.
@@ -234,54 +219,35 @@ Flickable {
             }
         }
 
-        // -- Portfolio KPIs (all legs, present-only) -------------------------
+        // -- Live vs paper ---------------------------------------------------
         //
-        // The old first row answered engine questions (uptime, network,
-        // strategy count) before financial ones. Equity, PnL, open positions
-        // and margin are now the first numbers on the page; engine telemetry
-        // moved into the collapsed Engine card below.
+        // The engine side has always allowed a live engine (8081) and a paper
+        // engine (8082) to run together — they take different lock files. The
+        // client used to attach to only one; now the second controller mirrors
+        // the other port and both accounts are visible at once. Dashes mean
+        // "that engine is not running", never "a flat account".
         GridLayout {
             Layout.fillWidth: true
-            // Two columns at the 860 px minimum keep the money figures
-            // readable; four tiles of ~150 px clipped the value text.
-            columns: root.width < 760 ? 2 : 4
+            columns: root.width < 760 ? 1 : 2
             columnSpacing: Style.gap
             rowSpacing: Style.gap
 
-            MetricTile {
+            AccountSnapshotCard {
                 Layout.fillWidth: true
-                label: qsTr("Total equity (approx.)")
-                present: root.anyAccountPresent
-                value: root.anyAccountPresent
-                       ? "≈ %1 USDT".arg(Format.money(root.totalEquity)) : "—"
+                controller: root.liveController
+                title: qsTr("LIVE")
+                tone: "live"
+                endpoint: "127.0.0.1:8081"
+                hint: qsTr("Start the live engine from the connection profile.")
             }
 
-            MetricTile {
+            AccountSnapshotCard {
                 Layout.fillWidth: true
-                label: qsTr("Unrealised PnL")
-                present: root.anyAccountPresent
-                value: root.anyAccountPresent
-                       ? Format.signed(root.totalUnrealised) : "—"
-                valueColor: root.totalUnrealised >= 0 ? Style.upColor
-                                                      : Style.downColor
-            }
-
-            MetricTile {
-                Layout.fillWidth: true
-                label: qsTr("Open positions")
-                // openPositions defaults to 0; without a presence flag the
-                // row would assert a flat book before the first status reply.
-                present: root.controller && root.controller.lastStatusMs > 0
-                value: present
-                       ? String(root.controller.openPositions) : Format.dash
-            }
-
-            MetricTile {
-                Layout.fillWidth: true
-                label: qsTr("Margin used")
-                present: root.anyAccountPresent
-                value: root.anyAccountPresent
-                       ? Format.money(root.totalMargin) : "—"
+                controller: root.paperController
+                title: qsTr("PAPER")
+                tone: "paper"
+                endpoint: "127.0.0.1:8082"
+                hint: qsTr("Start the paper engine from Settings or run ./run.sh paper.")
             }
         }
 
@@ -479,6 +445,32 @@ Flickable {
                     }
                 }
             }
+        }
+
+        // -- Primary engine detail -------------------------------------------
+        //
+        // Everything below this line belongs to the engine the operator
+        // connected to; the two cards above show both sides at a glance.
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Style.gapSmall
+            spacing: Style.gapSmall
+
+            SelectableText {
+                text: qsTr("Primary engine detail")
+                color: Style.text
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+
+            StatusPill {
+                compact: true
+                visible: root.controller && root.controller.mode.length > 0
+                text: root.controller ? root.controller.mode.toUpperCase() : ""
+                tone: root.controller ? root.controller.mode : "neutral"
+            }
+
+            Item { Layout.fillWidth: true }
         }
 
         // -- Market tabs -----------------------------------------------------

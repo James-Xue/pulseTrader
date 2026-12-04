@@ -106,11 +106,17 @@ field and combo box already show an accent border).
 
 ## 5. Page changes
 
-- **Dashboard**: a portfolio KPI header (total equity across present legs,
-  unrealised PnL, open positions, margin used) replaces the engine-telemetry
-  first row; engine tiles move to a compact "Engine" card; the paper-ledger
-  reconciliation becomes a collapsible card; the initial market tab falls
-  back to the engine's `active_market` when the saved tab has no rows.
+- **Dashboard**: two account cards, LIVE (8081) and PAPER (8082), show equity,
+  unrealised PnL, open positions and margin side by side. A second read-only
+  EngineController mirrors the port the primary is not using, so both engines
+  can run together (the engine takes separate lock files). Presence is
+  explicit: a stopped engine renders dashes plus a start hint. Below the cards,
+  a "Primary engine detail" section keeps the market tabs, per-market balances,
+  positions and orders; the paper-ledger reconciliation is a collapsible card
+  and the initial tab falls back to the engine's `active_market`.
+- **Settings → Paper engine**: starts/stops a simulated engine the client owns
+  (`EngineLauncher::startPaper`, `trading.paper.toml`, no live credentials) and
+  reports whether the dashboard's PAPER card is attached.
 - **Positions**: totals row, leverage / SL / TP / liquidation columns, a
   row detail dialog with copyable `position_id`, explicit states.
 - **Orders**: headline figures come from the engine's authoritative summary,

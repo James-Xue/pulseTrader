@@ -375,6 +375,119 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
     return true;
 }
 
+bool EngineLauncher::startPaper()
+{
+    // 1. One process per launcher. The live launcher and this one are
+    //    separate objects, so the operator can run both engines at once.
+    if (m_running)
+    {
+        setError(tr("The paper engine is already running."));
+        return false;
+    }
+
+    const QString binary = findEngineBinary();
+
+    if (binary.isEmpty())
+    {
+        setError(tr("Engine binary not found. Set PULSE_ENGINE_BIN or build "
+                    "apps/pulsetrader."));
+        return false;
+    }
+
+    // 2. Locate trading.paper.toml. The client normally lives in a build tree
+    //    beside the repository; walk up from both the client directory and the
+    //    engine binary so a relocated build still finds the profile.
+    const auto findPaperConfig = [](const QString& startDirectory) -> QString
+    {
+        QDir directory(startDirectory);
+
+        for (int depth = 0; depth < 6; ++depth)
+        {
+            const QString candidate =
+                directory.filePath(QStringLiteral("trading.paper.toml"));
+
+            if (QFileInfo::exists(candidate))
+            {
+                return candidate;
+            }
+
+            if (!directory.cdUp())
+            {
+                break;
+            }
+        }
+
+        return QString();
+    };
+
+    QString configPath = findPaperConfig(QCoreApplication::applicationDirPath());
+
+    if (configPath.isEmpty())
+    {
+        configPath = findPaperConfig(QFileInfo(binary).absolutePath());
+    }
+
+    if (configPath.isEmpty())
+    {
+        setError(tr("trading.paper.toml not found; start the paper engine with "
+                    "./run.sh paper."));
+        return false;
+    }
+
+    // 3. The profile's relative data/log paths are resolved against its own
+    //    directory, so the working directory must be the repository root.
+    const QString workingDirectory = QFileInfo(configPath).absolutePath();
+    const QString runtimeDir = runtimeDirectory();
+
+    m_process = new QProcess(this);
+    m_process->setProgram(binary);
+    m_process->setArguments({ QStringLiteral("paper"),
+                              QStringLiteral("--config"), configPath });
+    m_process->setWorkingDirectory(workingDirectory);
+    m_process->setStandardOutputFile(
+        runtimeDir + QStringLiteral("/paper-engine.log"), QIODevice::Append);
+    m_process->setStandardErrorFile(
+        runtimeDir + QStringLiteral("/paper-engine.log"), QIODevice::Append);
+
+#ifdef Q_OS_LINUX
+    // Same lifetime rule as the live engine: the paper engine belongs to this
+    // client and must not survive it as an orphan.
+    m_process->setChildProcessModifier([]
+    {
+        ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+
+        if (1 == ::getppid())
+        {
+            ::_exit(1);
+        }
+    });
+#endif
+
+    connect(m_process, &QProcess::finished, this,
+            [this](int exitCode, QProcess::ExitStatus)
+    {
+        onProcessFinished(exitCode);
+    });
+
+    m_process->start();
+
+    if (!m_process->waitForStarted(5000))
+    {
+        setError(tr("The paper engine failed to start: ")
+                 + m_process->errorString());
+        m_process->deleteLater();
+        m_process = nullptr;
+        return false;
+    }
+
+    m_port = 8082;
+    m_running = true;
+    m_lastError.clear();
+    emit lastErrorChanged();
+    emit runningChanged();
+    return true;
+}
+
 void EngineLauncher::stop()
 {
     if (nullptr != m_process)
