@@ -85,7 +85,9 @@ field and combo box already show an accent border).
   endpoint (`127.0.0.1:8081|8082`) moves into every page header, and the
   title bar reflects the mode colour.
 - **Sidebar**: icons, three groups (Trading, Markets, Automation) plus
-  Settings, `Ctrl+1..8` shortcuts, hover shortcut hints.
+  Settings, `Ctrl+1..8` shortcuts, hover shortcut hints. A header chevron
+  (and `Ctrl+B`) collapses the rail to a 56 px icon-only strip; the collapsed
+  state persists under `[ui] sidebarCollapsed` and the icons show tooltips.
 - **Status**: four honest states (Connected / Connecting / Reconnecting /
   Disconnected) plus a data-age label from the controller's
   `lastStatusMs`.
