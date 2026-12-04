@@ -106,5 +106,7 @@ QtObject {
     // -- Chrome -------------------------------------------------------------
     readonly property int titleBarHeight: 38
     readonly property int sidebarWidth: 208
+    /// Icon-only rail: 32 px pill inside a 12 px gutter on each side.
+    readonly property int sidebarCollapsedWidth: 56
     readonly property int rowHeight: 34
 }

@@ -147,6 +147,14 @@ ApplicationWindow {
         property bool dark: true
     }
 
+    /// Sidebar width preference, persisted under [ui] alongside the engine
+    /// mode so one INI group owns the window-level choices.
+    Settings {
+        id: uiSettings
+        category: "ui"
+        property bool sidebarCollapsed: false
+    }
+
     Connections {
         target: Style
         function onDarkChanged() { appearance.dark = Style.dark }
@@ -170,6 +178,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+6"; onActivated: pages.currentIndex = 5 }
     Shortcut { sequence: "Ctrl+7"; onActivated: pages.currentIndex = 6 }
     Shortcut { sequence: "Ctrl+8"; onActivated: pages.currentIndex = 7 }
+    /// Toggle the navigation rail; the chevron in its header does the same.
+    Shortcut {
+        sequence: "Ctrl+B"
+        onActivated: uiSettings.sidebarCollapsed = !uiSettings.sidebarCollapsed
+    }
 
     // Hairline around the rounded chrome so the window stays defined against a
     // light wallpaper or another window. A plain Rectangle takes no input, so
@@ -302,12 +315,28 @@ ApplicationWindow {
                 spacing: 0
 
                 Sidebar {
-                    Layout.preferredWidth: Style.sidebarWidth
+                    id: sidebar
+
+                    Layout.preferredWidth: sidebar.collapsed
+                                           ? Style.sidebarCollapsedWidth
+                                           : Style.sidebarWidth
                     Layout.fillHeight: true
                     // Owns the lower-left corner.
                     bottomLeftRadius: Style.windowRadius
+                    collapsed: uiSettings.sidebarCollapsed
                     currentIndex: pages.currentIndex
                     onSelected: function (index) { pages.currentIndex = index }
+                    onToggleRequested: uiSettings.sidebarCollapsed =
+                                       !uiSettings.sidebarCollapsed
+
+                    // The width animation is driven by the Layout property,
+                    // which is what the row actually reads.
+                    Behavior on Layout.preferredWidth {
+                        NumberAnimation {
+                            duration: 160
+                            easing.type: Easing.OutCubic
+                        }
+                    }
                 }
 
                 Rectangle {
