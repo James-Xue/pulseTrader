@@ -3,12 +3,14 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Pulse.Client
 
-/// Gold Traders — read-only view of the engine's XAUUSD strategy instances.
+/// Gold Traders — read-only view of the engine's XAUUSD strategy instances
+/// and of the L7 dynamic-stop supervisor that protects their CFD positions.
 ///
-/// The page answers "which gold traders exist, which one is selected, what is
-/// it configured with, and is anything attached to the data feed". v1 has no
-/// write surface: it never calls set_strategy_param, set_strategy_trading or
-/// any order method. Editing is deferred to the Gold Trader Center.
+/// The page answers "which gold traders exist, which one is selected, is the
+/// supervisor actually protecting anything, and is anything attached to the
+/// data feed". v1 has no write surface: it never calls set_strategy_param,
+/// set_strategy_trading or any order method. Editing is deferred to the Gold
+/// Trader Center.
 ///
 /// The layout is a single-column Flickable rather than master/detail: at the
 /// 860 px window floor the page is ~651 px wide, which cannot host two
@@ -30,9 +32,108 @@ Flickable {
     readonly property int hiddenCount: Math.max(0, root.totalCount - root.goldCount)
     readonly property var consumers: root.dataServer ? root.dataServer.clients : []
 
-    contentWidth: width
-    contentHeight: content.implicitHeight + 2 * Style.pad
-    clip: true
+    /// get_gold_trader payload. It is deliberately not cleared on disconnect:
+    /// the card keeps the last snapshot on screen, but every state below
+    /// classifies a disconnected engine as failed/unavailable rather than
+    /// armed, so a dropped socket can never present as live protection.
+    readonly property var gold: root.controller ? root.controller.goldTrader : ({})
+    readonly property var goldConfig: root.gold && root.gold.config ? root.gold.config : ({})
+    readonly property var goldPositions:
+        root.gold && root.gold.tracked_positions ? root.gold.tracked_positions : []
+    readonly property double goldLastMs: root.controller ? root.controller.lastGoldMs : 0
+
+    /// True whenever the REST polls may have stopped answering. Connecting is
+    /// treated like disconnected: the page has nothing fresh to guarantee yet.
+    readonly property bool offline: !root.controller
+                                    || root.controller.connectionState !== EngineController.Ready
+
+    /// Four honest supervisor states, because an `armed` boolean cannot tell
+    /// "protecting a position now" from "this was the state minutes ago":
+    /// 1. unknown  — no get_gold_trader reply yet (startup, still arming);
+    /// 2. armed    — the engine answered and the supervisor is running;
+    /// 3. disabled — the supervisor is off by configuration; `reason` says why;
+    /// 4. failed   — the socket dropped, or enabled but never armed.
+    readonly property string supervisorState: {
+        if (!root.controller || root.goldLastMs <= 0) {
+            return "unknown"
+        }
+        if (root.offline) {
+            return "failed"
+        }
+        if (root.gold && root.gold.enabled === false) {
+            return "disabled"
+        }
+        if (root.gold && root.gold.armed === true) {
+            return "armed"
+        }
+        return "failed"
+    }
+
+    readonly property string supervisorLabel: {
+        if ("armed" === root.supervisorState) {
+            return qsTr("Armed")
+        }
+        if ("disabled" === root.supervisorState) {
+            return qsTr("Disabled")
+        }
+        if ("failed" === root.supervisorState) {
+            return root.offline ? qsTr("Unavailable") : qsTr("Failed")
+        }
+        return qsTr("Waiting")
+    }
+
+    readonly property string supervisorTone: {
+        if ("armed" === root.supervisorState) {
+            return "success"
+        }
+        if ("failed" === root.supervisorState) {
+            return "danger"
+        }
+        if ("disabled" === root.supervisorState) {
+            return "warning"
+        }
+        return "neutral"
+    }
+
+    /// The engine's own explanation when it has one; otherwise a sentence that
+    /// names the state instead of leaving a bare badge.
+    readonly property string supervisorReason: {
+        if ("armed" === root.supervisorState) {
+            return ""
+        }
+        // A dropped socket outranks the last snapshot's reason: the stored
+        // text would explain a state the engine is no longer in.
+        if ("failed" === root.supervisorState && root.offline) {
+            return qsTr("The control socket is disconnected — this is the last known state.")
+        }
+        if (root.gold && root.gold.reason
+                && String(root.gold.reason).length > 0) {
+            return String(root.gold.reason)
+        }
+        if ("unknown" === root.supervisorState) {
+            return qsTr("Waiting for the first gold-trader status reply.")
+        }
+        return qsTr("The supervisor is enabled but not armed.")
+    }
+
+    /// Positions whose effective_stop is 0 or absent. The supervisor serialises
+    /// "no stop" as 0.0, which is not a price and must never be printed as one.
+    readonly property int positionsWithoutStop: {
+        let count = 0
+        for (let i = 0; i < root.goldPositions.length; ++i) {
+            if (!root.hasStop(root.goldPositions[i].effective_stop)) {
+                ++count
+            }
+        }
+        return count
+    }
+
+    /// True only for a real, positive stop price. 0 means "no stop exists",
+    /// not "stop at zero".
+    function hasStop(value) {
+        return value !== undefined && value !== null && isFinite(Number(value))
+               && Number(value) > 0
+    }
 
     /// pulse::ErrorCode values that can appear as a haltReason. The constants
     /// are duplicated here on purpose: the client never links engine code.
@@ -92,76 +193,62 @@ Flickable {
         }
     }
 
-    /// Drawdowns arrive as fractions of equity (0.05 = 5%).
+    /// The risk model reports drawdowns as fractions of equity (0.05 = 5%).
+    /// Format.percent expects an already-percentage value, so scale first and
+    /// keep the value unsigned (a drawdown is a size, not a direction).
     function fmtPct(value) {
         if (value === undefined || value === null || !isFinite(value)) {
-            return "—"
+            return Format.dash
         }
-        return (Number(value) * 100).toFixed(2) + "%"
+        return Format.fixed(Number(value) * 100, 2) + "%"
     }
 
-    function fmtMoney(value) {
-        if (value === undefined || value === null || !isFinite(value)) {
-            return "—"
-        }
-        return Number(value).toFixed(2)
+    /// USD amounts carry the unit because the same page also shows prices
+    /// (per ounce) and periods, which are unitless in the threshold grid.
+    function fmtUsd(value) {
+        return Format.has(value) ? Format.money(value) + " USD" : Format.dash
     }
 
-    /// USD amount with the "U" unit used by the gold trader thresholds.
-    function fmtU(value) {
-        if (value === undefined || value === null || !isFinite(value)) {
-            return "—"
-        }
-        return Number(value).toFixed(2) + " U"
-    }
-
-    /// Plain number without forced decimals (periods, multipliers, lots).
-    function fmtNum(value) {
-        if (value === undefined || value === null || !isFinite(value)) {
-            return "—"
-        }
-        return Number(value).toString()
-    }
-
-    /// Price with XAUUSD's two-decimal quote precision.
-    function fmtPrice(value) {
-        if (value === undefined || value === null || !isFinite(value)) {
-            return "—"
-        }
-        return Number(value).toFixed(2)
+    function fmtSignedUsd(value) {
+        return Format.has(value) ? Format.signed(value) + " USD" : Format.dash
     }
 
     function yesNo(value) {
         return value ? qsTr("Yes") : qsTr("No")
     }
 
-    ColumnLayout {
-        id: content
+    contentWidth: width
+    contentHeight: page.implicitHeight + Style.pad
+    clip: true
 
-        x: Style.pad
-        y: Style.pad
-        width: root.width - 2 * Style.pad
+    ColumnLayout {
+        id: page
+
+        x: 0
+        y: 0
+        width: root.width
         spacing: Style.gap
 
-        // -- Toolbar ---------------------------------------------------------
-        RowLayout {
+        PageHeader {
             Layout.fillWidth: true
-            spacing: Style.gap
+            title: qsTr("Gold Traders")
+            subtitle: qsTr("%1 of %2 strategies · %3 managed position(s)")
+                      .arg(Format.qty(root.goldCount))
+                      .arg(Format.qty(root.totalCount))
+                      .arg(Format.qty(root.goldPositions.length))
+            // The mode is only authoritative once get_status has answered;
+            // before that the controller holds the UI preference, which can
+            // disagree with the engine during a paper/live switch.
+            badges: root.controller && root.controller.lastStatusMs > 0
+                    && root.controller.mode.length > 0
+                    ? [ { text: root.controller.mode.toUpperCase(),
+                          tone: root.controller.mode } ]
+                    : []
 
-            SelectableText {
-                text: qsTr("Gold Traders")
-                color: Style.text
-                font.pixelSize: Style.titleSize
-                font.weight: Font.DemiBold
+            FreshnessLabel {
+                lastUpdatedMs: root.goldLastMs
+                prefix: qsTr("gold status")
             }
-
-            SelectableText {
-                text: qsTr("%1 of %2 strategies").arg(root.goldCount).arg(root.totalCount)
-                color: Style.secondaryText
-                font.pixelSize: Style.fontSizeSmall
-            }
-
-            Item { Layout.fillWidth: true }
 
             MacButton {
                 text: qsTr("Refresh")
@@ -169,765 +256,862 @@ Flickable {
             }
         }
 
-        // -- L7 dynamic stop supervisor --------------------------------------
-        //
-        // The gold trader is an L7 exit supervisor, not a StrategyBase
-        // instance, so it does not appear in the trader list below. This
-        // card is its read-only status: armed/disabled, the configured USD
-        // thresholds, and every XAUUSD CFD position it currently manages
-        // (mark, peak PnL, effective stop, exchange-side stop).
+        /// Page-level stale banner. It sits outside the dimmed body so the
+        /// reason for the dimming stays readable while the values do not.
         Rectangle {
-            id: goldCard
-
             Layout.fillWidth: true
-            implicitHeight: goldStatusColumn.implicitHeight + 2 * Style.pad
-            radius: Style.radius
-            color: Style.contentBackground
-            border.width: 1
-            border.color: Style.separator
+            Layout.leftMargin: Style.pad
+            Layout.rightMargin: Style.pad
+            visible: root.offline
+            implicitHeight: staleNote.implicitHeight + 2 * Style.gapSmall
+            radius: Style.radiusSmall
+            color: Style.warningSurface
 
-            readonly property var gold: root.controller ? root.controller.goldTrader : ({})
-            readonly property var goldConfig: gold && gold.config ? gold.config : ({})
-            readonly property var goldPositions:
-                gold && gold.tracked_positions ? gold.tracked_positions : []
-            readonly property bool armed: gold && gold.armed === true
-
-            ColumnLayout {
-                id: goldStatusColumn
+            SelectableText {
+                id: staleNote
 
                 anchors.fill: parent
-                anchors.margins: Style.pad
-                spacing: Style.gapSmall
+                anchors.margins: Style.gapSmall
+                text: qsTr("Showing the last known snapshot — the engine is not connected.")
+                color: Style.warning
+                font.pixelSize: Style.fontSizeSmall
+                wrapMode: TextEdit.Wrap
+            }
+        }
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gap
+        ColumnLayout {
+            id: body
 
+            Layout.fillWidth: true
+            Layout.leftMargin: Style.pad
+            Layout.rightMargin: Style.pad
+            spacing: Style.gap
+            // Stale data must look stale at a glance, not only after reading
+            // the supervisor badge.
+            opacity: root.offline ? 0.6 : 1.0
+
+            // -- L7 dynamic stop supervisor ----------------------------------
+            //
+            // The gold trader is an L7 exit supervisor, not a StrategyBase
+            // instance, so it does not appear in the trader list below. This
+            // card is its read-only status: the four-state supervisor badge,
+            // why it is not armed when it is not, the configured USD
+            // thresholds, and every XAUUSD CFD position it manages.
+            Rectangle {
+                id: goldCard
+
+                Layout.fillWidth: true
+                implicitHeight: goldStatusColumn.implicitHeight + 2 * Style.pad
+                radius: Style.radius
+                color: Style.contentBackground
+                border.width: 1
+                border.color: Style.separator
+
+                ColumnLayout {
+                    id: goldStatusColumn
+
+                    anchors.fill: parent
+                    anchors.margins: Style.pad
+                    spacing: Style.gapSmall
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gap
+
+                        SelectableText {
+                            text: qsTr("L7 dynamic stop")
+                            color: Style.text
+                            font.pixelSize: Style.sectionTitleSize
+                            font.weight: Font.DemiBold
+                        }
+
+                        StatusPill {
+                            text: root.supervisorLabel
+                            tone: root.supervisorTone
+                        }
+
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: qsTr("XAUUSD CFD · USD thresholds")
+                            color: Style.labelText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                    }
+
+                    // The engine's reason is free text and can be a full
+                    // sentence, so it gets its own wrapped line instead of
+                    // squeezing the header row.
                     SelectableText {
-                        text: qsTr("L7 dynamic stop")
-                        color: Style.text
-                        font.pixelSize: Style.fontSize
-                        font.weight: Font.DemiBold
+                        Layout.fillWidth: true
+                        visible: root.supervisorReason.length > 0
+                        text: root.supervisorReason
+                        color: "failed" === root.supervisorState
+                               ? Style.danger : Style.warning
+                        font.pixelSize: Style.fontSizeSmall
+                        wrapMode: TextEdit.Wrap
+                    }
+
+                    // Card-level alert: the condition the supervisor exists to
+                    // prevent is a tracked position with no effective stop.
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: root.positionsWithoutStop > 0
+                        implicitHeight: stopAlert.implicitHeight + 2 * Style.gapSmall
+                        radius: Style.radiusSmall
+                        color: Style.dangerSurface
+
+                        SelectableText {
+                            id: stopAlert
+
+                            anchors.fill: parent
+                            anchors.margins: Style.gapSmall
+                            text: 1 === root.positionsWithoutStop
+                                  ? qsTr("1 managed position has no effective stop.")
+                                  : qsTr("%1 managed positions have no effective stop.")
+                                        .arg(Format.qty(root.positionsWithoutStop))
+                            color: Style.danger
+                            font.pixelSize: Style.fontSizeSmall
+                            wrapMode: TextEdit.Wrap
+                        }
+                    }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 4
+                        columnSpacing: Style.gap
+                        rowSpacing: Style.gapSmall
+
+                        SelectableText { text: qsTr("Hard stop"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: qsTr("Break-even after"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: qsTr("Peak give-back"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: qsTr("Give-back arms"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+
+                        SelectableText {
+                            text: Format.money(root.goldConfig.hard_stop_usd)
+                            color: Style.text; font.pixelSize: Style.fontSize
+                            font.family: Style.monoFamily
+                        }
+                        SelectableText {
+                            text: Format.money(root.goldConfig.breakeven_trigger_usd)
+                            color: Style.text; font.pixelSize: Style.fontSize
+                            font.family: Style.monoFamily
+                        }
+                        SelectableText {
+                            text: Format.money(root.goldConfig.peak_drawdown_usd)
+                            color: Style.text; font.pixelSize: Style.fontSize
+                            font.family: Style.monoFamily
+                        }
+                        SelectableText {
+                            text: Format.money(root.goldConfig.peak_trail_arm_usd)
+                            color: Style.text; font.pixelSize: Style.fontSize
+                            font.family: Style.monoFamily
+                        }
+
+                        SelectableText { text: qsTr("SuperTrend"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: qsTr("ST buffer"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: qsTr("Contract volume"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: qsTr("Exchange stop"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+
+                        SelectableText {
+                            text: qsTr("%1 × %2")
+                                      .arg(Format.qty(root.goldConfig.supertrend_period))
+                                      .arg(Format.qty(root.goldConfig.supertrend_multiplier))
+                            color: Style.text; font.pixelSize: Style.fontSize
+                            font.family: Style.monoFamily
+                        }
+                        SelectableText {
+                            text: Format.money(root.goldConfig.supertrend_buffer_usd)
+                            color: Style.text; font.pixelSize: Style.fontSize
+                            font.family: Style.monoFamily
+                        }
+                        SelectableText {
+                            text: qsTr("%1 oz/lot").arg(Format.qty(root.goldConfig.contract_volume))
+                            color: Style.text; font.pixelSize: Style.fontSize
+                            font.family: Style.monoFamily
+                        }
+                        SelectableText {
+                            text: root.goldConfig.exchange_stop ? qsTr("On") : qsTr("Off")
+                            color: root.goldConfig.exchange_stop
+                                   ? Style.success : Style.secondaryText
+                            font.pixelSize: Style.fontSize
+                        }
                     }
 
                     Rectangle {
-                        implicitWidth: armedLabel.implicitWidth + 14
-                        implicitHeight: 20
-                        radius: 4
-                        color: goldCard.armed ? Style.success : Style.tertiaryText
+                        Layout.fillWidth: true
+                        implicitHeight: 1
+                        color: Style.separator
+                    }
+
+                    SelectableText {
+                        text: qsTr("Managed positions (%1)")
+                                  .arg(Format.qty(root.goldPositions.length))
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        visible: 0 === root.goldPositions.length
+                        text: qsTr("No open XAUUSD CFD position. The supervisor arms when one appears.")
+                        color: Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                        wrapMode: TextEdit.Wrap
+                    }
+
+                    Repeater {
+                        model: root.goldPositions
+
+                        delegate: ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 3
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Style.gap
+
+                                SelectableText {
+                                    Layout.fillWidth: true
+                                    text: modelData.position_id === undefined
+                                          ? "" : modelData.position_id
+                                    color: Style.text
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.weight: Font.DemiBold
+                                }
+                                SelectableText {
+                                    text: qsTr("%1 · %2 lots")
+                                              .arg(modelData.side === undefined ? "" : modelData.side)
+                                              .arg(Format.qty(modelData.quantity))
+                                    color: Style.secondaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    text: qsTr("entry %1 → %2")
+                                              .arg(Format.price(modelData.entry_price))
+                                              .arg(Format.price(modelData.mark_price))
+                                    color: Style.secondaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.family: Style.monoFamily
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Style.gap
+
+                                SelectableText {
+                                    text: qsTr("PnL")
+                                    color: Style.labelText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    text: root.fmtSignedUsd(modelData.unrealized_pnl)
+                                    color: Number(modelData.unrealized_pnl) < 0
+                                           ? Style.downColor : Style.upColor
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.family: Style.monoFamily
+                                }
+                                SelectableText {
+                                    text: qsTr("peak")
+                                    color: Style.labelText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    text: root.fmtUsd(modelData.peak_pnl)
+                                    color: Style.secondaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.family: Style.monoFamily
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                // A zero stop is "no stop", never a 0.00 price:
+                                // the unprotected case must be visible in the
+                                // warning colour, not read as a tight stop.
+                                SelectableText {
+                                    text: qsTr("stop")
+                                    color: Style.labelText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    text: root.hasStop(modelData.effective_stop)
+                                          ? Format.price(modelData.effective_stop)
+                                          : qsTr("no stop")
+                                    color: root.hasStop(modelData.effective_stop)
+                                           ? Style.text : Style.warning
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.family: Style.monoFamily
+                                }
+                                SelectableText {
+                                    text: qsTr("exchange")
+                                    color: Style.labelText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    text: root.hasStop(modelData.exchange_stop)
+                                          ? Format.price(modelData.exchange_stop)
+                                          : Format.dash
+                                    color: root.hasStop(modelData.exchange_stop)
+                                           ? Style.secondaryText : Style.warning
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.family: Style.monoFamily
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -- Trader list --------------------------------------------------
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: tradersColumn.implicitHeight + 2 * Style.pad
+                radius: Style.radius
+                color: Style.contentBackground
+                border.width: 1
+                border.color: Style.separator
+
+                ColumnLayout {
+                    id: tradersColumn
+
+                    anchors.fill: parent
+                    anchors.margins: Style.pad
+                    spacing: Style.gapSmall
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gap
 
                         SelectableText {
-                            id: armedLabel
-                            anchors.centerIn: parent
-                            text: goldCard.armed ? qsTr("Armed") : qsTr("Disabled")
-                            color: "white"
+                            text: qsTr("Engine XAUUSD strategies")
+                            color: Style.labelText
                             font.pixelSize: Style.fontSizeSmall
-                            font.weight: Font.DemiBold
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        SelectableText {
+                            visible: root.hiddenCount > 0
+                            text: qsTr("%1 non-gold hidden").arg(Format.qty(root.hiddenCount))
+                            color: Style.tertiaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gap
+
+                        SelectableText {
+                            Layout.preferredWidth: 200
+                            Layout.minimumWidth: 90
+                            text: qsTr("Instance")
+                            color: Style.labelText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 130
+                            Layout.minimumWidth: 70
+                            text: qsTr("Strategy")
+                            color: Style.labelText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 80
+                            Layout.minimumWidth: 50
+                            text: qsTr("Symbol")
+                            color: Style.labelText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 70
+                            Layout.minimumWidth: 45
+                            text: qsTr("Poll")
+                            color: Style.labelText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Repeater {
+                        model: root.controller ? root.controller.goldStrategies : 0
+
+                        delegate: Rectangle {
+                            Layout.fillWidth: true
+                            // ColumnLayout sizes children from implicitHeight /
+                            // Layout.preferredHeight; a bare `height` is ignored.
+                            Layout.preferredHeight: 44
+                            radius: Style.radius
+                            color: model.id === (root.controller
+                                                 ? root.controller.selectedStrategyId : "")
+                                   ? Style.controlBackgroundHover : "transparent"
+                            border.width: 1
+                            border.color: Style.separator
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                anchors.rightMargin: 10
+                                spacing: Style.gap
+
+                                SelectableText {
+                                    Layout.preferredWidth: 200
+                                    Layout.minimumWidth: 90
+                                    text: model.id === undefined ? "" : model.id
+                                    color: Style.text
+                                    font.pixelSize: Style.fontSize
+                                }
+                                SelectableText {
+                                    Layout.preferredWidth: 130
+                                    Layout.minimumWidth: 70
+                                    text: model.name === undefined ? "" : model.name
+                                    color: Style.secondaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    Layout.preferredWidth: 80
+                                    Layout.minimumWidth: 50
+                                    text: model.symbol === undefined ? "" : model.symbol
+                                    color: Style.secondaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    Layout.preferredWidth: 70
+                                    Layout.minimumWidth: 45
+                                    text: model.poll_interval_ms === undefined
+                                          ? "" : qsTr("%1 ms").arg(Format.qty(model.poll_interval_ms))
+                                    color: Style.secondaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.family: Style.monoFamily
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                SelectableText {
+                                    visible: model.paused === true
+                                    text: qsTr("paused")
+                                    color: Style.warning
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    visible: model.auto_trade === true
+                                    text: qsTr("auto")
+                                    color: Style.accent
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: if (root.controller) root.controller.selectStrategy(model.id)
+                            }
                         }
                     }
 
                     SelectableText {
-                        text: qsTr("XAUUSD CFD · USD thresholds")
+                        Layout.fillWidth: true
+                        visible: 0 === root.goldCount
+                        text: root.controller
+                              ? qsTr("No XAUUSD strategies on this engine.")
+                              : qsTr("Waiting for the engine.")
                         color: Style.tertiaryText
                         font.pixelSize: Style.fontSizeSmall
                     }
 
-                    Item { Layout.fillWidth: true }
+                    SelectableText {
+                        Layout.fillWidth: true
+                        visible: 0 === root.goldCount && root.controller
+                        text: qsTr("A client-launched engine configures BTC_USDT instances only.")
+                        color: Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                        wrapMode: TextEdit.Wrap
+                    }
+                }
+            }
+
+            // -- Identity & connection ----------------------------------------
+            Rectangle {
+                Layout.fillWidth: true
+                visible: root.hasSelection
+                implicitHeight: identityColumn.implicitHeight + 2 * Style.pad
+                radius: Style.radius
+                color: Style.contentBackground
+                border.width: 1
+                border.color: Style.separator
+
+                ColumnLayout {
+                    id: identityColumn
+
+                    anchors.fill: parent
+                    anchors.margins: Style.pad
+                    spacing: Style.gapSmall
 
                     SelectableText {
-                        visible: !goldCard.armed
-                        text: goldCard.gold && goldCard.gold.reason
-                              ? goldCard.gold.reason : qsTr("Not armed")
+                        text: qsTr("Identity & connection")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 2
+                        columnSpacing: Style.gap
+                        rowSpacing: Style.gap
+
+                        SelectableText { text: qsTr("Instance"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: root.selected.id === undefined ? Format.dash : root.selected.id; color: Style.text; font.pixelSize: Style.fontSize }
+
+                        SelectableText { text: qsTr("Strategy class"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: root.selected.name === undefined ? Format.dash : root.selected.name; color: Style.text; font.pixelSize: Style.fontSize }
+
+                        SelectableText { text: qsTr("Symbol"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: root.selected.symbol === undefined ? Format.dash : root.selected.symbol; color: Style.text; font.pixelSize: Style.fontSize }
+
+                        SelectableText { text: qsTr("Poll interval"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.selected.poll_interval_ms === undefined
+                                  ? Format.dash
+                                  : qsTr("%1 ms").arg(Format.qty(root.selected.poll_interval_ms))
+                            color: Style.text
+                            font.pixelSize: Style.fontSize
+                        }
+
+                        // list_strategies carries no market_type, so the market
+                        // is reported engine-wide rather than inferred per instance.
+                        SelectableText { text: qsTr("Market (engine-wide)"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.controller ? root.controller.activeMarket : Format.dash
+                            color: Style.text
+                            font.pixelSize: Style.fontSize
+                        }
+
+                        SelectableText { text: qsTr("Enabled"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: root.yesNo(root.selected.enabled === true); color: Style.text; font.pixelSize: Style.fontSize }
+
+                        SelectableText { text: qsTr("Running"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText { text: root.yesNo(root.selected.running === true); color: Style.text; font.pixelSize: Style.fontSize }
+
+                        SelectableText { text: qsTr("Paused"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.yesNo(root.selected.paused === true)
+                            color: root.selected.paused === true ? Style.warning : Style.text
+                            font.pixelSize: Style.fontSize
+                        }
+
+                        SelectableText { text: qsTr("Auto trade"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.yesNo(root.selected.auto_trade === true)
+                            color: root.selected.auto_trade === true ? Style.accent : Style.text
+                            font.pixelSize: Style.fontSize
+                        }
+
+                        SelectableText { text: qsTr("Data server"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.dataServer
+                                  ? qsTr("%1 / %2").arg(Format.qty(root.dataServer.connectedCount))
+                                                  .arg(Format.qty(root.dataServer.maxClients))
+                                  : Format.dash
+                            color: Style.text
+                            font.pixelSize: Style.fontSize
+                        }
+
+                        SelectableText { text: qsTr("Data feed"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.dataServer && root.dataServer.engineReady
+                                  ? qsTr("ready") : qsTr("waiting")
+                            color: root.dataServer && root.dataServer.engineReady
+                                   ? Style.success : Style.warning
+                            font.pixelSize: Style.fontSize
+                        }
+                    }
+
+                    SelectableText {
+                        Layout.topMargin: Style.gapSmall
+                        text: qsTr("Attached consumers")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    Column {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        visible: root.dataServer && root.dataServer.connectedCount > 0
+
+                        Repeater {
+                            model: root.consumers
+
+                            delegate: Row {
+                                required property var modelData
+                                width: parent.width
+                                spacing: Style.gap
+
+                                SelectableText {
+                                    width: 140
+                                    text: modelData.client_id
+                                    color: Style.text
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    width: 160
+                                    text: modelData.strategy && modelData.strategy.length > 0
+                                          ? modelData.strategy : qsTr("(no strategy)")
+                                    color: Style.secondaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    text: qsTr("last seen %1").arg(
+                                              Format.time(modelData.last_seen_ms))
+                                    color: Style.tertiaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                                SelectableText {
+                                    // The hello's strategy field is free text; the
+                                    // gold bot sends the instance id it consumes.
+                                    visible: modelData.strategy === root.controller.selectedStrategyId
+                                    text: qsTr("linked")
+                                    color: Style.accent
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+                            }
+                        }
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        visible: !root.dataServer || root.dataServer.connectedCount === 0
+                        text: qsTr("No consumers connected.")
+                        color: Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+                }
+            }
+
+            // -- Parameters ---------------------------------------------------
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: paramsColumn.implicitHeight + 2 * Style.pad
+                radius: Style.radius
+                color: Style.contentBackground
+                border.width: 1
+                border.color: Style.separator
+
+                ColumnLayout {
+                    id: paramsColumn
+
+                    anchors.fill: parent
+                    anchors.margins: Style.pad
+                    spacing: Style.gapSmall
+
+                    SelectableText {
+                        text: qsTr("Parameters")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    SelectableText {
+                        visible: !root.hasSelection
+                        text: qsTr("Select a trader to see its parameters.")
+                        color: Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        visible: root.hasSelection && root.paramsModel
+                                 && root.paramsModel.error.length > 0
+                        spacing: Style.gap
+
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: root.paramsModel
+                                  ? qsTr("Parameters unavailable: %1").arg(root.paramsModel.error)
+                                  : ""
+                            color: Style.danger
+                            font.pixelSize: Style.fontSizeSmall
+                            wrapMode: TextEdit.Wrap
+                        }
+
+                        MacButton {
+                            text: qsTr("Retry")
+                            primary: true
+                            onClicked: if (root.controller) {
+                                root.controller.selectStrategy(root.controller.selectedStrategyId)
+                            }
+                        }
+                    }
+
+                    SelectableText {
+                        visible: root.paramsModel ? root.paramsModel.pending : false
+                        text: qsTr("Loading…")
+                        color: Style.secondaryText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    Column {
+                        id: paramsGrid
+                        Layout.fillWidth: true
+                        visible: root.paramsModel ? root.paramsModel.present : false
+                        spacing: 4
+
+                        Repeater {
+                            model: root.paramsModel ? root.paramsModel.params : []
+
+                            delegate: Row {
+                                required property var modelData
+                                width: paramsGrid.width
+                                spacing: Style.gap
+
+                                SelectableText {
+                                    width: 200
+                                    text: root.paramLabel(modelData.key)
+                                    color: Style.labelText
+                                    font.pixelSize: Style.fontSizeSmall
+                                }
+
+                                SelectableText {
+                                    text: modelData.value === undefined
+                                          ? Format.dash : String(modelData.value)
+                                    color: Style.text
+                                    font.pixelSize: Style.fontSize
+                                }
+                            }
+                        }
+                    }
+
+                    SelectableText {
+                        visible: root.paramsModel ? root.paramsModel.present : false
+                        Layout.topMargin: Style.gapSmall
+                        text: qsTr("Read-only view. Changing parameters is not available in this version.")
+                        color: Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                        wrapMode: TextEdit.Wrap
+                    }
+                }
+            }
+
+            // -- Risk & execution ---------------------------------------------
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: riskColumn.implicitHeight + 2 * Style.pad
+                radius: Style.radius
+                color: Style.contentBackground
+                border.width: 1
+                border.color: Style.separator
+
+                ColumnLayout {
+                    id: riskColumn
+
+                    anchors.fill: parent
+                    anchors.margins: Style.pad
+                    spacing: Style.gapSmall
+
+                    SelectableText {
+                        text: qsTr("Risk & execution")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 4
+                        columnSpacing: Style.gap
+                        rowSpacing: Style.gap
+
+                        MetricTile {
+                            Layout.fillWidth: true
+                            label: qsTr("Trading halted")
+                            // get_status owns this badge; get_risk carries the same
+                            // flag and two sources for one badge invite drift.
+                            // Presence is bound to a status reply so a disconnected
+                            // engine cannot render a green "No".
+                            value: root.controller && root.controller.lastStatusMs > 0
+                                   ? root.yesNo(root.controller.tradingHalted) : Format.dash
+                            present: root.controller !== null && root.controller !== undefined
+                                     && root.controller.lastStatusMs > 0
+                            valueColor: root.controller && root.controller.tradingHalted
+                                        ? Style.danger : Style.success
+                        }
+
+                        MetricTile {
+                            Layout.fillWidth: true
+                            label: qsTr("Daily drawdown")
+                            value: root.fmtPct(root.risk ? root.risk.dailyDrawdown : NaN)
+                            present: root.risk ? root.risk.present : false
+                        }
+
+                        MetricTile {
+                            Layout.fillWidth: true
+                            label: qsTr("Max drawdown")
+                            value: root.fmtPct(root.risk ? root.risk.maxDrawdown : NaN)
+                            present: root.risk ? root.risk.present : false
+                        }
+
+                        MetricTile {
+                            Layout.fillWidth: true
+                            label: qsTr("Rate limiter")
+                            // No capacity is published, so never render "x / y".
+                            value: root.risk ? Format.qty(root.risk.rateLimiterTokens) : Format.dash
+                            present: root.risk ? root.risk.present : false
+                            valueColor: root.risk && root.risk.rateLimiterExhausted
+                                        ? Style.warning : Style.text
+                        }
+                    }
+
+                    SelectableText {
+                        visible: root.risk ? root.risk.rateLimiterExhausted : false
+                        text: qsTr("Order rate limiter exhausted")
                         color: Style.warning
                         font.pixelSize: Style.fontSizeSmall
                     }
-                }
 
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: 4
-                    columnSpacing: Style.gap
-                    rowSpacing: Style.gapSmall
-
-                    SelectableText { text: qsTr("Hard stop"); color: Style.secondaryText; font.pixelSize: 11 }
-                    SelectableText { text: qsTr("Break-even after"); color: Style.secondaryText; font.pixelSize: 11 }
-                    SelectableText { text: qsTr("Peak give-back"); color: Style.secondaryText; font.pixelSize: 11 }
-                    SelectableText { text: qsTr("Give-back arms"); color: Style.secondaryText; font.pixelSize: 11 }
-
-                    SelectableText {
-                        text: root.fmtU(goldCard.goldConfig.hard_stop_usd)
-                        color: Style.text; font.pixelSize: 13
-                    }
-                    SelectableText {
-                        text: root.fmtU(goldCard.goldConfig.breakeven_trigger_usd)
-                        color: Style.text; font.pixelSize: 13
-                    }
-                    SelectableText {
-                        text: root.fmtU(goldCard.goldConfig.peak_drawdown_usd)
-                        color: Style.text; font.pixelSize: 13
-                    }
-                    SelectableText {
-                        text: root.fmtU(goldCard.goldConfig.peak_trail_arm_usd)
-                        color: Style.text; font.pixelSize: 13
-                    }
-
-                    SelectableText { text: qsTr("SuperTrend"); color: Style.secondaryText; font.pixelSize: 11 }
-                    SelectableText { text: qsTr("ST buffer"); color: Style.secondaryText; font.pixelSize: 11 }
-                    SelectableText { text: qsTr("Contract volume"); color: Style.secondaryText; font.pixelSize: 11 }
-                    SelectableText { text: qsTr("Exchange stop"); color: Style.secondaryText; font.pixelSize: 11 }
-
-                    SelectableText {
-                        text: qsTr("%1 × %2")
-                                  .arg(root.fmtNum(goldCard.goldConfig.supertrend_period))
-                                  .arg(root.fmtNum(goldCard.goldConfig.supertrend_multiplier))
-                        color: Style.text; font.pixelSize: 13
-                    }
-                    SelectableText {
-                        text: root.fmtU(goldCard.goldConfig.supertrend_buffer_usd)
-                        color: Style.text; font.pixelSize: 13
-                    }
-                    SelectableText {
-                        text: qsTr("%1 oz/lot").arg(root.fmtNum(goldCard.goldConfig.contract_volume))
-                        color: Style.text; font.pixelSize: 13
-                    }
-                    SelectableText {
-                        text: goldCard.goldConfig.exchange_stop ? qsTr("On") : qsTr("Off")
-                        color: goldCard.goldConfig.exchange_stop
-                               ? Style.success : Style.secondaryText
-                        font.pixelSize: 13
-                    }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: 1
-                    color: Style.separator
-                }
-
-                SelectableText {
-                    text: qsTr("Managed positions (%1)")
-                              .arg(goldCard.goldPositions.length)
-                    color: Style.secondaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                SelectableText {
-                    Layout.fillWidth: true
-                    visible: 0 === goldCard.goldPositions.length
-                    text: qsTr("No open XAUUSD CFD position. The supervisor arms when one appears.")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
-                    wrapMode: Text.WordWrap
-                }
-
-                Repeater {
-                    model: goldCard.goldPositions
-
-                    delegate: ColumnLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 2
+                        visible: root.risk ? root.risk.portfolioPresent : false
+                        columns: 2
+                        columnSpacing: Style.gap
+                        rowSpacing: 4
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Style.gap
-
-                            SelectableText {
-                                text: modelData.position_id === undefined
-                                      ? "" : modelData.position_id
-                                color: Style.text
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
-                                Layout.fillWidth: true
-                            }
-                            SelectableText {
-                                text: qsTr("%1 · %2 lots")
-                                          .arg(modelData.side === undefined ? "" : modelData.side)
-                                          .arg(root.fmtNum(modelData.quantity))
-                                color: Style.secondaryText
-                                font.pixelSize: 11
-                            }
-                            SelectableText {
-                                text: qsTr("entry %1 → %2")
-                                          .arg(root.fmtPrice(modelData.entry_price))
-                                          .arg(root.fmtPrice(modelData.mark_price))
-                                color: Style.secondaryText
-                                font.pixelSize: 11
-                            }
+                        SelectableText { text: qsTr("Open positions"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.risk ? Format.qty(root.risk.portfolioOpenPositions) : Format.dash
+                            color: Style.text
+                            font.pixelSize: Style.fontSizeSmall
                         }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Style.gap
-
-                            SelectableText {
-                                text: qsTr("PnL %1").arg(root.fmtU(modelData.unrealized_pnl))
-                                color: Number(modelData.unrealized_pnl) >= 0
-                                       ? Style.upColor : Style.downColor
-                                font.pixelSize: 11
-                            }
-                            SelectableText {
-                                text: qsTr("peak %1").arg(root.fmtU(modelData.peak_pnl))
-                                color: Style.secondaryText
-                                font.pixelSize: 11
-                            }
-                            SelectableText {
-                                text: qsTr("stop %1").arg(root.fmtPrice(modelData.effective_stop))
-                                color: Style.text
-                                font.pixelSize: 11
-                            }
-                            SelectableText {
-                                text: qsTr("exchange %1").arg(root.fmtPrice(modelData.exchange_stop))
-                                color: Style.secondaryText
-                                font.pixelSize: 11
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // -- Trader list -----------------------------------------------------
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: tradersColumn.implicitHeight + 2 * Style.pad
-            radius: Style.radius
-            color: Style.contentBackground
-            border.width: 1
-            border.color: Style.separator
-
-            ColumnLayout {
-                id: tradersColumn
-
-                anchors.fill: parent
-                anchors.margins: Style.pad
-                spacing: Style.gapSmall
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gap
-
-                    SelectableText {
-                        text: qsTr("Traders")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    SelectableText {
-                        visible: root.hiddenCount > 0
-                        text: qsTr("%1 non-gold hidden").arg(root.hiddenCount)
-                        color: Style.tertiaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gap
-
-                    SelectableText {
-                        Layout.preferredWidth: 200
-                        text: qsTr("Instance")
-                        color: Style.secondaryText
-                        font.pixelSize: 11
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 130
-                        text: qsTr("Strategy")
-                        color: Style.secondaryText
-                        font.pixelSize: 11
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 80
-                        text: qsTr("Symbol")
-                        color: Style.secondaryText
-                        font.pixelSize: 11
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 70
-                        text: qsTr("Poll")
-                        color: Style.secondaryText
-                        font.pixelSize: 11
-                    }
-                    Item { Layout.fillWidth: true }
-                }
-
-                Repeater {
-                    model: root.controller ? root.controller.goldStrategies : 0
-
-                    delegate: Rectangle {
-                        Layout.fillWidth: true
-                        // ColumnLayout sizes children from implicitHeight /
-                        // Layout.preferredHeight; a bare `height` is ignored.
-                        Layout.preferredHeight: 44
-                        radius: Style.radius
-                        color: model.id === (root.controller
-                                             ? root.controller.selectedStrategyId : "")
-                               ? Style.controlBackgroundHover : "transparent"
-                        border.width: 1
-                        border.color: Style.separator
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 10
-                            spacing: Style.gap
-
-                            SelectableText {
-                                Layout.preferredWidth: 200
-                                text: model.id === undefined ? "" : model.id
-                                color: Style.text
-                                font.pixelSize: 12
-                            }
-                            SelectableText {
-                                Layout.preferredWidth: 130
-                                text: model.name === undefined ? "" : model.name
-                                color: Style.secondaryText
-                                font.pixelSize: 12
-                            }
-                            SelectableText {
-                                Layout.preferredWidth: 80
-                                text: model.symbol === undefined ? "" : model.symbol
-                                color: Style.secondaryText
-                                font.pixelSize: 12
-                            }
-                            SelectableText {
-                                Layout.preferredWidth: 70
-                                text: model.poll_interval_ms === undefined
-                                      ? "" : qsTr("%1 ms").arg(model.poll_interval_ms)
-                                color: Style.secondaryText
-                                font.pixelSize: 12
-                            }
-
-                            Item { Layout.fillWidth: true }
-
-                            SelectableText {
-                                visible: model.paused === true
-                                text: qsTr("paused")
-                                color: Style.warning
-                                font.pixelSize: 11
-                            }
-                            SelectableText {
-                                visible: model.auto_trade === true
-                                text: qsTr("auto")
-                                color: Style.accent
-                                font.pixelSize: 11
-                            }
+                        SelectableText { text: qsTr("Total notional"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.risk ? Format.money(root.risk.portfolioNotional) : Format.dash
+                            color: Style.text
+                            font.pixelSize: Style.fontSizeSmall
+                            font.family: Style.monoFamily
                         }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: if (root.controller) root.controller.selectStrategy(model.id)
+                        SelectableText { text: qsTr("Unrealized PnL"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.risk ? Format.signed(root.risk.portfolioUnrealizedPnl) : Format.dash
+                            color: root.risk && root.risk.portfolioUnrealizedPnl < 0
+                                   ? Style.downColor : Style.upColor
+                            font.pixelSize: Style.fontSizeSmall
+                            font.family: Style.monoFamily
+                        }
+
+                        SelectableText { text: qsTr("Net exposure"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.risk ? Format.money(root.risk.portfolioNetExposure) : Format.dash
+                            color: Style.text
+                            font.pixelSize: Style.fontSizeSmall
+                            font.family: Style.monoFamily
+                        }
+
+                        SelectableText { text: qsTr("Halt reason"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
+                        SelectableText {
+                            text: root.risk && root.risk.present
+                                  ? root.haltReasonLabel(root.risk.haltReasonCode) : Format.dash
+                            color: Style.text
+                            font.pixelSize: Style.fontSizeSmall
                         }
                     }
-                }
-
-                SelectableText {
-                    Layout.fillWidth: true
-                    visible: 0 === root.goldCount
-                    text: root.controller
-                          ? qsTr("No XAUUSD strategies on this engine.")
-                          : qsTr("Waiting for the engine.")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                SelectableText {
-                    Layout.fillWidth: true
-                    visible: 0 === root.goldCount && root.controller
-                    text: qsTr("A client-launched engine configures BTC_USDT instances only.")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
-                    wrapMode: Text.WordWrap
-                }
-            }
-        }
-
-        // -- Identity & connection -------------------------------------------
-        Rectangle {
-            Layout.fillWidth: true
-            visible: root.hasSelection
-            implicitHeight: identityColumn.implicitHeight + 2 * Style.pad
-            radius: Style.radius
-            color: Style.contentBackground
-            border.width: 1
-            border.color: Style.separator
-
-            ColumnLayout {
-                id: identityColumn
-
-                anchors.fill: parent
-                anchors.margins: Style.pad
-                spacing: Style.gapSmall
-
-                SelectableText {
-                    text: qsTr("Identity & connection")
-                    color: Style.secondaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: 2
-                    columnSpacing: Style.gap
-                    rowSpacing: Style.gap
-
-                    SelectableText { text: qsTr("Instance"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText { text: root.selected.id === undefined ? "—" : root.selected.id; color: Style.text; font.pixelSize: 13 }
-
-                    SelectableText { text: qsTr("Strategy class"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText { text: root.selected.name === undefined ? "—" : root.selected.name; color: Style.text; font.pixelSize: 13 }
-
-                    SelectableText { text: qsTr("Symbol"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText { text: root.selected.symbol === undefined ? "—" : root.selected.symbol; color: Style.text; font.pixelSize: 13 }
-
-                    SelectableText { text: qsTr("Poll interval"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.selected.poll_interval_ms === undefined
-                              ? "—" : qsTr("%1 ms").arg(root.selected.poll_interval_ms)
-                        color: Style.text
-                        font.pixelSize: 13
-                    }
-
-                    // list_strategies carries no market_type, so the market is
-                    // reported engine-wide rather than inferred per instance.
-                    SelectableText { text: qsTr("Market (engine-wide)"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.controller ? root.controller.activeMarket : "—"
-                        color: Style.text
-                        font.pixelSize: 13
-                    }
-
-                    SelectableText { text: qsTr("Enabled"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText { text: root.yesNo(root.selected.enabled === true); color: Style.text; font.pixelSize: 13 }
-
-                    SelectableText { text: qsTr("Running"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText { text: root.yesNo(root.selected.running === true); color: Style.text; font.pixelSize: 13 }
-
-                    SelectableText { text: qsTr("Paused"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.yesNo(root.selected.paused === true)
-                        color: root.selected.paused === true ? Style.warning : Style.text
-                        font.pixelSize: 13
-                    }
-
-                    SelectableText { text: qsTr("Auto trade"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.yesNo(root.selected.auto_trade === true)
-                        color: root.selected.auto_trade === true ? Style.accent : Style.text
-                        font.pixelSize: 13
-                    }
-
-                    SelectableText { text: qsTr("Data server"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.dataServer
-                              ? qsTr("%1 / %2").arg(root.dataServer.connectedCount)
-                                              .arg(root.dataServer.maxClients)
-                              : "—"
-                        color: Style.text
-                        font.pixelSize: 13
-                    }
-
-                    SelectableText { text: qsTr("Data feed"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.dataServer && root.dataServer.engineReady
-                              ? qsTr("ready") : qsTr("waiting")
-                        color: root.dataServer && root.dataServer.engineReady
-                               ? Style.success : Style.warning
-                        font.pixelSize: 13
-                    }
-                }
-
-                SelectableText {
-                    Layout.topMargin: Style.gapSmall
-                    text: qsTr("Attached consumers")
-                    color: Style.secondaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                Column {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    visible: root.dataServer && root.dataServer.connectedCount > 0
-
-                    Repeater {
-                        model: root.consumers
-
-                        delegate: Row {
-                            required property var modelData
-                            width: parent.width
-                            spacing: Style.gap
-
-                            SelectableText {
-                                width: 140
-                                text: modelData.client_id
-                                color: Style.text
-                                font.pixelSize: Style.fontSizeSmall
-                            }
-                            SelectableText {
-                                width: 160
-                                text: modelData.strategy && modelData.strategy.length > 0
-                                      ? modelData.strategy : qsTr("(no strategy)")
-                                color: Style.secondaryText
-                                font.pixelSize: Style.fontSizeSmall
-                            }
-                            SelectableText {
-                                text: qsTr("last seen %1").arg(
-                                          Qt.formatTime(new Date(modelData.last_seen_ms),
-                                                        "hh:mm:ss"))
-                                color: Style.tertiaryText
-                                font.pixelSize: Style.fontSizeSmall
-                            }
-                            SelectableText {
-                                // The hello's strategy field is free text; the
-                                // gold bot sends the instance id it consumes.
-                                visible: modelData.strategy === root.controller.selectedStrategyId
-                                text: qsTr("linked")
-                                color: Style.accent
-                                font.pixelSize: Style.fontSizeSmall
-                            }
-                        }
-                    }
-                }
-
-                SelectableText {
-                    Layout.fillWidth: true
-                    visible: !root.dataServer || root.dataServer.connectedCount === 0
-                    text: qsTr("No consumers connected.")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-            }
-        }
-
-        // -- Parameters ------------------------------------------------------
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: paramsColumn.implicitHeight + 2 * Style.pad
-            radius: Style.radius
-            color: Style.contentBackground
-            border.width: 1
-            border.color: Style.separator
-
-            ColumnLayout {
-                id: paramsColumn
-
-                anchors.fill: parent
-                anchors.margins: Style.pad
-                spacing: Style.gapSmall
-
-                SelectableText {
-                    text: qsTr("Parameters")
-                    color: Style.secondaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                SelectableText {
-                    visible: !root.hasSelection
-                    text: qsTr("Select a trader to see its parameters.")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: root.hasSelection && root.paramsModel
-                             && root.paramsModel.error.length > 0
-                    spacing: Style.gap
-
-                    SelectableText {
-                        Layout.fillWidth: true
-                        text: root.paramsModel
-                              ? qsTr("Parameters unavailable: %1").arg(root.paramsModel.error)
-                              : ""
-                        color: Style.danger
-                        font.pixelSize: Style.fontSizeSmall
-                        wrapMode: Text.WordWrap
-                    }
-
-                    MacButton {
-                        text: qsTr("Retry")
-                        primary: true
-                        onClicked: if (root.controller) {
-                            root.controller.selectStrategy(root.controller.selectedStrategyId)
-                        }
-                    }
-                }
-
-                SelectableText {
-                    visible: root.paramsModel ? root.paramsModel.pending : false
-                    text: qsTr("Loading…")
-                    color: Style.secondaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                Column {
-                    id: paramsGrid
-                    Layout.fillWidth: true
-                    visible: root.paramsModel ? root.paramsModel.present : false
-                    spacing: 4
-
-                    Repeater {
-                        model: root.paramsModel ? root.paramsModel.params : []
-
-                        delegate: Row {
-                            required property var modelData
-                            width: paramsGrid.width
-                            spacing: Style.gap
-
-                            SelectableText {
-                                width: 200
-                                text: root.paramLabel(modelData.key)
-                                color: Style.secondaryText
-                                font.pixelSize: 12
-                            }
-
-                            SelectableText {
-                                text: modelData.value === undefined
-                                      ? "—" : String(modelData.value)
-                                color: Style.text
-                                font.pixelSize: 12
-                            }
-                        }
-                    }
-                }
-
-                SelectableText {
-                    visible: root.paramsModel ? root.paramsModel.present : false
-                    Layout.topMargin: Style.gapSmall
-                    text: qsTr("Read-only view. Changing parameters is not available in this version.")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
-                    wrapMode: Text.WordWrap
-                }
-            }
-        }
-
-        // -- Risk & execution ------------------------------------------------
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: riskColumn.implicitHeight + 2 * Style.pad
-            radius: Style.radius
-            color: Style.contentBackground
-            border.width: 1
-            border.color: Style.separator
-
-            ColumnLayout {
-                id: riskColumn
-
-                anchors.fill: parent
-                anchors.margins: Style.pad
-                spacing: Style.gapSmall
-
-                SelectableText {
-                    text: qsTr("Risk & execution")
-                    color: Style.secondaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: 4
-                    columnSpacing: Style.gap
-                    rowSpacing: Style.gap
-
-                    MetricTile {
-                        Layout.fillWidth: true
-                        label: qsTr("Trading halted")
-                        // get_status owns this badge; get_risk carries the same
-                        // flag and two sources for one badge invite drift.
-                        value: root.yesNo(root.controller ? root.controller.tradingHalted : false)
-                        present: root.controller !== null && root.controller !== undefined
-                        valueColor: root.controller && root.controller.tradingHalted
-                                    ? Style.danger : Style.success
-                    }
-
-                    MetricTile {
-                        Layout.fillWidth: true
-                        label: qsTr("Daily drawdown")
-                        value: root.fmtPct(root.risk ? root.risk.dailyDrawdown : NaN)
-                        present: root.risk ? root.risk.present : false
-                    }
-
-                    MetricTile {
-                        Layout.fillWidth: true
-                        label: qsTr("Max drawdown")
-                        value: root.fmtPct(root.risk ? root.risk.maxDrawdown : NaN)
-                        present: root.risk ? root.risk.present : false
-                    }
-
-                    MetricTile {
-                        Layout.fillWidth: true
-                        label: qsTr("Rate limiter")
-                        // No capacity is published, so never render "x / y".
-                        value: root.risk ? String(root.risk.rateLimiterTokens) : "—"
-                        present: root.risk ? root.risk.present : false
-                        valueColor: root.risk && root.risk.rateLimiterExhausted
-                                    ? Style.warning : Style.text
-                    }
-                }
-
-                SelectableText {
-                    visible: root.risk ? root.risk.rateLimiterExhausted : false
-                    text: qsTr("Order rate limiter exhausted")
-                    color: Style.warning
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                GridLayout {
-                    Layout.fillWidth: true
-                    visible: root.risk ? root.risk.portfolioPresent : false
-                    columns: 2
-                    columnSpacing: Style.gap
-                    rowSpacing: 4
-
-                    SelectableText { text: qsTr("Open positions"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.risk ? String(root.risk.portfolioOpenPositions) : "—"
-                        color: Style.text
-                        font.pixelSize: 12
-                    }
-
-                    SelectableText { text: qsTr("Total notional"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.risk ? root.fmtMoney(root.risk.portfolioNotional) : "—"
-                        color: Style.text
-                        font.pixelSize: 12
-                    }
-
-                    SelectableText { text: qsTr("Unrealized PnL"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.risk ? root.fmtMoney(root.risk.portfolioUnrealizedPnl) : "—"
-                        color: root.risk && root.risk.portfolioUnrealizedPnl < 0
-                               ? Style.downColor : Style.upColor
-                        font.pixelSize: 12
-                    }
-
-                    SelectableText { text: qsTr("Net exposure"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.risk ? root.fmtMoney(root.risk.portfolioNetExposure) : "—"
-                        color: Style.text
-                        font.pixelSize: 12
-                    }
-
-                    SelectableText { text: qsTr("Halt reason"); color: Style.secondaryText; font.pixelSize: 12 }
-                    SelectableText {
-                        text: root.risk && root.risk.present
-                              ? root.haltReasonLabel(root.risk.haltReasonCode) : "—"
-                        color: Style.text
-                        font.pixelSize: 12
-                    }
-                }
-
-                SelectableText {
-                    Layout.fillWidth: true
-                    visible: root.controller
-                             && root.controller.connectionState !== EngineController.Ready
-                    text: qsTr("Last known values — engine not connected.")
-                    color: Style.warning
-                    font.pixelSize: Style.fontSizeSmall
                 }
             }
         }

@@ -28,9 +28,14 @@ CheckBox {
         x: 0
         y: parent.height / 2 - height / 2
         radius: 4
-        color: root.checked ? Style.accent : Style.controlBackground
-        border.width: 1
-        border.color: root.checked ? Style.accent : Style.controlBorder
+        color: root.checked ? Style.accent
+                            : (root.enabled ? Style.controlBackground
+                                            : Style.disabledSurface)
+        border.width: root.visualFocus ? 2 : 1
+        border.color: !root.enabled ? Style.disabledBorder
+                      : (root.visualFocus ? Style.focusRing
+                                          : (root.checked ? Style.accent
+                                                          : Style.controlBorder))
 
         Canvas {
             id: tick

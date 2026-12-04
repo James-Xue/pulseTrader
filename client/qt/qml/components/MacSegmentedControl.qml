@@ -18,6 +18,20 @@ Item {
 
     implicitWidth: 220
     implicitHeight: 26
+    activeFocusOnTab: true
+    opacity: enabled ? 1.0 : 0.45
+
+    /// Left/right move the selection, matching the visual segment order.
+    function activateStep(delta) {
+        const next = Math.min(root.items.length - 1,
+                              Math.max(0, root.currentIndex + delta))
+        if (next !== root.currentIndex) {
+            root.activated(next)
+        }
+    }
+
+    Keys.onLeftPressed: root.activateStep(-1)
+    Keys.onRightPressed: root.activateStep(1)
 
     readonly property real segmentWidth:
         Math.max(1, root.items.length) > 0
@@ -74,10 +88,25 @@ Item {
 
                 MouseArea {
                     anchors.fill: parent
+                    enabled: root.enabled
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.activated(index)
+                    onClicked: {
+                        root.forceActiveFocus()
+                        root.activated(index)
+                    }
                 }
             }
         }
+    }
+
+    /// Keyboard focus was previously invisible on this control.
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -2
+        radius: Style.radiusSmall + 2
+        color: "transparent"
+        border.width: 2
+        border.color: Style.focusRing
+        visible: root.activeFocus && root.enabled
     }
 }

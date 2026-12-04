@@ -26,9 +26,11 @@ Switch {
         x: 0
         y: parent.height / 2 - height / 2
         radius: height / 2
-        color: root.checked ? Style.accent : Style.controlBackgroundPressed
-        border.width: root.checked ? 0 : 1
-        border.color: Style.controlBorder
+        color: !root.enabled
+               ? Style.disabledSurface
+               : (root.checked ? Style.accent : Style.controlBackgroundPressed)
+        border.width: root.visualFocus ? 2 : (root.checked ? 0 : 1)
+        border.color: root.visualFocus ? Style.focusRing : Style.controlBorder
 
         Rectangle {
             id: knob

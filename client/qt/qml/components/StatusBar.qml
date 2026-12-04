@@ -1,18 +1,41 @@
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Layouts
 import Pulse.Client
 
-/// Connection state and engine identity, rendered as one compact line.
+/// Connection state, engine identity and data age, rendered as one line.
 ///
-/// It lives in the title bar now (macOS puts status in the chrome, not in a
-/// second toolbar), so it is a Row, not a full-width bar.
+/// The old version collapsed three transport states into "connected" and
+/// "disconnected", so a retry looked like a dead engine. It also carried the
+/// only paper badge in the whole app. This version:
+/// 1. names all four states (Connected / Connecting / Reconnecting /
+///    Disconnected) from the same source the pages poll,
+/// 2. shows the mode as a tone-coloured pill with the control endpoint,
+/// 3. shows the age of the last successful status poll, so a live-looking
+///    dashboard cannot silently freeze.
 Row {
     id: root
 
     property var controller
+    /// Set once the first Ready arrived; afterwards a drop reads as
+    /// "Reconnecting" rather than a first-connection "Disconnected".
+    property bool everReady: false
 
     spacing: 8
+
+    readonly property string mode: root.controller
+        ? (root.controller.mode.length > 0
+           ? root.controller.mode
+           : (root.controller.paperMode ? "paper" : ""))
+        : ""
+
+    Connections {
+        target: root.controller
+        function onConnectionStateChanged() {
+            if (root.controller
+                && root.controller.connectionState === EngineController.Ready) {
+                root.everReady = true
+            }
+        }
+    }
 
     Rectangle {
         width: 8
@@ -35,12 +58,36 @@ Row {
 
     SelectableText {
         anchors.verticalCenter: parent.verticalCenter
-        text: root.controller
-              ? (root.controller.connectionState === EngineController.Ready
-                 ? qsTr("connected") : qsTr("disconnected"))
-              : qsTr("no controller")
+        text: {
+            if (!root.controller) {
+                return qsTr("no controller")
+            }
+            if (root.controller.connectionState === EngineController.Ready) {
+                return qsTr("Connected")
+            }
+            if (root.controller.connectionState === EngineController.Connecting) {
+                return qsTr("Connecting…")
+            }
+            return root.everReady ? qsTr("Reconnecting…")
+                                  : qsTr("Disconnected")
+        }
         color: Style.secondaryText
         font.pixelSize: Style.fontSizeSmall
+    }
+
+    StatusPill {
+        anchors.verticalCenter: parent.verticalCenter
+        compact: true
+        text: root.mode.toUpperCase()
+        tone: root.mode
+    }
+
+    SelectableText {
+        anchors.verticalCenter: parent.verticalCenter
+        visible: root.controller && root.controller.endpoint.length > 0
+        text: root.controller ? root.controller.endpoint : ""
+        color: Style.tertiaryText
+        font.pixelSize: 10
     }
 
     Rectangle {
@@ -61,26 +108,16 @@ Row {
         }
     }
 
-    Rectangle {
-        visible: root.controller && root.controller.simulated
-        width: paperLabel.implicitWidth + 12
-        height: 18
-        radius: Style.radiusSmall
+    FreshnessLabel {
         anchors.verticalCenter: parent.verticalCenter
-        color: "#7C3AED"
-
-        SelectableText {
-            id: paperLabel
-            anchors.centerIn: parent
-            text: qsTr("PAPER")
-            color: "white"
-            font.pixelSize: 10
-            font.bold: true
-        }
+        lastUpdatedMs: root.controller ? root.controller.lastStatusMs : 0
+        warningAfterMs: 8000
+        prefix: qsTr("status")
     }
 
     SelectableText {
         anchors.verticalCenter: parent.verticalCenter
+        visible: root.controller && root.controller.engineVersion.length > 0
         text: root.controller
               ? qsTr("v%1 · %2 · %3")
                     .arg(root.controller.engineVersion)
@@ -88,6 +125,6 @@ Row {
                     .arg(root.controller.activeMarket)
               : "—"
         color: Style.tertiaryText
-        font.pixelSize: Style.fontSizeSmall
+        font.pixelSize: 10
     }
 }

@@ -36,6 +36,7 @@ private slots:
     void tradeHistoryDateWindow();
     void mergedHistoryPairsLegs();
     void historyPaginationAppendsOlderRows();
+    void freshnessAndPerKindErrors();
 
 private:
     QTemporaryDir m_settingsDir;
@@ -889,6 +890,106 @@ void TestEngineController::historyPaginationAppendsOlderRows()
     QCOMPARE(controller.tradeHistory().last().toMap()
                  .value(QStringLiteral("order_id")).toString(),
              QStringLiteral("old-1"));
+}
+
+void TestEngineController::freshnessAndPerKindErrors()
+{
+    // 1. Every poll kind records its own success time. The pages depend on
+    //    these timestamps for their "updated Ns ago" labels, so a regression
+    //    here would silently turn every freshness label into "waiting".
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    // 2. Fail get_trade_history, an on-demand method that is not polled, so
+    //    no later failure re-arms the error. The old controller cleared its
+    //    single error string on ANY successful reply; the per-kind map must
+    //    keep this one until the same kind succeeds.
+    bool failHistory = true;
+
+    QHash<QTcpSocket*, QByteArray> buffers;
+    QObject context;
+    connect(&server, &QTcpServer::newConnection, &context, [&server, &buffers,
+                                                            &context, &failHistory]()
+    {
+        while (server.hasPendingConnections())
+        {
+            QTcpSocket* peer = server.nextPendingConnection();
+            buffers.insert(peer, QByteArray{});
+            connect(peer, &QTcpSocket::readyRead, &context, [peer, &buffers, &failHistory]()
+            {
+                QByteArray& buffer = buffers[peer];
+                buffer.append(peer->readAll());
+
+                int newline = buffer.indexOf('\n');
+                while (newline >= 0)
+                {
+                    const QByteArray line = buffer.left(newline);
+                    buffer.remove(0, newline + 1);
+                    newline = buffer.indexOf('\n');
+                    if (line.trimmed().isEmpty())
+                    {
+                        continue;
+                    }
+
+                    const QJsonObject request = QJsonDocument::fromJson(line).object();
+                    const QString method =
+                        request.value(QStringLiteral("method")).toString();
+                    QJsonValue result;
+                    QJsonObject reply;
+                    reply[QStringLiteral("jsonrpc")] = QStringLiteral("2.0");
+                    reply[QStringLiteral("id")] = request.value(QStringLiteral("id"));
+
+                    if (failHistory && QStringLiteral("get_trade_history") == method)
+                    {
+                        reply[QStringLiteral("error")] = QJsonObject{
+                            { QStringLiteral("code"), -32000 },
+                            { QStringLiteral("message"),
+                              QStringLiteral("history unavailable") },
+                        };
+                    }
+                    else if (resultFor(request, result))
+                    {
+                        reply[QStringLiteral("result")] = result;
+                    }
+                    else
+                    {
+                        reply[QStringLiteral("error")] = QJsonObject{
+                            { QStringLiteral("code"), -32601 },
+                            { QStringLiteral("message"),
+                              QStringLiteral("method not found: ") + method },
+                        };
+                    }
+                    peer->write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
+                    peer->flush();
+                }
+            });
+        }
+    });
+
+    EngineController controller;
+    controller.connectToEngine(QStringLiteral("127.0.0.1"), server.serverPort(),
+                               false, QString());
+
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastStatusMs() > 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastPositionsMs() > 0, 5000);
+
+    // 3. One failing history request; afterwards only unrelated polls run.
+    controller.fetchTradeHistory();
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.lastError().isEmpty(), 5000);
+
+    // 4. Several status/positions/orders successes follow (they run at
+    //    2 Hz / 0.5 Hz). The history error must survive all of them.
+    QTest::qWait(2500);
+    QVERIFY(controller.lastStatusMs() > 0);
+    QVERIFY2(!controller.lastError().isEmpty(),
+             "an unrelated successful poll cleared the history error");
+
+    // 5. Once the same kind succeeds, its own error clears.
+    failHistory = false;
+    controller.fetchTradeHistory();
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastError().isEmpty(), 5000);
+
+    controller.disconnectFromEngine();
 }
 
 QTEST_MAIN(TestEngineController)

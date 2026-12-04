@@ -10,6 +10,10 @@ import Pulse.Client
 /// engine should expose. Connect() persists the profile to the encrypted
 /// vault, spawns the engine and attaches the RPC clients to its control
 /// socket. The engine always runs with signal_only=true.
+///
+/// The form is taller than the content viewport at the 860x560 minimum window,
+/// so the whole page lives in a Flickable: centred while it fits, scrollable
+/// with a pinned top margin once it overflows.
 Rectangle {
     id: root
 
@@ -146,10 +150,11 @@ Rectangle {
             return
         }
 
-        // Commit to the shell before the launcher's synchronous start wait:
-        // the dashboard appears at once and fills in as the sockets retry.
-        root.connectRequested = true
-
+        // Start first, then commit to the shell. `start()` is synchronous, so
+        // the dashboard still appears the moment it returns; the difference
+        // is that a failed start leaves the operator on this form, where
+        // launcher.lastError is rendered, instead of latching a dashboard
+        // that can never connect.
         if (!root.launcher.start(root.account.profileApiKey,
                                  root.account.profileApiSecret,
                                  root.network, root.market,
@@ -159,14 +164,39 @@ Rectangle {
             return
         }
 
+        root.connectRequested = true
+
         // The engine needs a moment to bind; RpcClient retries with backoff
         // until the socket accepts, so connecting now is safe.
         root.engine.connectToEngine("127.0.0.1", root.controlPort, false, "")
     }
 
+    /// Detach from the running engine but keep the vault unlocked.
+    ///
+    /// This is the paper <-> mainnet switch: the shell disappears, this page
+    /// returns with the saved profile, and the operator can pick the other
+    /// mode and connect without retyping the vault password. Sign-out below
+    /// is the stronger action that also locks the vault.
+    function disconnectToProfile() {
+        // Keep the one-shot auto-connect latched: becoming visible with a
+        // saved profile must not immediately re-attach to the engine the
+        // operator just detached from.
+        root.autoConnectTried = true
+        root.connectRequested = false
+        if (root.launcher) {
+            root.launcher.stop()
+        }
+        if (root.engine) {
+            root.engine.disconnectFromEngine()
+        }
+    }
+
     /// Stop the engine and wipe the in-memory vault key.
     function signOut() {
-        root.autoConnectTried = false
+        // Latch auto-connect before the disconnect: this page can become
+        // visible for a frame while the sockets drop, and a reset flag there
+        // would schedule connectNow() against the vault we are locking.
+        root.autoConnectTried = true
         root.connectRequested = false
         if (root.launcher) {
             root.launcher.stop()
@@ -193,313 +223,354 @@ Rectangle {
         return ""
     }
 
-    ColumnLayout {
-        anchors.centerIn: parent
-        width: Math.min(root.width - 4 * Style.pad, 440)
-        spacing: Style.gapLarge
+    // The page is taller than the window at the 860x560 minimum size (about
+    // 672 px of form in a 521 px viewport), so a centred, non-scrolling column
+    // pushed the heading and the only Sign out action off-screen.
+    Flickable {
+        id: scroller
 
-        SelectableText {
-            Layout.alignment: Qt.AlignHCenter
-            text: qsTr("Connect an exchange")
-            color: Style.text
-            font.pixelSize: Style.titleSize
-            font.weight: Font.DemiBold
-        }
+        anchors.fill: parent
+        contentWidth: width
+        // True only while the form is taller than the viewport. It separates
+        // the two layouts: centred with no scrolling when it fits, pinned and
+        // scrollable with padding when it does not.
+        readonly property bool overflowing: content.implicitHeight > scroller.height
+        contentHeight: Math.max(content.implicitHeight
+                                + (scroller.overflowing ? 2 * Style.pad : 0),
+                                height)
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-        SelectableText {
-            Layout.alignment: Qt.AlignHCenter
-            text: root.paperMode
-                  ? qsTr("Paper engine · 127.0.0.1:8082")
-                  : qsTr("Gate.io · read-only monitor")
-            color: Style.secondaryText
-            font.pixelSize: Style.fontSize
-        }
+        ColumnLayout {
+            id: content
 
-        // -- Profile form ---------------------------------------------------
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: form.implicitHeight + 2 * Style.pad
-            radius: Style.radiusLarge
-            color: Style.contentBackground
-            border.width: 1
-            border.color: Style.controlBorder
+            // Centre only while the content fits; once it overflows, pin it to
+            // the top padding so the heading is never above the window.
+            x: Math.max(Style.pad, (scroller.width - width) / 2)
+            y: scroller.overflowing
+               ? Style.pad
+               : Math.max(0, (scroller.height - content.implicitHeight) / 2)
+            width: Math.min(scroller.width - 4 * Style.pad, 440)
+            spacing: Style.gapLarge
 
-            ColumnLayout {
-                id: form
-                anchors.fill: parent
-                anchors.margins: Style.pad
-                spacing: Style.gap
+            SelectableText {
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Connect an exchange")
+                color: Style.text
+                font.pixelSize: Style.titleSize
+                font.weight: Font.DemiBold
+            }
 
-                RowLayout {
-                    Layout.fillWidth: true
+            SelectableText {
+                Layout.alignment: Qt.AlignHCenter
+                text: root.paperMode
+                      ? qsTr("Paper engine · 127.0.0.1:8082")
+                      : qsTr("Gate.io · read-only monitor")
+                color: Style.secondaryText
+                font.pixelSize: Style.fontSize
+            }
+
+            // -- Profile form ---------------------------------------------------
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: form.implicitHeight + 2 * Style.pad
+                radius: Style.radiusLarge
+                color: Style.contentBackground
+                border.width: 1
+                border.color: Style.controlBorder
+
+                ColumnLayout {
+                    id: form
+                    anchors.fill: parent
+                    anchors.margins: Style.pad
                     spacing: Style.gap
 
-                    SelectableText {
-                        Layout.preferredWidth: 88
-                        text: qsTr("Mode")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    MacSegmentedControl {
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 26
-                        items: [qsTr("Live"), qsTr("Paper")]
-                        currentIndex: root.paperMode ? 1 : 0
-                        enabled: !root.busy
-                        onActivated: function (index) {
-                            if (root.engine) {
-                                root.engine.setPaperMode(index === 1)
+                        spacing: Style.gap
+
+                        SelectableText {
+                            Layout.preferredWidth: 88
+                            text: qsTr("Mode")
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+
+                        MacSegmentedControl {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 26
+                            items: [qsTr("Live"), qsTr("Paper")]
+                            currentIndex: root.paperMode ? 1 : 0
+                            enabled: !root.busy
+                            onActivated: function (index) {
+                                if (root.engine) {
+                                    root.engine.setPaperMode(index === 1)
+                                }
                             }
                         }
                     }
-                }
-
-                SelectableText {
-                    Layout.leftMargin: 100
-                    Layout.fillWidth: true
-                    visible: root.paperMode
-                    text: qsTr("Attaches to the paper engine on 127.0.0.1:8082 (trading.paper.toml). Start it with ./run.sh paper; the GT team runs on the same engine.")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
-                    wrapMode: Text.WordWrap
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gap
 
                     SelectableText {
-                        Layout.preferredWidth: 88
-                        text: qsTr("Exchange")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    SelectableText {
+                        Layout.leftMargin: 100
                         Layout.fillWidth: true
-                        text: qsTr("Gate.io")
-                        color: Style.text
-                        font.pixelSize: Style.fontSize
-                        font.weight: Font.DemiBold
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gap
-
-                    SelectableText {
-                        Layout.preferredWidth: 88
-                        text: qsTr("Network")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    MacSegmentedControl {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 26
-                        items: [qsTr("Mainnet"), qsTr("Testnet")]
-                        currentIndex: root.networkIndex
-                        enabled: !root.paperMode && !root.busy
-                        onActivated: function (index) { root.networkIndex = index }
-                    }
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gap
-
-                    SelectableText {
-                        Layout.preferredWidth: 88
-                        text: qsTr("Market")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    MacSegmentedControl {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 26
-                        items: [qsTr("Spot"), qsTr("Futures"), qsTr("CFD")]
-                        currentIndex: root.testnet ? 1 : root.marketIndex
-                        enabled: !root.paperMode && !root.testnet && !root.busy
-                        onActivated: function (index) { root.marketIndex = index }
-                    }
-                }
-
-                SelectableText {
-                    Layout.leftMargin: 100
-                    visible: root.testnet
-                    text: qsTr("Gate.io testnet is futures-only.")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gapSmall
-
-                    SelectableText {
-                        text: qsTr("API key")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    MacTextField {
-                        id: keyField
-                        Layout.fillWidth: true
-                        enabled: !root.paperMode && !root.busy
-                        // The key identifies the account rather than
-                        // authorising it, but it is still masked by default so
-                        // a screenshot or a passer-by cannot read it. The
-                        // reveal switch below covers both fields.
-                        echoMode: revealBox.checked ? TextInput.Normal
-                                                    : TextInput.Password
-                        placeholderText: qsTr("Gate.io API key")
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gapSmall
-
-                    SelectableText {
-                        text: qsTr("API secret")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    MacTextField {
-                        id: secretField
-                        Layout.fillWidth: true
-                        enabled: !root.paperMode && !root.busy
-                        echoMode: revealBox.checked ? TextInput.Normal
-                                                    : TextInput.Password
-                        placeholderText: qsTr("Gate.io API secret")
-                        onAccepted: root.connectNow()
-                    }
-                }
-
-                MacCheckBox {
-                    id: revealBox
-                    enabled: !root.paperMode && !root.busy
-                    text: qsTr("Show API key and secret")
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gapSmall
-
-                    SelectableText {
-                        text: qsTr("Proxy (optional)")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    MacTextField {
-                        id: proxyField
-                        Layout.fillWidth: true
-                        enabled: !root.paperMode && !root.busy
-                        placeholderText: qsTr("http://127.0.0.1:7897")
-                    }
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gapSmall
-
-                    SelectableText {
-                        text: qsTr("Watch symbols")
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                    }
-
-                    MacTextField {
-                        id: symbolsField
-                        Layout.fillWidth: true
-                        enabled: !root.paperMode && !root.busy
-                        placeholderText: qsTr("BTC_USDT, ETH_USDT, XAU_USDT")
-                    }
-
-                    SelectableText {
-                        // The card has a fixed 440 px outer width, so the hint
-                        // must take the column width (and wrap) instead of its
-                        // own unwrapped implicit width — otherwise it overflows
-                        // the card's right edge.
-                        Layout.fillWidth: true
-                        text: qsTr("Comma separated, streamed in the selected "
-                                   + "market. Use names valid there — spot "
-                                   + "XAUT_USDT, futures XAU_USDT, CFD XAUUSD.")
+                        visible: root.paperMode
+                        text: qsTr("Attaches to the paper engine on 127.0.0.1:8082 (trading.paper.toml). Start it with ./run.sh paper; the GT team runs on the same engine.")
                         color: Style.tertiaryText
                         font.pixelSize: Style.fontSizeSmall
                         wrapMode: Text.WordWrap
                     }
-                }
 
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Style.gap
-
-                    // Account, market and watch list are otherwise three
-                    // separate controls; the gold data feed only needs this one
-                    // combination, so make it a single action.
-                    MacButton {
-                        text: qsTr("Gold preset")
-                        enabled: !root.paperMode && !root.busy
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Mainnet · CFD · XAUUSD")
-                        onClicked: root.applyGoldPreset()
-                    }
-
-                    MacButton {
+                    RowLayout {
                         Layout.fillWidth: true
-                        primary: true
-                        enabled: !root.busy
-                        text: root.paperMode
-                              ? (root.engine && root.engine.connectionState === EngineController.Connecting
-                                 ? qsTr("Connecting…") : qsTr("Connect (paper)"))
-                              : (root.starting
-                                 ? qsTr("Starting engine…")
-                                 : (root.engine && root.engine.connectionState === EngineController.Connecting
-                                    ? qsTr("Connecting…") : qsTr("Connect")))
-                        onClicked: root.connectNow()
+                        spacing: Style.gap
+
+                        SelectableText {
+                            Layout.preferredWidth: 88
+                            text: qsTr("Exchange")
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: qsTr("Gate.io")
+                            color: Style.text
+                            font.pixelSize: Style.fontSize
+                            font.weight: Font.DemiBold
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gap
+
+                        SelectableText {
+                            Layout.preferredWidth: 88
+                            text: qsTr("Network")
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+
+                        MacSegmentedControl {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 26
+                            items: [qsTr("Mainnet"), qsTr("Testnet")]
+                            currentIndex: root.networkIndex
+                            enabled: !root.paperMode && !root.busy
+                            onActivated: function (index) { root.networkIndex = index }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gap
+
+                        SelectableText {
+                            Layout.preferredWidth: 88
+                            text: qsTr("Market")
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+
+                        MacSegmentedControl {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 26
+                            items: [qsTr("Spot"), qsTr("Futures"), qsTr("CFD")]
+                            currentIndex: root.testnet ? 1 : root.marketIndex
+                            enabled: !root.paperMode && !root.testnet && !root.busy
+                            onActivated: function (index) { root.marketIndex = index }
+                        }
+                    }
+
+                    SelectableText {
+                        Layout.leftMargin: 100
+                        visible: root.testnet
+                        text: qsTr("Gate.io testnet is futures-only.")
+                        color: Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gapSmall
+
+                        SelectableText {
+                            text: qsTr("API key")
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+
+                        MacTextField {
+                            id: keyField
+                            Layout.fillWidth: true
+                            enabled: !root.paperMode && !root.busy
+                            // The key identifies the account rather than
+                            // authorising it, but it is still masked by default so
+                            // a screenshot or a passer-by cannot read it. The
+                            // reveal switch below covers both fields.
+                            echoMode: revealBox.checked ? TextInput.Normal
+                                                        : TextInput.Password
+                            placeholderText: qsTr("Gate.io API key")
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gapSmall
+
+                        SelectableText {
+                            text: qsTr("API secret")
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+
+                        MacTextField {
+                            id: secretField
+                            Layout.fillWidth: true
+                            enabled: !root.paperMode && !root.busy
+                            echoMode: revealBox.checked ? TextInput.Normal
+                                                        : TextInput.Password
+                            placeholderText: qsTr("Gate.io API secret")
+                            onAccepted: root.connectNow()
+                        }
+                    }
+
+                    MacCheckBox {
+                        id: revealBox
+                        enabled: !root.paperMode && !root.busy
+                        text: qsTr("Show API key and secret")
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gapSmall
+
+                        SelectableText {
+                            text: qsTr("Proxy (optional)")
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+
+                        MacTextField {
+                            id: proxyField
+                            Layout.fillWidth: true
+                            enabled: !root.paperMode && !root.busy
+                            placeholderText: qsTr("http://127.0.0.1:7897")
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gapSmall
+
+                        SelectableText {
+                            text: qsTr("Watch symbols")
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+
+                        MacTextField {
+                            id: symbolsField
+                            Layout.fillWidth: true
+                            enabled: !root.paperMode && !root.busy
+                            placeholderText: qsTr("BTC_USDT, ETH_USDT, XAU_USDT")
+                        }
+
+                        SelectableText {
+                            // The card has a fixed 440 px outer width, so the hint
+                            // must take the column width (and wrap) instead of its
+                            // own unwrapped implicit width — otherwise it overflows
+                            // the card's right edge.
+                            Layout.fillWidth: true
+                            text: qsTr("Comma separated, streamed in the selected "
+                                       + "market. Use names valid there — spot "
+                                       + "XAUT_USDT, futures XAU_USDT, CFD XAUUSD.")
+                            color: Style.tertiaryText
+                            font.pixelSize: Style.fontSizeSmall
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gap
+
+                        // Account, market and watch list are otherwise three
+                        // separate controls; the gold data feed only needs this one
+                        // combination, so make it a single action.
+                        MacButton {
+                            text: qsTr("Gold preset")
+                            enabled: !root.paperMode && !root.busy
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("Mainnet · CFD · XAUUSD")
+                            onClicked: root.applyGoldPreset()
+                        }
+
+                        MacButton {
+                            Layout.fillWidth: true
+                            primary: true
+                            enabled: !root.busy
+                            text: root.paperMode
+                                  ? (root.engine && root.engine.connectionState === EngineController.Connecting
+                                     ? qsTr("Connecting…") : qsTr("Connect (paper)"))
+                                  : (root.starting
+                                     ? qsTr("Starting engine…")
+                                     : (root.engine && root.engine.connectionState === EngineController.Connecting
+                                        ? qsTr("Connecting…") : qsTr("Connect")))
+                            onClicked: root.connectNow()
+                        }
                     }
                 }
             }
-        }
 
-        SelectableText {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignHCenter
-            visible: root.visibleError.length > 0
-            text: root.visibleError
-            color: Style.danger
-            font.pixelSize: Style.fontSizeSmall
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-        }
+            SelectableText {
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignHCenter
+                visible: root.visibleError.length > 0
+                text: root.visibleError
+                color: Style.danger
+                font.pixelSize: Style.fontSizeSmall
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+            }
 
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.gap
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.gap
 
-            Item { Layout.fillWidth: true }
+                Item { Layout.fillWidth: true }
 
-            MacButton {
-                text: qsTr("Sign out")
-                onClicked: root.signOut()
+                MacButton {
+                    text: qsTr("Sign out")
+                    destructive: true
+                    onClicked: signOutConfirm.open()
+                }
+            }
+
+            SelectableText {
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignHCenter
+                text: qsTr("Keys are stored in an encrypted local vault (AES-256-GCM). "
+                           + "The engine runs in signal-only mode and places no orders.")
+                color: Style.tertiaryText
+                font.pixelSize: Style.fontSizeSmall
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
             }
         }
+    }
 
-        SelectableText {
-            Layout.fillWidth: true
-            Layout.alignment: Qt.AlignHCenter
-            text: qsTr("Keys are stored in an encrypted local vault (AES-256-GCM). "
-                       + "The engine runs in signal-only mode and places no orders.")
-            color: Style.tertiaryText
-            font.pixelSize: Style.fontSizeSmall
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
-        }
+    /// Sign-out is destructive on both the connection and the vault, so it
+    /// asks first exactly like the Settings page does.
+    ConfirmDialog {
+        id: signOutConfirm
+
+        title: qsTr("Sign out?")
+        message: qsTr("This stops the local engine and locks the account vault. Open exchange positions are not closed and remain visible in the Gate app.")
+        confirmText: qsTr("Sign out")
+        destructive: true
+
+        onConfirmed: root.signOut()
     }
 }

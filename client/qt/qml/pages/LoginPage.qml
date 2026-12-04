@@ -30,12 +30,27 @@ Rectangle {
         property string username: ""
     }
 
-    Component.onCompleted: {
-        usernameField.text = preferences.username
+    /// Focus the field the operator must fill first: the account name on the
+    /// create form, the vault password on unlock (the name is optional there
+    /// and a wrong one is rejected). Runs on completion and again whenever the
+    /// page returns after sign-out, because calling forceActiveFocus() on a
+    /// page that is not yet visible does not stick.
+    function focusFirstField() {
         if (root.createMode) {
             usernameField.forceActiveFocus()
         } else {
             passwordField.forceActiveFocus()
+        }
+    }
+
+    Component.onCompleted: {
+        usernameField.text = preferences.username
+        root.focusFirstField()
+    }
+
+    onVisibleChanged: {
+        if (visible) {
+            root.focusFirstField()
         }
     }
 
@@ -122,6 +137,10 @@ Rectangle {
                         id: usernameField
                         Layout.fillWidth: true
                         placeholderText: qsTr("local account name")
+                        // Enter advances instead of submitting: the password is
+                        // still empty here, so submitting would only produce an
+                        // avoidable validation error.
+                        onAccepted: passwordField.forceActiveFocus()
                     }
                 }
 
@@ -142,7 +161,18 @@ Rectangle {
                         placeholderText: root.createMode
                                          ? qsTr("at least 8 characters")
                                          : qsTr("vault password")
-                        onAccepted: root.submit()
+                        // On the unlock form this is the last field, so Enter
+                        // submits. On the create form Enter advances to the
+                        // confirmation; submitting here used to raise "The two
+                        // passwords do not match" before the second one was
+                        // typed.
+                        onAccepted: {
+                            if (root.createMode) {
+                                confirmField.forceActiveFocus()
+                            } else {
+                                root.submit()
+                            }
+                        }
                     }
                 }
 
@@ -175,15 +205,26 @@ Rectangle {
             }
         }
 
-        SelectableText {
+        // Validation and vault errors share one surface, tinted with the danger
+        // token so a rejected unlock cannot be mistaken for the helper copy
+        // below the form.
+        Rectangle {
             Layout.fillWidth: true
-            Layout.alignment: Qt.AlignHCenter
             visible: root.visibleError.length > 0
-            text: root.visibleError
-            color: Style.danger
-            font.pixelSize: Style.fontSizeSmall
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
+            implicitHeight: errorText.implicitHeight + 2 * Style.gapSmall
+            radius: Style.radiusSmall
+            color: Style.dangerSurface
+
+            SelectableText {
+                id: errorText
+                anchors.fill: parent
+                anchors.margins: Style.gapSmall
+                text: root.visibleError
+                color: Style.danger
+                font.pixelSize: Style.fontSizeSmall
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: TextEdit.Wrap
+            }
         }
 
         SelectableText {

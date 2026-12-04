@@ -24,6 +24,7 @@ qt_standard_project_setup(REQUIRES 6.5)
 
 # A pragma Singleton QML file must be declared or qmlcachegen rejects it.
 set_source_files_properties(qml/Style.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/Format.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 set_source_files_properties(qml/components/ClipboardNotifier.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 qt_add_executable(pulseTraderQt MANUAL_FINALIZATION
@@ -36,6 +37,7 @@ qt_add_qml_module(pulseTraderQt
     QML_FILES
         qml/Main.qml
         qml/Style.qml
+        qml/Format.qml
         qml/pages/LoginPage.qml
         qml/pages/ProfilePage.qml
         qml/pages/DashboardPage.qml
@@ -48,7 +50,15 @@ qt_add_qml_module(pulseTraderQt
         qml/pages/SettingsPage.qml
         qml/components/TradeDetailDialog.qml
         qml/components/TeamMemberDialog.qml
+        qml/components/PositionDetailDialog.qml
         qml/components/StatusBar.qml
+        qml/components/StatusPill.qml
+        qml/components/PageHeader.qml
+        qml/components/SectionCard.qml
+        qml/components/StateView.qml
+        qml/components/FreshnessLabel.qml
+        qml/components/ConfirmDialog.qml
+        qml/components/NavIcon.qml
         qml/components/MetricTile.qml
         qml/components/SelectableText.qml
         qml/components/ClipboardNotifier.qml

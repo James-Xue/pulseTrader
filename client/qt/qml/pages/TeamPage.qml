@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
 import Pulse.Client
 
@@ -13,8 +12,8 @@ import Pulse.Client
 ///
 /// The table is responsive: every column is a Layout.fillWidth item with a
 /// relative weight and minimumWidth 0, so the whole roster fits the window at
-/// any width (long cells elide). A fixed-width table overflowed the content
-/// area and clipped the right-hand columns with no visible scrollbar.
+/// any width. A fixed-width table overflowed the content area and clipped the
+/// right-hand columns with no visible scrollbar.
 ColumnLayout {
     id: root
 
@@ -22,27 +21,135 @@ ColumnLayout {
 
     readonly property var rows: root.controller ? root.controller.teamRows : []
     readonly property var summary: root.controller ? root.controller.teamSummary : ({})
-    /// Relative column weights, shared by the header and every row.
-    readonly property var weights: [1.8, 1.1, 1.1, 0.7, 1.4, 1.2, 1.0, 2.0, 2.6]
+
+    /// Rebuilt by the controller on every positions poll, so this is also the
+    /// timestamp of the roster/aggregate snapshot shown here.
+    readonly property bool summaryPresent:
+        root.controller ? root.controller.lastPositionsMs > 0 : false
+
+    /// The roster alone can fill rows before the first positions reply (the
+    /// controller seeds configured members), so the member count is available
+    /// separately from the exposure aggregates.
+    readonly property bool rosterPresent:
+        root.controller && root.summary.members !== undefined
+
+    /// get_status answers whether the engine has a paper venue at all; the
+    /// ledger figures and the mode both come from that reply.
+    readonly property bool statusPresent:
+        root.controller ? root.controller.lastStatusMs > 0 : false
+
+    /// The equity/cash/fees figures come from get_status.paper, which the
+    /// engine only includes in paper mode. Outside it they arrive as 0.0 and
+    /// must be reported as "not reported", never as a measured zero.
+    readonly property bool paperLedgerPresent:
+        root.statusPresent && "paper" === root.summary.mode
+
+    /// Four states instead of one "No team traders" label: the list is empty
+    /// before the first reply, after a disconnect and after a successful empty
+    /// reply for three different reasons.
+    readonly property string dataState: {
+        if (!root.controller) {
+            return "loading"
+        }
+        if (root.rows.length > 0) {
+            return "ready"
+        }
+        // Disconnected before any reply is an error, not a slow first poll;
+        // otherwise the loading state hides the Retry path forever.
+        if (root.controller.connectionState === EngineController.Disconnected
+            && root.controller.lastPositionsMs <= 0) {
+            return "error"
+        }
+        if (root.controller.lastPositionsMs <= 0) {
+            return "loading"
+        }
+        if (root.controller.connectionState !== EngineController.Ready) {
+            return "error"
+        }
+        return "empty"
+    }
+
+    /// Relative column weights, shared by the header and every row. Nine
+    /// columns could not survive the 860 px window; budget and risk/trade are
+    /// merged into one two-line cell, and symbols moved under the member name.
+    readonly property var weights: [1.8, 2.2, 0.6, 0.8, 1.3, 1.2, 1.5]
 
     /// The leader row is identified by role; its budget/risk cells are dashes
     /// because it allocates capital instead of trading.
     function memberLabel(row) {
-        if (!row) return "—"
-        if (row.role === "leader") {
-            // Role name only: "xau_team · 组长" mixed an ASCII id with the
-            // localized badge.
+        if (!row) {
+            return Format.dash
+        }
+        if ("leader" === row.role) {
             return qsTr("Leader")
         }
         return row.member
     }
+
+    /// Budget in USDT, or an explicit "not in roster" for a fill-only member.
+    /// Such a member is attributed by the engine but absent from the team
+    /// JSON, so showing 0.00 would invent a configured zero allocation.
     function budgetText(row) {
-        return row && row.role === "leader"
-               ? "—" : Number(row.budget || 0).toFixed(2)
+        if (!row || "leader" === row.role) {
+            return Format.dash
+        }
+        if (!row.configured) {
+            return qsTr("not in roster")
+        }
+        return Format.money(row.budget) + " USDT"
     }
-    function riskText(row) {
-        return row && row.role === "leader"
-               ? "—" : Number(row.risk_per_trade || 0).toFixed(2)
+
+    function budgetColor(row) {
+        if (!row || "leader" === row.role) {
+            return Style.labelText
+        }
+        return row.configured ? Style.text : Style.warning
+    }
+
+    /// Exposure against the member's budget, as a percentage. The controller
+    /// does not expose a "budget consumed" figure, so open position notional is
+    /// the closest available proxy; it includes leverage and can exceed 100%.
+    /// Returns -1 when no ratio can be computed.
+    function utilisationPercent(row) {
+        if (!row || "leader" === row.role || !row.configured) {
+            return -1
+        }
+        const budget = Number(row.budget)
+        const notional = Number(row.notional)
+        if (!isFinite(budget) || budget <= 0 || !isFinite(notional)) {
+            return -1
+        }
+        return Math.round(notional / budget * 100)
+    }
+
+    function utilisationText(row) {
+        if (!row || "leader" === row.role || !row.configured) {
+            return ""
+        }
+        const risk = qsTr("risk %1").arg(Format.money(row.risk_per_trade))
+        const percent = root.utilisationPercent(row)
+        // A member configured with no budget still has a risk/trade figure;
+        // only the ratio is unavailable.
+        if (percent < 0) {
+            return risk
+        }
+        return qsTr("%1 · %2 used").arg(risk).arg(percent + "%")
+    }
+
+    function utilisationColor(row) {
+        return root.utilisationPercent(row) > 100 ? Style.warning : Style.labelText
+    }
+
+    /// Paper-ledger figure: a formatted amount in paper mode, an explicit
+    /// "not reported" elsewhere. `present` is the presence flag, not the value.
+    function ledgerText(value, present) {
+        return present ? Format.money(value) + " USDT" : qsTr("not reported")
+    }
+
+    /// Live engine figure (notional / PnL), which exists whenever positions
+    /// have been reported but may legitimately be zero.
+    function moneyText(value, present) {
+        return present ? Format.money(value) + " USDT" : Format.dash
     }
 
     spacing: 0
@@ -54,7 +161,9 @@ ColumnLayout {
     Connections {
         target: root.controller
         function onConnectionStateChanged() {
-            if (root.controller) root.controller.fetchTradeHistory()
+            if (root.controller) {
+                root.controller.fetchTradeHistory()
+            }
         }
     }
 
@@ -68,105 +177,201 @@ ColumnLayout {
         onTriggered: if (root.controller) root.controller.fetchTradeHistory()
     }
 
-    RowLayout {
+    PageHeader {
         Layout.fillWidth: true
-        Layout.margins: Style.pad
-        spacing: Style.gap
+        title: qsTr("Team")
+        subtitle: root.summaryPresent
+                  ? qsTr("%1 members · %2 open · %3 entries")
+                        .arg(Format.qty(root.summary.members))
+                        .arg(Format.qty(root.summary.open_positions))
+                        .arg(Format.qty(root.summary.entries))
+                  : (root.rosterPresent
+                     ? qsTr("%1 members · waiting for positions")
+                           .arg(Format.qty(root.summary.members))
+                     : qsTr("Waiting for the first positions reply"))
+        // The mode is only authoritative once get_status has answered; before
+        // that the controller holds the UI preference, which can disagree with
+        // the engine during a paper/live switch.
+        badges: root.statusPresent && root.controller.mode.length > 0
+                ? [ { text: root.controller.mode.toUpperCase(),
+                      tone: root.controller.mode } ]
+                : []
 
-        SelectableText {
-            text: qsTr("Team")
-            color: Style.text
-            font.pixelSize: Style.titleSize
-            font.weight: Font.DemiBold
+        FreshnessLabel {
+            lastUpdatedMs: root.controller ? root.controller.lastPositionsMs : 0
+            prefix: qsTr("positions")
         }
-        SelectableText {
-            text: qsTr("%1 member(s) · %2 open · %3 entries")
-                  .arg(Number(root.summary.members || 0))
-                  .arg(Number(root.summary.open_positions || 0))
-                  .arg(Number(root.summary.entries || 0))
-            color: Style.secondaryText
-            font.pixelSize: Style.fontSizeSmall
+
+        // Entries and Last entry lag the positions poll: history is fetched on
+        // a slower cadence, so it needs its own age.
+        FreshnessLabel {
+            lastUpdatedMs: root.controller ? root.controller.lastHistoryMs : 0
+            prefix: qsTr("history")
+            warningAfterMs: 25000
         }
-        Item { Layout.fillWidth: true }
+
         MacButton {
             text: qsTr("Refresh")
             onClicked: {
-                if (!root.controller) return
+                if (!root.controller) {
+                    return
+                }
                 root.controller.refreshAll()
                 root.controller.fetchTradeHistory()
             }
         }
     }
 
-    // Two rows: the account line and the exposure line. One row clipped the
-    // right-hand values on narrower windows.
-    Rectangle {
+    SectionCard {
         Layout.fillWidth: true
         Layout.leftMargin: Style.pad
         Layout.rightMargin: Style.pad
-        implicitHeight: summaryColumn.implicitHeight + 2 * Style.pad
-        radius: Style.radius
-        color: Style.contentBackground
+        title: qsTr("Team ledger & exposure")
+        subtitle: !root.statusPresent
+                  ? qsTr("Waiting for the engine status")
+                  : (root.paperLedgerPresent
+                     ? qsTr("Paper ledger")
+                     : qsTr("Paper ledger not reported by this engine"))
 
-        ColumnLayout {
-            id: summaryColumn
-            anchors.fill: parent
-            anchors.margins: Style.pad
-            spacing: Style.gapSmall
+        // Three cells per row so the card still fits the 860 px window; the
+        // old inline "Label: value" row clipped on the right.
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 3
+            columnSpacing: Style.gapLarge
+            rowSpacing: Style.gapSmall
 
-            RowLayout {
+            ColumnLayout {
                 Layout.fillWidth: true
-                spacing: Style.gap * 2
+                spacing: 1
 
                 SelectableText {
-                    text: qsTr("Mode") + ": " + (root.summary.mode || "—")
-                    color: Style.secondaryText
+                    text: qsTr("Paper equity")
+                    color: Style.labelText
                     font.pixelSize: Style.fontSizeSmall
                 }
                 SelectableText {
-                    text: qsTr("Equity") + ": "
-                          + Number(root.summary.equity || 0).toFixed(2)
-                    color: Style.text
-                    font.pixelSize: Style.fontSizeSmall
+                    Layout.fillWidth: true
+                    text: root.ledgerText(root.summary.equity, root.paperLedgerPresent)
+                    color: root.paperLedgerPresent ? Style.text : Style.secondaryText
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
                 }
-                SelectableText {
-                    text: qsTr("Cash") + ": "
-                          + Number(root.summary.cash || 0).toFixed(2)
-                    color: Style.text
-                    font.pixelSize: Style.fontSizeSmall
-                }
-                SelectableText {
-                    text: qsTr("Fees") + ": "
-                          + Number(root.summary.fees || 0).toFixed(2)
-                    color: Style.secondaryText
-                    font.pixelSize: Style.fontSizeSmall
-                }
-                Item { Layout.fillWidth: true }
             }
 
-            RowLayout {
+            ColumnLayout {
                 Layout.fillWidth: true
-                spacing: Style.gap * 2
+                spacing: 1
 
                 SelectableText {
-                    text: qsTr("Total notional") + ": "
-                          + Number(root.summary.notional || 0).toFixed(2)
-                    color: Style.text
+                    text: qsTr("Paper cash")
+                    color: Style.labelText
                     font.pixelSize: Style.fontSizeSmall
                 }
                 SelectableText {
-                    text: qsTr("uPnL") + ": "
-                          + Number(root.summary.unrealized_pnl || 0).toFixed(2)
-                    color: Number(root.summary.unrealized_pnl || 0) >= 0
-                           ? Style.upColor : Style.downColor
+                    Layout.fillWidth: true
+                    text: root.ledgerText(root.summary.cash, root.paperLedgerPresent)
+                    color: root.paperLedgerPresent ? Style.text : Style.secondaryText
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Fees paid")
+                    color: Style.labelText
                     font.pixelSize: Style.fontSizeSmall
                 }
-                Item { Layout.fillWidth: true }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.ledgerText(root.summary.fees, root.paperLedgerPresent)
+                    color: Style.secondaryText
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
             }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Team notional")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.moneyText(root.summary.notional, root.summaryPresent)
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Team uPnL")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.summaryPresent
+                          ? Format.signed(root.summary.unrealized_pnl) + " USDT"
+                          : Format.dash
+                    color: !root.summaryPresent
+                           ? Style.secondaryText
+                           : (Number(root.summary.unrealized_pnl) < 0
+                              ? Style.downColor : Style.upColor)
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Open positions")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.summaryPresent
+                          ? Format.qty(root.summary.open_positions) : Format.dash
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+        }
+
+        // The roster envelope (capital_usdt, daily_loss_usdt,
+        // max_drawdown_usdt, kill_usdt) and max_open_positions are not mapped
+        // by EngineController, so capital allocation against the roster and a
+        // guard/kill risk strip cannot be rendered here. Budget utilisation is
+        // therefore derived per member from notional over budget.
+        SelectableText {
+            Layout.fillWidth: true
+            Layout.topMargin: Style.gap
+            text: qsTr("Amounts in USDT. Used compares open notional with the member budget. Select a member name for details.")
+            color: Style.labelText
+            font.pixelSize: Style.fontSizeSmall
+            wrapMode: TextEdit.Wrap
         }
     }
 
-    // The list and the empty state share one box. The ListView owns the header
+    // The list and the state view share one box. The ListView owns the header
     // so the header scrolls with the rows.
     Item {
         Layout.fillWidth: true
@@ -180,70 +385,85 @@ ColumnLayout {
             spacing: 6
             model: root.rows
 
-            header: RowLayout {
+            header: Item {
                 width: list.width
-                height: 24
-                spacing: Style.gapSmall
+                height: 26
 
-                SelectableText { text: qsTr("Member"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[0]
-                       Layout.minimumWidth: 0
-}
-                SelectableText { text: qsTr("Budget"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[1]
-                       Layout.minimumWidth: 0
-}
-                SelectableText { text: qsTr("Risk/trade"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[2]
-                       Layout.minimumWidth: 0
-}
-                SelectableText { text: qsTr("Open"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[3]
-                       Layout.minimumWidth: 0
-}
-                SelectableText { text: qsTr("Total notional"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[4]
-                       Layout.minimumWidth: 0
-}
-                SelectableText { text: qsTr("uPnL"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[5]
-                       Layout.minimumWidth: 0
-}
-                SelectableText { text: qsTr("Entries"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[6]
-                       Layout.minimumWidth: 0
-}
-                SelectableText { text: qsTr("Last entry"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[7]
-                       Layout.minimumWidth: 0
-}
-                SelectableText { text: qsTr("Symbols"); color: Style.secondaryText
-                       font.pixelSize: 11
-                       Layout.fillWidth: true
-                       Layout.preferredWidth: root.weights[8]
-                       Layout.minimumWidth: 0
-}
+                // Match the row delegate's 10 px side margins so each label
+                // sits over its own column instead of 10 px to the left.
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: Style.gapSmall
+
+                    SelectableText {
+                        text: qsTr("Member")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[0]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Budget / risk")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[1]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Open")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[2]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Entries")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[3]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Notional")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[4]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("uPnL")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[5]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Last entry")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[6]
+                        Layout.minimumWidth: 0
+                    }
+                }
             }
 
             delegate: Rectangle {
                 width: list.width
-                height: 36
+                height: 46
                 radius: Style.radius
                 color: Style.contentBackground
 
@@ -253,100 +473,156 @@ ColumnLayout {
                     anchors.rightMargin: 10
                     spacing: Style.gapSmall
 
-                    SelectableText {
-                        text: root.memberLabel(modelData)
-                        color: Style.text
-                        font.pixelSize: 12
+                    // Member name on the first line, traded symbols on the
+                    // second: a ninth column for two short symbols could not be
+                    // read at the window floor.
+                    ColumnLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: root.weights[0]
                         Layout.minimumWidth: 0
+                        spacing: 1
 
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                memberDialog.member = modelData
-                                memberDialog.mode = 0
-                                memberDialog.open()
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: root.memberLabel(modelData)
+                            color: Style.text
+                            font.pixelSize: Style.fontSize
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    memberDialog.member = modelData
+                                    memberDialog.mode = 0
+                                    memberDialog.open()
+                                }
                             }
                         }
+                        SelectableText {
+                            Layout.fillWidth: true
+                            visible: modelData.symbols !== undefined
+                                     && String(modelData.symbols).length > 0
+                            text: modelData.symbols === undefined ? "" : modelData.symbols
+                            color: Style.tertiaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
                     }
-                    SelectableText {
-                        text: root.budgetText(modelData)
-                        color: Style.secondaryText
-                        font.pixelSize: 12
+
+                    // Budget on the first line, risk and exposure against the
+                    // budget on the second. Both lines share one column so the
+                    // amounts keep the USDT unit without a clipped header.
+                    ColumnLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: root.weights[1]
                         Layout.minimumWidth: 0
+                        spacing: 1
+
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: root.budgetText(modelData)
+                            color: root.budgetColor(modelData)
+                            font.pixelSize: Style.fontSizeSmall
+                            font.family: Style.monoFamily
+                        }
+                        SelectableText {
+                            Layout.fillWidth: true
+                            visible: root.utilisationText(modelData).length > 0
+                            text: root.utilisationText(modelData)
+                            color: root.utilisationColor(modelData)
+                            font.pixelSize: Style.fontSizeSmall
+                        }
                     }
+
                     SelectableText {
-                        text: root.riskText(modelData)
-                        color: Style.secondaryText
-                        font.pixelSize: 12
                         Layout.fillWidth: true
                         Layout.preferredWidth: root.weights[2]
                         Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: String(modelData.open_positions || 0)
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.qty(modelData.open_positions)
                         color: Style.text
-                        font.pixelSize: 12
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                    }
+
+                    SelectableText {
                         Layout.fillWidth: true
                         Layout.preferredWidth: root.weights[3]
                         Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: Number(modelData.notional || 0).toFixed(2)
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.qty(modelData.entries)
                         color: Style.text
-                        font.pixelSize: 12
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                    }
+
+                    SelectableText {
                         Layout.fillWidth: true
                         Layout.preferredWidth: root.weights[4]
                         Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.money(modelData.notional)
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
                     }
+
                     SelectableText {
-                        text: Number(modelData.unrealized_pnl || 0).toFixed(2)
-                        color: Number(modelData.unrealized_pnl || 0) >= 0
-                               ? Style.upColor : Style.downColor
-                        font.pixelSize: 12
                         Layout.fillWidth: true
                         Layout.preferredWidth: root.weights[5]
                         Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.signed(modelData.unrealized_pnl)
+                        color: Number(modelData.unrealized_pnl || 0) < 0
+                               ? Style.downColor : Style.upColor
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
                     }
+
                     SelectableText {
-                        text: String(modelData.entries || 0)
-                        color: Style.text
-                        font.pixelSize: 12
                         Layout.fillWidth: true
                         Layout.preferredWidth: root.weights[6]
                         Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: modelData.last_entry_ms
-                              ? new Date(Number(modelData.last_entry_ms))
-                                    .toLocaleString(Qt.locale(), "MM-dd HH:mm:ss")
-                              : "—"
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.time(modelData.last_entry_ms)
                         color: Style.secondaryText
-                        font.pixelSize: 12
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[7]
-                        Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: modelData.symbols || "—"
-                        color: Style.secondaryText
-                        font.pixelSize: 11
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[8]
-                        Layout.minimumWidth: 0
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
                     }
                 }
             }
         }
 
-        EmptyState {
-            anchors.centerIn: parent
-            visible: list.count === 0
-            text: qsTr("No team traders — attributed xau_team orders appear here")
+        StateView {
+            anchors.fill: parent
+            state: root.dataState
+            title: {
+                if ("loading" === root.dataState) {
+                    return qsTr("Loading team rows…")
+                }
+                if ("error" === root.dataState) {
+                    return qsTr("Team data is unavailable")
+                }
+                return qsTr("No attributed team entries")
+            }
+            message: {
+                if ("loading" === root.dataState) {
+                    return qsTr("Waiting for the first positions reply from the engine.")
+                }
+                if ("error" === root.dataState) {
+                    return root.controller && root.controller.lastError.length > 0
+                           ? root.controller.lastError
+                           : qsTr("The control socket is disconnected.")
+                }
+                return qsTr("Orders tagged xau_team:<member>:<seq> appear here once the GT runtime trades.")
+            }
+            actionText: "error" === root.dataState ? qsTr("Retry") : ""
+            onActionTriggered: {
+                if (!root.controller) {
+                    return
+                }
+                root.controller.refreshAll()
+                root.controller.fetchTradeHistory()
+            }
         }
     }
 

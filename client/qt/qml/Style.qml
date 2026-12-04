@@ -27,6 +27,11 @@ QtObject {
     readonly property color secondaryText: dark ? "#A1A1A6" : "#6E6E73"
     readonly property color tertiaryText: dark ? "#7C7C82" : "#8E8E93"
 
+    /// Contrast-safe role for table headers, field labels and helper copy.
+    /// `tertiaryText` is reserved for genuinely secondary metadata, because it
+    /// falls below 4.5:1 for small text on the card surfaces.
+    readonly property color labelText: dark ? "#B8B8BE" : "#5A5A5F"
+
     // -- Accents ------------------------------------------------------------
     readonly property color accent: "#0A84FF"
     readonly property color accentPressed: "#0069D9"
@@ -34,6 +39,32 @@ QtObject {
     readonly property color success: dark ? "#30D158" : "#30A46C"
     readonly property color warning: dark ? "#FFD60A" : "#E5A000"
     readonly property color danger: "#FF453A"
+
+    // -- Engine identity ----------------------------------------------------
+    //
+    // Main.qml binds `mode` to the connected engine ("live" | "testnet" |
+    // "paper"). Every surface that must be unmistakable uses modeColor /
+    // modeTint rather than a local hardcoded colour, so the paper badge in the
+    // title bar, the page-header pill and the window accent stay in sync.
+    property string mode: "live"
+    readonly property color modeLive: dark ? "#FF6961" : "#D70015"
+    readonly property color modeTestnet: dark ? "#FFB340" : "#B25000"
+    readonly property color modePaper: dark ? "#A78BFA" : "#6E3BD8"
+    readonly property color modeColor: "paper" === mode ? modePaper
+                                     : ("testnet" === mode ? modeTestnet
+                                                           : modeLive)
+    readonly property color modeTint: Qt.rgba(modeColor.r, modeColor.g,
+                                              modeColor.b, dark ? 0.18 : 0.10)
+
+    // -- Interaction states -------------------------------------------------
+    readonly property color focusRing: accent
+    readonly property color hoverRow: dark ? Qt.rgba(1, 1, 1, 0.06)
+                                           : Qt.rgba(0, 0, 0, 0.04)
+    readonly property color disabledText: dark ? "#6E6E73" : "#AEAEB2"
+    readonly property color disabledSurface: dark ? "#242426" : "#F2F2F7"
+    readonly property color disabledBorder: dark ? "#3A3A3C" : "#D8D8DC"
+    readonly property color warningSurface: dark ? "#3A3218" : "#FFF4D6"
+    readonly property color dangerSurface: dark ? "#3A1F22" : "#FDE8E7"
 
     // -- Market direction ---------------------------------------------------
     //
@@ -64,6 +95,8 @@ QtObject {
     // No SF Pro on Linux; Noto Sans is the closest neutral grotesque and Qt
     // falls back to Noto Sans CJK for Chinese glyphs automatically.
     readonly property string fontFamily: "Noto Sans"
+    /// Tabular figures for prices, quantities and PnL rows so columns line up.
+    readonly property string monoFamily: "monospace"
     readonly property int fontSizeSmall: 11
     readonly property int fontSize: 13
     readonly property int fontSizeLarge: 15

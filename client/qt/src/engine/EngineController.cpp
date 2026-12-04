@@ -135,26 +135,40 @@ EngineController::EngineController(QObject* parent)
         connect(client, &RpcClient::callFailed, this,
                 [this](qint64 id, const RpcError& error)
         {
-            // get_strategy_params failures belong to the parameters panel.
-            // The shared lastError banner is cleared by any later successful
-            // poll, so a params error written there would vanish within ~2 s
-            // with no explanation.
+            // 1. A get_strategy_params failure belongs to the parameters
+            //    panel, not the shared banner.
             const QString strategyId = m_paramsRequests.take(id);
-            m_inFlight.remove(id);
+            auto it = m_inFlight.find(id);
+            const bool known = it != m_inFlight.end();
+            const PollKind kind = known ? it.value() : PollKind::Status;
+            if (known)
+            {
+                m_inFlight.erase(it);
+            }
             if (!strategyId.isEmpty())
             {
                 handleParamsFailure(strategyId, error);
                 return;
             }
-            handleFailure(error);
+
+            // 2. Attribute the failure to its poll kind. The banner later
+            //    clears it only when that same kind succeeds, so a dropped
+            //    REST socket is not erased by the fast socket's next reply.
+            handleFailure(kind, error);
         });
         connect(client, &RpcClient::stateChanged, this,
                 &EngineController::onConnectionStateChanged);
         connect(client, &RpcClient::authenticationFailed, this,
                 [this](const QString& message)
         {
-            setLastError(QStringLiteral("auth: ") + message);
-            emit errorOccurred(m_lastError);
+            // Authentication is a status-socket concern; recording it per kind
+            // keeps it visible until a status reply actually succeeds.
+            const QString text = QStringLiteral("auth: ") + message;
+            m_kindErrors[static_cast<int>(PollKind::Status)] = text;
+            m_kindErrorMs[static_cast<int>(PollKind::Status)] =
+                QDateTime::currentMSecsSinceEpoch();
+            recomputeLastError();
+            emit errorOccurred(text);
         });
     }
 
@@ -255,7 +269,19 @@ EngineController::EngineController(QObject* parent)
 void EngineController::connectToEngine(const QString& host, int port, bool tls,
                                        const QString& token)
 {
-    // 1. All three sockets share one endpoint and one token.
+    // 1. Drop the previous engine's rows before attaching to this one. A
+    //    paper/mainnet switch must never leave one account's positions or
+    //    fills visible under the other account's header.
+    clearSessionData();
+
+    const QString endpoint = QStringLiteral("%1:%2").arg(host).arg(port);
+    if (endpoint != m_endpoint)
+    {
+        m_endpoint = endpoint;
+        emit endpointChanged();
+    }
+
+    // 2. All three sockets share one endpoint and one token.
     for (RpcClient* client : { m_fast, m_rest, m_slow })
     {
         client->setEndpoint(host, static_cast<quint16>(port), tls);
@@ -869,6 +895,11 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
     const PollKind kind = it.value();
     m_inFlight.erase(it);
 
+    // A transport-level success is the only proof of freshness. Record it
+    // before the payload switch so every kind (including the ones whose
+    // payload is ignored) updates its age and clears its own old error.
+    markFresh(kind);
+
     switch (kind)
     {
     case PollKind::Status:
@@ -903,7 +934,6 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         list.sort();
         m_symbols = list;
 
-        setLastError(QString());
         rebuildTeam();
         emit statusChanged();
         break;
@@ -947,7 +977,6 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
                 emit historyDatesChanged();
             }
         }
-        setLastError(QString());
         rebuildTeam();
         emit tradeHistoryChanged();
         if (m_historyDirty)
@@ -983,43 +1012,77 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         }
         m_tradeHistory = merged;
         m_historyHasMore = page.size() >= 500;
-        setLastError(QString());
         emit tradeHistoryChanged();
         break;
     }
     case PollKind::Positions:
+    {
         m_positionsModel->setRows(result.value(QStringLiteral("positions")).toArray());
         m_positionsRaw = result.value(QStringLiteral("positions"))
                              .toArray()
                              .toVariantList();
-        setLastError(QString());
+
+        // Totals row. Summing in QML is impossible (the model exposes roles
+        // only through delegates), and the positions page needs one honest
+        // aggregate instead of a per-row mental addition.
+        double notional = 0.0;
+        double unrealised = 0.0;
+        for (const QVariant& row : m_positionsRaw)
+        {
+            const QVariantMap position = row.toMap();
+            notional += position.value(QStringLiteral("notional_value")).toDouble();
+            unrealised +=
+                position.value(QStringLiteral("unrealized_pnl")).toDouble();
+        }
+        m_positionsNotional = notional;
+        m_positionsUnrealised = unrealised;
+        emit positionsSummaryChanged();
+
         rebuildTeam();
         break;
+    }
     case PollKind::Orders:
         m_ordersModel->setRows(result.value(QStringLiteral("activeOrders")).toArray());
         m_reportsModel->setRows(result.value(QStringLiteral("recentReports")).toArray());
-        setLastError(QString());
         break;
     case PollKind::Signals:
+    {
         m_signalsModel->setRows(result.value(QStringLiteral("signals")).toArray());
-        setLastError(QString());
+
+        // The board publishes an aggregator consensus beside the per-source
+        // rows; it used to be dropped on the floor. Keep it so the page can
+        // pin one authoritative summary above the cards.
+        const QVariantMap aggregate =
+            result.value(QStringLiteral("aggregate")).toObject().toVariantMap();
+        if (aggregate != m_signalAggregate)
+        {
+            m_signalAggregate = aggregate;
+            emit signalAggregateChanged();
+        }
         break;
+    }
     case PollKind::Account:
         m_accountModel->setFromJson(result);
         m_paperLedger =
             result.value(QStringLiteral("paper_ledger")).toObject().toVariantMap();
         emit paperLedgerChanged();
-        setLastError(QString());
         break;
     case PollKind::Market:
-        // In-band logical failures arrive inside a successful result.
+        // In-band logical failures arrive inside a successful result. They
+        // are not transport failures, so mark them as a market-kind error
+        // (the next successful market reply clears it).
         if (result.contains(QStringLiteral("error")))
         {
-            setLastError(result.value(QStringLiteral("error")).toString());
+            const QString text =
+                result.value(QStringLiteral("error")).toString();
+            m_kindErrors[static_cast<int>(PollKind::Market)] = text;
+            m_kindErrorMs[static_cast<int>(PollKind::Market)] =
+                QDateTime::currentMSecsSinceEpoch();
+            recomputeLastError();
+            emit errorOccurred(text);
             break;
         }
         emit marketReceived(result.toVariantMap());
-        setLastError(QString());
         break;
     case PollKind::Strategies:
         // list_strategies normally arrives as a top-level array through
@@ -1028,12 +1091,10 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         break;
     case PollKind::Risk:
         m_riskModel->setFromJson(result);
-        setLastError(QString());
         break;
     case PollKind::GoldTrader:
         m_goldTrader = result.toVariantMap();
         emit goldTraderChanged();
-        setLastError(QString());
         break;
     case PollKind::StrategyParams:
     {
@@ -1414,7 +1475,7 @@ void EngineController::handleArraySuccess(qint64 id, const QJsonArray& result)
 
     m_strategiesRaw = result;
     m_strategiesModel->setRows(result);
-    setLastError(QString());
+    markFresh(kind);
 
     // A selected instance that vanished (engine restart, config reload) must
     // clear the panel instead of leaving stale parameters on screen.
@@ -1464,11 +1525,129 @@ void EngineController::clearStrategySelection()
     emit selectedStrategyChanged();
 }
 
-void EngineController::handleFailure(const RpcError& error)
+void EngineController::handleFailure(PollKind kind, const RpcError& error)
 {
     // The last known data stays on screen; pages render it with a stale badge.
-    setLastError(error.toString());
+    // Storing the message per kind means a later success of an unrelated poll
+    // cannot erase it: only the same kind succeeding clears its own error.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_kindErrors[static_cast<int>(kind)] = error.toString();
+    m_kindErrorMs[static_cast<int>(kind)] = now;
+    recomputeLastError();
     emit errorOccurred(error.toString());
+}
+
+void EngineController::markFresh(PollKind kind)
+{
+    const int key = static_cast<int>(kind);
+    m_lastSuccessMs[key] = QDateTime::currentMSecsSinceEpoch();
+    m_kindErrors.remove(key);
+    m_kindErrorMs.remove(key);
+
+    // TradeHistory and HistoryOlder are two requests behind one user-facing
+    // surface (the Orders history table). A successful refresh must clear an
+    // older-page failure too, otherwise that error has no way to disappear
+    // until the operator loads another older page.
+    if (PollKind::TradeHistory == kind)
+    {
+        const int older = static_cast<int>(PollKind::HistoryOlder);
+        m_kindErrors.remove(older);
+        m_kindErrorMs.remove(older);
+    }
+
+    recomputeLastError();
+    emit freshnessChanged();
+}
+
+double EngineController::lastSuccessMs(PollKind kind) const
+{
+    return static_cast<double>(
+        m_lastSuccessMs.value(static_cast<int>(kind), 0));
+}
+
+void EngineController::recomputeLastError()
+{
+    // The newest outstanding error wins, so the banner describes the most
+    // recent failure rather than an arbitrary map order.
+    qint64 newest = -1;
+    QString message;
+    for (auto it = m_kindErrorMs.constBegin(); it != m_kindErrorMs.constEnd(); ++it)
+    {
+        if (it.value() >= newest)
+        {
+            newest = it.value();
+            message = m_kindErrors.value(it.key());
+        }
+    }
+    setLastError(message);
+}
+
+void EngineController::clearSessionData()
+{
+    // Everything below is scoped to one engine endpoint. Dropping it before a
+    // new attach is what makes a paper <-> mainnet switch honest: a row from
+    // the previous account can never be mistaken for the new one's.
+    m_positionsModel->setRows(QJsonArray{});
+    m_ordersModel->setRows(QJsonArray{});
+    m_reportsModel->setRows(QJsonArray{});
+    m_signalsModel->setRows(QJsonArray{});
+    m_strategiesModel->setRows(QJsonArray{});
+    // Both models interpret an empty object as "not reported" and emit
+    // changed(), so the money tiles and the risk card drop to unknown instead
+    // of showing the previous engine's account through the switch.
+    m_accountModel->setFromJson(QJsonObject{});
+    m_riskModel->setFromJson(QJsonObject{});
+    // The live chart belongs to the old endpoint. stop() alone would let the
+    // next start() resume the same symbol and keep the old candles; clearing
+    // the series is what makes the next engine's chart honest.
+    m_marketStream->stop();
+    m_marketStream->clearCandles();
+    m_positionsRaw.clear();
+    m_tradeHistory.clear();
+    m_tradeHistorySummary.clear();
+    m_historyDates.clear();
+    m_historyHasMore = false;
+    m_teamRows.clear();
+    m_teamSummary.clear();
+    m_paperLedger.clear();
+    m_goldTrader.clear();
+    m_signalAggregate.clear();
+    m_strategiesRaw = QJsonArray{};
+    m_lastSuccessMs.clear();
+    m_kindErrors.clear();
+    m_kindErrorMs.clear();
+    m_lastError.clear();
+
+    // Status scalars are endpoint-scoped as well; leaving the old engine's
+    // version/uptime on screen during the retry reads as a live connection.
+    m_engineVersion.clear();
+    m_engineUptimeSec = 0.0;
+    m_network.clear();
+    m_mode = m_paperMode ? QStringLiteral("paper") : QString();
+    m_simulated = m_paperMode;
+    m_paperStatus.clear();
+    m_tradingHalted = false;
+    m_activeMarket.clear();
+    m_symbols.clear();
+    m_openPositions = 0;
+    m_positionsNotional = 0.0;
+    m_positionsUnrealised = 0.0;
+    m_strategiesRunning = 0;
+    m_strategiesTotal = 0;
+
+    clearStrategySelection();
+
+    emit positionsSummaryChanged();
+
+    emit statusChanged();
+    emit tradeHistoryChanged();
+    emit historyDatesChanged();
+    emit teamChanged();
+    emit paperLedgerChanged();
+    emit goldTraderChanged();
+    emit signalAggregateChanged();
+    emit freshnessChanged();
+    emit lastErrorChanged();
 }
 
 void EngineController::onConnectionStateChanged()
