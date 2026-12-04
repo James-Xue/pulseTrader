@@ -168,20 +168,91 @@ ApplicationWindow {
         z: 100
     }
 
-    // Navigation shortcuts. The sidebar surfaces the same numbers on hover, so
-    // the keyboard path is discoverable without a separate help screen.
-    Shortcut { sequence: "Ctrl+1"; onActivated: pages.currentIndex = 0 }
-    Shortcut { sequence: "Ctrl+2"; onActivated: pages.currentIndex = 1 }
-    Shortcut { sequence: "Ctrl+3"; onActivated: pages.currentIndex = 2 }
-    Shortcut { sequence: "Ctrl+4"; onActivated: pages.currentIndex = 3 }
-    Shortcut { sequence: "Ctrl+5"; onActivated: pages.currentIndex = 4 }
-    Shortcut { sequence: "Ctrl+6"; onActivated: pages.currentIndex = 5 }
-    Shortcut { sequence: "Ctrl+7"; onActivated: pages.currentIndex = 6 }
-    Shortcut { sequence: "Ctrl+8"; onActivated: pages.currentIndex = 7 }
-    /// Toggle the navigation rail; the chevron in its header does the same.
+    // Keyboard shortcuts. Every sequence comes from ShortcutRegistry so the
+    // Settings page can rebind it; an empty binding disables the action.
+    // `capturing` mutes the whole set while a new combination is recorded.
+    // Page actions require the shell; theme and language also work on the
+    // login/profile screens.
+    readonly property bool shortcutsActive: root.showShell
+                                            && !ShortcutRegistry.capturing
+
     Shortcut {
-        sequence: "Ctrl+B"
+        sequence: ShortcutRegistry.bindings["nav.dashboard"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 0
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["nav.positions"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 1
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["nav.orders"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 2
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["nav.signals"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 3
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["nav.market"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 4
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["nav.gold"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 5
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["nav.team"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 6
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["nav.settings"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 7
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["app.openSettings"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 7
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["app.toggleSidebar"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
         onActivated: uiSettings.sidebarCollapsed = !uiSettings.sidebarCollapsed
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["app.nextPage"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = (pages.currentIndex + 1) % 8
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["app.previousPage"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = (pages.currentIndex + 7) % 8
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["data.refresh"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: {
+            engine.refreshAll()
+            engine.fetchTradeHistory()
+        }
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["view.toggleTheme"] || ""
+        enabled: !ShortcutRegistry.capturing && sequence.length > 0
+        onActivated: Style.dark = !Style.dark
+    }
+    Shortcut {
+        sequence: ShortcutRegistry.bindings["view.toggleLanguage"] || ""
+        enabled: !ShortcutRegistry.capturing && sequence.length > 0
+        onActivated: Translator.language = "zh" === Translator.language ? "en" : "zh"
     }
 
     // Hairline around the rounded chrome so the window stays defined against a

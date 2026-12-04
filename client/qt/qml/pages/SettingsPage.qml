@@ -334,6 +334,83 @@ Flickable {
         }
     }
 
+    // -- Keyboard shortcuts ------------------------------------------------
+    //
+    // One row per action; Change opens the capture dialog and Reset restores
+    // the default. The map itself lives in ShortcutRegistry, which Main.qml
+    // binds its Shortcut objects to, so a rebind applies without a restart.
+    SectionCard {
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.pad
+        Layout.rightMargin: Style.pad
+
+        title: qsTr("Keyboard shortcuts")
+        subtitle: qsTr("Select Change, then press the new combination. Escape cancels.")
+
+        Repeater {
+            model: ShortcutRegistry.actions
+
+            delegate: RowLayout {
+                required property var modelData
+
+                Layout.fillWidth: true
+                spacing: Style.gapSmall
+
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: modelData.label
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                }
+
+                Rectangle {
+                    implicitWidth: Math.max(96, keyLabel.implicitWidth + 16)
+                    implicitHeight: 24
+                    radius: Style.radiusSmall
+                    color: Style.controlBackgroundPressed
+                    border.width: 1
+                    border.color: Style.separator
+
+                    SelectableText {
+                        id: keyLabel
+
+                        anchors.centerIn: parent
+                        readonly property string sequence:
+                            ShortcutRegistry.bindings[modelData.id] || ""
+                        text: sequence.length > 0 ? sequence : qsTr("Disabled")
+                        color: sequence.length > 0 ? Style.text
+                                                   : Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                    }
+                }
+
+                MacButton {
+                    text: qsTr("Change")
+                    onClicked: captureDialog.openFor(modelData)
+                }
+
+                MacButton {
+                    visible: ShortcutRegistry.isOverridden(modelData.id)
+                    text: qsTr("Reset")
+                    onClicked: ShortcutRegistry.resetBinding(modelData.id)
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+
+            Item { Layout.fillWidth: true }
+
+            MacButton {
+                visible: ShortcutRegistry.hasAnyOverride()
+                text: qsTr("Reset all")
+                onClicked: ShortcutRegistry.resetAll()
+            }
+        }
+    }
+
     RowLayout {
         Layout.fillWidth: true
         Layout.leftMargin: Style.pad
@@ -356,6 +433,10 @@ Flickable {
             destructive: true
             onClicked: signOutDialog.open()
         }
+    }
+
+    ShortcutCaptureDialog {
+        id: captureDialog
     }
 
     /// Sign-out is irreversible enough to ask once: it stops the engine and
