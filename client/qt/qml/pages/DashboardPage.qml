@@ -99,6 +99,189 @@ Flickable {
             }
         }
 
+        // -- CFD positions per engine ----------------------------------------
+        //
+        // The cards above answer "how much money"; these tables answer "what
+        // is open". Each engine gets its own read-only table because the two
+        // accounts are deliberately compared side by side. The rows come from
+        // the controller's CFD-filtered positions model, so they cost no extra
+        // request, and the count is only shown once get_positions has replied
+        // (a dash means "not known yet", never "flat").
+        GridLayout {
+            Layout.fillWidth: true
+            columns: root.width < 900 ? 1 : 2
+            columnSpacing: Style.gap
+            rowSpacing: Style.gap
+
+            Repeater {
+                model: [
+                    { controller: root.liveController,
+                      title: qsTr("LIVE"), tone: "live" },
+                    { controller: root.paperController,
+                      title: qsTr("PAPER"), tone: "paper" }
+                ]
+
+                delegate: Rectangle {
+                    id: positionsCard
+                    Layout.fillWidth: true
+                    implicitHeight: positionsBody.implicitHeight + 2 * Style.pad
+                    radius: Style.radius
+                    color: Style.contentBackground
+                    border.width: 1
+                    border.color: Style.separator
+
+                    readonly property var controller: modelData.controller
+                    readonly property var positions:
+                        positionsCard.controller
+                        ? positionsCard.controller.cfdPositions : null
+                    readonly property bool ready:
+                        positionsCard.controller
+                        && positionsCard.controller.connectionState
+                           === EngineController.Ready
+                    readonly property bool known:
+                        positionsCard.ready
+                        && positionsCard.controller.lastPositionsMs > 0
+                    readonly property int count:
+                        positionsCard.positions ? positionsCard.positions.count : 0
+
+                    ColumnLayout {
+                        id: positionsBody
+                        anchors.fill: parent
+                        anchors.margins: Style.pad
+                        spacing: Style.gapSmall
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Style.gapSmall
+
+                            StatusPill {
+                                text: modelData.title
+                                tone: modelData.tone
+                                compact: true
+                            }
+
+                            SelectableText {
+                                text: qsTr("Positions · %1 (%2)")
+                                      .arg(qsTr("CFD"))
+                                      .arg(positionsCard.known
+                                           ? String(positionsCard.count) : "—")
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            FreshnessLabel {
+                                lastUpdatedMs: positionsCard.controller
+                                               ? positionsCard.controller.lastPositionsMs
+                                               : 0
+                                prefix: qsTr("positions")
+                                warningAfterMs: 15000
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Style.gapSmall
+
+                            SelectableText {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 80
+                                text: qsTr("Symbol")
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                            }
+                            SelectableText {
+                                Layout.preferredWidth: 48
+                                text: qsTr("Side")
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                            }
+                            SelectableText {
+                                Layout.preferredWidth: 70
+                                text: qsTr("Qty")
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                                horizontalAlignment: Text.AlignRight
+                            }
+                            SelectableText {
+                                Layout.preferredWidth: 88
+                                text: qsTr("Entry")
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                                horizontalAlignment: Text.AlignRight
+                            }
+                            SelectableText {
+                                Layout.preferredWidth: 88
+                                text: qsTr("uPnL")
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                                horizontalAlignment: Text.AlignRight
+                            }
+                        }
+
+                        Repeater {
+                            model: positionsCard.positions ? positionsCard.positions : []
+
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Style.gapSmall
+
+                                SelectableText {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 80
+                                    text: model.symbol === undefined ? "" : model.symbol
+                                    color: Style.text
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                }
+                                SelectableText {
+                                    Layout.preferredWidth: 48
+                                    text: model.side === undefined ? "" : model.side
+                                    color: "buy" === model.side
+                                           ? Style.success : Style.danger
+                                    font.pixelSize: 12
+                                }
+                                SelectableText {
+                                    Layout.preferredWidth: 70
+                                    text: model.quantity === undefined
+                                          ? "" : String(model.quantity)
+                                    color: Style.text
+                                    font.pixelSize: 12
+                                    horizontalAlignment: Text.AlignRight
+                                }
+                                SelectableText {
+                                    Layout.preferredWidth: 88
+                                    text: model.entry_price === undefined
+                                          ? "" : String(model.entry_price)
+                                    color: Style.text
+                                    font.pixelSize: 12
+                                    horizontalAlignment: Text.AlignRight
+                                }
+                                SelectableText {
+                                    Layout.preferredWidth: 88
+                                    text: model.unrealized_pnl === undefined
+                                          ? "" : Number(model.unrealized_pnl).toFixed(2)
+                                    color: Number(model.unrealized_pnl) >= 0
+                                           ? Style.upColor : Style.downColor
+                                    font.pixelSize: 12
+                                    horizontalAlignment: Text.AlignRight
+                                }
+                            }
+                        }
+
+                        SelectableText {
+                            Layout.fillWidth: true
+                            visible: positionsCard.known && 0 === positionsCard.count
+                            text: qsTr("No open positions on this market")
+                            color: Style.tertiaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                    }
+                }
+            }
+        }
+
         Item { Layout.fillHeight: true }
     }
 }
