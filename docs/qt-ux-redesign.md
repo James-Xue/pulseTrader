@@ -106,14 +106,15 @@ field and combo box already show an accent border).
 
 ## 5. Page changes
 
-- **Dashboard**: two account cards, LIVE (8081) and PAPER (8082), show equity,
-  unrealised PnL, open positions and margin side by side. A second read-only
-  EngineController mirrors the port the primary is not using, so both engines
-  can run together (the engine takes separate lock files). Presence is
-  explicit: a stopped engine renders dashes plus a start hint. Below the cards,
-  a "Primary engine detail" section keeps the market tabs, per-market balances,
-  positions and orders; the paper-ledger reconciliation is a collapsible card
-  and the initial tab falls back to the engine's `active_market`.
+- **Dashboard**: two CFD account cards, LIVE (8081) and PAPER (8082), show
+  equity, unrealised PnL, open positions and margin side by side. The page is
+  scoped to CFD while the gold desk is the only active business line: no
+  market tabs and no spot/futures legs — positions, orders and engine
+  telemetry live on their dedicated pages. A second read-only EngineController
+  mirrors the port the primary is not using, so both engines can run together
+  (the engine takes separate lock files). Presence is explicit: a stopped
+  engine renders dashes plus a start hint, and a connected engine that does not
+  report the CFD leg says so instead of showing a flat account.
 - **Settings → Paper engine**: starts/stops a simulated engine the client owns
   (`EngineLauncher::startPaper`, `trading.paper.toml`, no live credentials) and
   reports whether the dashboard's PAPER card is attached.

@@ -403,7 +403,7 @@ Gold identification is whole-string, case-insensitive equality on `XAUUSD`; XAGU
 | `get_orders` | In-memory snapshot; same throttled reconcile | 30 s | 500 ms (2 Hz) | rest |
 | `get_account` | Global REST mutex + up to 3 REST calls with retries | 120 s | 5 s | slow |
 
-The two list snapshots are what the dashboard's per-market tabs read, so they poll
+The two list snapshots feed the Positions and Orders pages, so they poll
 at 2 Hz; the engine-side throttle (single-flight, 3 s floor) keeps exchange REST
 traffic at the documented floor regardless of how often the UI asks. Balances
 stay at 0.2 Hz on purpose: `get_account` holds the shared REST mutex for the
@@ -979,7 +979,7 @@ Rules:
 ### 6.5 QML layer
 
 - `Main.qml`: `ApplicationWindow` with an adaptive shell — a permanent side rail at width ≥ 900 dp, a bottom `NavigationBar`/`Drawer` below that. Android uses large touch targets (≥48 dp).
-- Pages: Dashboard (status tiles, connection state, halt badge, one tab per market — spot / CFD / futures — showing that market's balances, open positions and open orders), Positions (all + per-market filter), Orders (active + recent, per-market filter), Signals (cards with confidence, age, stale badge), Market (symbol picker from `get_status.symbols` plus free text, ticker, depth, kline table or sparkline), Settings (endpoint, TLS, token, poll intervals, theme).
+- Pages: Dashboard (status tiles, connection state, halt badge, live/paper CFD account cards), Positions (all + per-market filter), Orders (active + recent, per-market filter), Signals (cards with confidence, age, stale badge), Market (symbol picker from `get_status.symbols` plus free text, ticker, depth, kline table or sparkline), Settings (endpoint, TLS, token, poll intervals, theme).
 - `Style.qml` singleton holds colors, spacing, typography and dark/light tokens. Do not hard-code colors in pages.
 - `StatusBar` is always visible: connection state, engine version, uptime, `trading_halted` badge, active market.
 - `StaleBadge` appears when a section's last successful refresh is older than 2× its poll interval.

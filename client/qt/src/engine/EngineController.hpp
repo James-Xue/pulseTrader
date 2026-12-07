@@ -523,7 +523,7 @@ private:
     QHash<int, QString> m_kindErrors;
     QHash<int, qint64> m_kindErrorMs;
     bool m_pollingEnabled = true;
-    bool m_spotHoldingsEnabled = true;
+    bool m_spotHoldingsEnabled = false;
     bool m_redUp = true;
     bool m_paperMode = false;
     bool m_autoConnect = false;

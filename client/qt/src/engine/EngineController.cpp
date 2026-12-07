@@ -236,11 +236,12 @@ EngineController::EngineController(QObject* parent)
     connect(&m_goldTraderTimer, &QTimer::timeout, this, &EngineController::pollGoldTrader);
 
     // 2b. Dashboard preference, persisted across sessions under
-    //     [dashboard] spotHoldings. Read here so the very first account poll
-    //     already uses the saved choice.
+    //     [dashboard] spotHoldings. The dashboard no longer renders the
+    //     spot-holdings table, so the extra per-coin REST pricing calls are
+    //     off by default; the Settings switch can still opt in.
     QSettings settings;
     m_spotHoldingsEnabled = settings
-                                .value(QStringLiteral("dashboard/spotHoldings"), true)
+                                .value(QStringLiteral("dashboard/spotHoldings"), false)
                                 .toBool();
     m_redUp = settings.value(QStringLiteral("ui/redUp"), true).toBool();
     m_paperMode = settings.value(QStringLiteral("ui/paperMode"), false).toBool();

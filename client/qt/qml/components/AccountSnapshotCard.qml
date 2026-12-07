@@ -12,6 +12,10 @@ Rectangle {
     id: root
 
     property var controller
+    /// Wallet leg this card reports. Empty keeps the original aggregate view
+    /// over every leg; "cfd" scopes the card to the CFD account so a card
+    /// never folds in spot/futures balances that are not part of it.
+    property string market: ""
     /// Fallback identity while the engine has not reported its own mode.
     property string title: qsTr("LIVE")
     property string tone: "live"
@@ -24,24 +28,67 @@ Rectangle {
                                    ? root.controller.accountModel : null
     readonly property bool ready: root.controller
         && root.controller.connectionState === EngineController.Ready
+    /// A card scoped to one leg must report that leg only; otherwise the
+    /// aggregate view sums every leg the engine returned.
+    readonly property bool cfdOnly: "cfd" === root.market
+    /// The CFD leg settles in USD; the aggregate view has always been shown
+    /// in USDT because the spot/futures legs are USDT-denominated.
+    readonly property string equityUnit:
+        root.cfdOnly && root.account && root.account.cfdCurrency.length > 0
+        ? root.account.cfdCurrency
+        : (root.cfdOnly ? "USD" : "USDT")
+    /// True when this card's scope actually has a balance to show.
     readonly property bool anyPresent: root.account
-        ? (root.account.spotPresent || root.account.cfdPresent
-           || root.account.futuresPresent)
+        ? (root.cfdOnly ? root.account.cfdPresent
+                        : (root.account.spotPresent || root.account.cfdPresent
+                           || root.account.futuresPresent))
         : false
 
     readonly property double equity: !root.account ? 0.0
-        : (root.account.spotPresent ? root.account.spotTotal : 0.0)
-          + (root.account.cfdPresent ? root.account.cfdTotal : 0.0)
-          + (root.account.futuresPresent ? root.account.futuresTotal : 0.0)
+        : root.cfdOnly
+          ? (root.account.cfdPresent ? root.account.cfdTotal : 0.0)
+          : (root.account.spotPresent ? root.account.spotTotal : 0.0)
+            + (root.account.cfdPresent ? root.account.cfdTotal : 0.0)
+            + (root.account.futuresPresent ? root.account.futuresTotal : 0.0)
     readonly property double unrealised: !root.account ? 0.0
-        : (root.account.cfdPresent ? root.account.cfdUnrealised : 0.0)
-          + (root.account.futuresPresent ? root.account.futuresUnrealised : 0.0)
+        : root.cfdOnly
+          ? (root.account.cfdPresent ? root.account.cfdUnrealised : 0.0)
+          : (root.account.cfdPresent ? root.account.cfdUnrealised : 0.0)
+            + (root.account.futuresPresent ? root.account.futuresUnrealised : 0.0)
     readonly property double marginUsed: !root.account ? 0.0
-        : (root.account.cfdPresent ? root.account.cfdMargin : 0.0)
-          + (root.account.futuresPresent
-             ? root.account.futuresPositionMargin
-               + root.account.futuresOrderMargin
-             : 0.0)
+        : root.cfdOnly
+          ? (root.account.cfdPresent ? root.account.cfdMargin : 0.0)
+          : (root.account.cfdPresent ? root.account.cfdMargin : 0.0)
+            + (root.account.futuresPresent
+               ? root.account.futuresPositionMargin
+                 + root.account.futuresOrderMargin
+               : 0.0)
+
+    /// `get_status` reports positions engine-wide, so a scoped card reads the
+    /// market's filtered model instead. The count must be gated on the poll
+    /// that supplies it — a fresh get_status reply must not make an absent
+    /// get_positions reply read as "0 open". -1 renders as a dash.
+    readonly property int openPositionCount: {
+        if (!root.ready) {
+            return -1
+        }
+
+        if (root.cfdOnly && root.controller.cfdPositions) {
+            return root.controller.lastPositionsMs > 0
+                   ? root.controller.cfdPositions.count
+                   : -1
+        }
+
+        return root.controller.lastStatusMs > 0
+               ? root.controller.openPositions
+               : -1
+    }
+
+    /// Connected and polled, but this card's scope has no balance in the
+    /// engine's reply: the dashes need an explanation instead of reading as
+    /// a flat account.
+    readonly property bool scopeMissing: root.ready && root.controller
+        && root.controller.lastAccountMs > 0 && !root.anyPresent
 
     /// The engine reports its own mode in get_status. Until that reply lands,
     /// the card's configured title is the only trustworthy identity: a
@@ -94,6 +141,16 @@ Rectangle {
                 compact: true
             }
 
+            // Scope tag: the dashboard's cards are CFD-only while the gold
+            // desk is the only active business line. Uppercase because the
+            // engine's market identifiers are lowercase.
+            SelectableText {
+                visible: root.market.length > 0
+                text: root.market.toUpperCase()
+                color: Style.secondaryText
+                font.pixelSize: Style.fontSizeSmall
+            }
+
             SelectableText {
                 text: root.statusText
                 color: root.ready ? Style.success : Style.secondaryText
@@ -120,13 +177,18 @@ Rectangle {
                 spacing: 1
 
                 SelectableText {
-                    text: qsTr("Equity (approx.)")
+                    text: root.cfdOnly ? qsTr("CFD equity")
+                                       : qsTr("Equity (approx.)")
                     color: Style.labelText
                     font.pixelSize: Style.fontSizeSmall
                 }
                 SelectableText {
-                    text: root.anyPresent ? "≈ %1 USDT".arg(
-                              Format.money(root.equity)) : Format.dash
+                    text: root.anyPresent
+                          ? (root.cfdOnly
+                             ? "%1 %2".arg(Format.money(root.equity))
+                                         .arg(root.equityUnit)
+                             : "≈ %1 USDT".arg(Format.money(root.equity)))
+                          : Format.dash
                     color: Style.text
                     font.pixelSize: 18
                     font.weight: Font.DemiBold
@@ -165,8 +227,8 @@ Rectangle {
                     font.pixelSize: Style.fontSizeSmall
                 }
                 SelectableText {
-                    text: root.ready && root.controller.lastStatusMs > 0
-                          ? String(root.controller.openPositions) : Format.dash
+                    text: -1 === root.openPositionCount
+                          ? Format.dash : String(root.openPositionCount)
                     color: Style.text
                     font.pixelSize: 18
                     font.weight: Font.DemiBold
@@ -179,7 +241,8 @@ Rectangle {
                 spacing: 1
 
                 SelectableText {
-                    text: qsTr("Margin used")
+                    text: root.cfdOnly ? qsTr("CFD margin used")
+                                       : qsTr("Margin used")
                     color: Style.labelText
                     font.pixelSize: Style.fontSizeSmall
                 }
@@ -203,6 +266,19 @@ Rectangle {
                 visible: !root.ready && root.hint.length > 0
                 text: root.hint
                 color: Style.tertiaryText
+                font.pixelSize: Style.fontSizeSmall
+                elide: Text.ElideRight
+            }
+
+            // A connected engine whose reply carries no balance for this
+            // scope would otherwise show four unexplained dashes.
+            SelectableText {
+                Layout.fillWidth: true
+                visible: root.scopeMissing
+                text: root.cfdOnly
+                      ? qsTr("The engine did not report a CFD balance yet.")
+                      : qsTr("The engine did not report a balance yet.")
+                color: Style.secondaryText
                 font.pixelSize: Style.fontSizeSmall
                 elide: Text.ElideRight
             }

@@ -48,6 +48,26 @@
         <translation>已用保证金</translation>
     </message>
     <message>
+        <location filename="../qml/components/AccountSnapshotCard.qml" line="158" />
+        <source>CFD equity</source>
+        <translation>CFD 权益</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/AccountSnapshotCard.qml" line="218" />
+        <source>CFD margin used</source>
+        <translation>CFD 已用保证金</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/AccountSnapshotCard.qml" line="279" />
+        <source>The engine did not report a CFD balance yet.</source>
+        <translation>引擎尚未上报 CFD 余额。</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/AccountSnapshotCard.qml" line="280" />
+        <source>The engine did not report a balance yet.</source>
+        <translation>引擎尚未上报余额。</translation>
+    </message>
+    <message>
         <location filename="../qml/components/AccountSnapshotCard.qml" line="209" />
         <source>balances</source>
         <translation>余额</translation>
@@ -68,6 +88,11 @@
 </context>
 <context>
     <name>DashboardPage</name>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="35" />
+        <source>Live and paper CFD accounts</source>
+        <translation>实盘与模拟盘 CFD 账户</translation>
+    </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="275" />
         <source>Open positions</source>
