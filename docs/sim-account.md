@@ -109,6 +109,7 @@ db_path = "data/trades-paper.db"
 # The same venue economics as [paper], minus the process-mode switch.
 state_file = "data/paper-state.json"      # continues the existing paper wallet
 lock_file = "data/engine.paper.lock"
+history_db = "data/trades.db"             # read-only 1m warmup history
 initial_balance_usdt = 10000.0
 maker_fee_rate = 0.0002
 taker_fee_rate = 0.0005
@@ -186,6 +187,11 @@ the live process.
 2. Once the live stack is up (and the CFD symbol metadata is known), the sim
    runtime is constructed: config copy → credentials cleared → lock → state
    load → venue/feed/tracker → EngineServices → RPC start → tick thread.
+   Before the feed starts, the trailing 500 1m bars are seeded read-only from
+   `[sim_account].history_db` (`data/trades.db` carries the accumulated XAUUSD
+   CFD history); the control port opens only after the buffer is warm, or
+   after a 15 s fallback wait. This is what lets GT's `on_start` warmup see
+   bars immediately instead of starting cold behind the REST backfill.
 3. The tick thread calls `services.tickPaperVenue(now_ms)` every 200 ms and
    feeds the sim drawdown guard; `PaperAccountStore` owns its writer thread.
 4. Shutdown stops the RPC server, then the store (final snapshot), then the

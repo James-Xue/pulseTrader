@@ -701,6 +701,11 @@ struct SimAccountConfig
     /// CFD symbols the simulated venue accepts (XAUUSD today).
     std::vector<std::string> symbols{ "XAUUSD" };
 
+    /// Read-only 1m history used to warm the sim feed BEFORE the control port
+    /// opens. data/trades.db carries the accumulated XAUUSD CFD bars; empty
+    /// disables the preload and the feed falls back to its REST backfill.
+    std::string history_db = "data/trades.db";
+
     /// Venue economics, state file and lock; loaded from the same keys as
     /// [paper]. `paper.enabled` stays false — it is not a process mode.
     PaperConfig paper;

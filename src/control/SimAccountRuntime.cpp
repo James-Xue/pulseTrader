@@ -5,6 +5,7 @@
 #include "control/EngineServices.hpp"
 #include "control/JsonRpcServer.hpp"
 #include "control/OrderFlowExecutor.hpp"
+#include "core/PulseError.hpp"
 #include "core/SingleInstanceGuard.hpp"
 #include "core/snapshot_types.hpp"
 #include "core/types.hpp"
@@ -24,9 +25,11 @@
 
 #ifdef PULSE_ENABLE_SQLITE
 #include "trade_recorder/TradeRecorder.hpp"
+#include "backtest/SqliteKlineReader.hpp"
 #endif
 
 #include <chrono>
+#include <filesystem>
 #include <utility>
 
 namespace pulse::control
@@ -394,16 +397,91 @@ bool SimAccountRuntime::start(std::string &error)
     m_store->start(*m_account);
     m_storeStarted = true;
 
-    // 3. Real public market data for the simulated fills.
+    // 3. Warm the CFD buffer from the local history DB BEFORE the feed starts.
+    //    KlineBuffer assumes a single writer, and an external runtime (GT)
+    //    reconnects the moment the control port opens: without this, its
+    //    first get_market(klines=500) can see an empty buffer and every
+    //    member starts cold. The feed's REST poll then continues from live
+    //    data; the DB is read-only here.
+#ifdef PULSE_ENABLE_SQLITE
+    if (!m_sim.history_db.empty()
+        && std::filesystem::exists(m_sim.history_db))
+    {
+        pulse::backtest::SqliteKlineReader history(m_sim.history_db);
+        const auto warm_now_ms = nowMs();
+        const auto warm_from_ms = warm_now_ms - 500 * 60'000;
+
+        for (const auto &symbol : m_sim.symbols)
+        {
+            auto candles = history.fetch(symbol, MarketType::Cfd,
+                                         warm_from_ms, warm_now_ms);
+
+            if (!pulse::ok(candles))
+            {
+                log->warn("[sim] warmup history unavailable for {}: {}",
+                          symbol, pulse::error(candles).message);
+                continue;
+            }
+
+            auto &buffer = m_feed->getKlineBuffer(symbol);
+            std::size_t seeded = 0;
+
+            for (auto &candle : pulse::value(candles))
+            {
+                // Drop the still-forming bar: the strategy loop only fires on
+                // closed candles.
+                if (candle.open_time + 60'000 > warm_now_ms)
+                {
+                    continue;
+                }
+
+                candle.closed = true;
+                buffer.push(candle);
+                ++seeded;
+            }
+
+            log->info("[sim] warmup seeded {} candles into {} from {}",
+                      seeded, symbol, m_sim.history_db);
+        }
+    }
+#endif
+
+    // 4. Real public market data for the simulated fills.
     std::vector<pulse::Symbol> symbols(m_sim.symbols.begin(),
                                        m_sim.symbols.end());
     m_feed->start(symbols);
 
-    // 4. Mirror the restored venue positions into the sim PositionManager so
+    // 4b. Open the control port only once the buffer is warm: seeded history
+    //     counts immediately, otherwise wait (15 s max) for the REST
+    //     backfill. A runtime reconnecting right after start therefore never
+    //     sees an empty book.
+    for (int attempt = 0; attempt < 150; ++attempt)
+    {
+        bool warm = true;
+
+        for (const auto &symbol : m_sim.symbols)
+        {
+            if (0 == m_feed->getKlineBuffer(symbol).size()
+                && !m_feed->lastKlineFetchMs(symbol).has_value())
+            {
+                warm = false;
+                break;
+            }
+        }
+
+        if (warm)
+        {
+            break;
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+
+    // 5. Mirror the restored venue positions into the sim PositionManager so
     //    the control plane, the dashboard and the risk gate see them.
     m_services->importPaperPositions();
 
-    // 5. Control socket. A bind failure must not take the live engine down.
+    // 6. Control socket. A bind failure must not take the live engine down.
     if (!m_server->start())
     {
         error = "simulated control port " + std::to_string(m_sim.control_port)

@@ -303,6 +303,9 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
             << "db_path = \""
             << tomlString(simData + QStringLiteral("/trades-paper.db"))
             << "\"\n"
+            << "history_db = \""
+            << tomlString(simData + QStringLiteral("/trades.db"))
+            << "\"\n"
             << "symbols = [\"XAUUSD\"]\n"
             << "state_file = \""
             << tomlString(simData + QStringLiteral("/paper-state.json"))
