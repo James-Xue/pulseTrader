@@ -53,6 +53,7 @@ PulseConfig makeSimConfig()
     cfg.sim_account.enabled = true;
     cfg.sim_account.account_id = "sim-test";
     cfg.sim_account.db_path = "data/trades-paper.db";
+    cfg.sim_account.history_db = "data/trades.db";
     cfg.sim_account.bind_address = "127.0.0.1";
     cfg.sim_account.control_port = 8082;
     cfg.sim_account.symbols = { "XAUUSD" };
@@ -217,6 +218,7 @@ TEST(ConfigSimAccountTest, ParserFillsTheVenueEconomics)
             << "enabled = true\n"
             << "account_id = \"sim-1\"\n"
             << "db_path = \"data/trades-paper.db\"\n"
+            << "history_db = \"data/history-test.db\"\n"
             << "symbols = [\"XAUUSD\"]\n"
             << "state_file = \"data/paper-state.json\"\n"
             << "initial_balance_usdt = 500.0\n"
@@ -239,6 +241,7 @@ TEST(ConfigSimAccountTest, ParserFillsTheVenueEconomics)
     EXPECT_EQ("sim-1", cfg.sim_account.account_id);
     EXPECT_EQ(8082, cfg.sim_account.control_port);
     EXPECT_EQ("XAUUSD", cfg.sim_account.symbols.at(0));
+    EXPECT_EQ("data/history-test.db", cfg.sim_account.history_db);
     EXPECT_DOUBLE_EQ(500.0, cfg.sim_account.paper.initial_balance_usdt);
     EXPECT_FALSE(cfg.sim_account.paper.enabled);
     EXPECT_DOUBLE_EQ(100.0, cfg.sim_account.paper.contract_volume.at("XAUUSD"));
