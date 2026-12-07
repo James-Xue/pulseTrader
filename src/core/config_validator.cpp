@@ -12,6 +12,7 @@
 #include "core/config_validator.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -153,6 +154,208 @@ PulseError validatePaperConfig(const PulseConfig &cfg)
 
 } // namespace
 
+namespace
+{
+
+/// Normalize a configured path for the isolation comparisons. The paths need
+/// not exist yet, so weakly_canonical (which resolves the existing prefix and
+/// normalizes the rest) is the right tool; on error fall back to lexical
+/// normalization so validation never throws.
+std::filesystem::path normalizedPath(const std::string &path)
+{
+    std::error_code ec;
+    auto absolutePath = std::filesystem::absolute(
+        std::filesystem::path(path), ec);
+
+    if (ec)
+    {
+        absolutePath = std::filesystem::path(path);
+    }
+
+    ec.clear();
+    auto normalized = std::filesystem::weakly_canonical(absolutePath, ec);
+
+    if (ec)
+    {
+        return absolutePath.lexically_normal();
+    }
+
+    return normalized;
+}
+
+bool samePath(const std::string &lhs, const std::string &rhs)
+{
+    return normalizedPath(lhs) == normalizedPath(rhs);
+}
+
+// ---------------------------------------------------------------------------
+// validateSimAccountConfig — [sim_account] co-hosted simulated account
+//
+// The sim account rides INSIDE a credentialed live process (unlike [paper],
+// which forbids credentials), so every isolation rule below is about keeping
+// the two books apart: a distinct control port, distinct state/DB files, and
+// no shared lock with the live engine.
+// ---------------------------------------------------------------------------
+PulseError validateSimAccountConfig(const PulseConfig &cfg)
+{
+    const auto &sim = cfg.sim_account;
+
+    if (cfg.paper.enabled)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account] and [paper] are mutually exclusive "
+                           "(one simulation identity per process)" };
+    }
+
+    if (cfg.exchange.testnet)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account] requires testnet = false (the TradFi "
+                           "CFD venue has no testnet)" };
+    }
+
+    if (sim.bind_address != "127.0.0.1" && sim.bind_address != "localhost")
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].control.bind_address must be "
+                           "loopback (127.0.0.1 or localhost)" };
+    }
+
+    if (0 >= sim.control_port || 65535 < sim.control_port)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].control.port must be in 1..65535" };
+    }
+
+    if (sim.control_port == cfg.control.port)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].control.port must differ from the "
+                           "live [control].port" };
+    }
+
+    if (sim.symbols.empty())
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].symbols must not be empty" };
+    }
+
+    // The simulated venue sizes CFD margin from the contract volume. The
+    // authenticated symbol-detail endpoint is unavailable to a credential-less
+    // sim client, so every symbol must carry its contract size here.
+    for (const auto &symbol : sim.symbols)
+    {
+        const auto volume = sim.paper.contract_volume.find(symbol);
+
+        if (sim.paper.contract_volume.end() == volume || 0.0 >= volume->second)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               "[sim_account].contract_volume is missing a "
+                               "positive entry for \"" + symbol + "\"" };
+        }
+    }
+
+    // Paths are compared after normalization: './data/trades.db' and an
+    // absolute spelling of the same file must not slip past the isolation.
+    if (sim.db_path.empty() || samePath(sim.db_path, cfg.sqlite.dbPath))
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].db_path must differ from the live "
+                           "[sqlite].dbPath" };
+    }
+
+    if (sim.paper.state_file.empty()
+        || samePath(sim.paper.state_file, cfg.sqlite.dbPath)
+        || samePath(sim.paper.state_file, sim.db_path))
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].state_file must differ from the "
+                           "live [sqlite].dbPath and the sim db_path" };
+    }
+
+    if (samePath(sim.paper.lock_file, "data/engine.lock"))
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].lock_file must differ from the live "
+                           "lock data/engine.lock" };
+    }
+
+    if (0.0 >= sim.paper.initial_balance_usdt)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].initial_balance_usdt must be > 0" };
+    }
+
+    // The simulator accepts the same venue knobs as [paper], so it must
+    // enforce the same ranges. Weaker checks here are a typo hazard: a 50%
+    // fee rate or a 0 ms mark age would pass validation and poison every
+    // simulated fill.
+    const auto rate_ok = [](double rate)
+    { return rate >= 0.0 && rate < 0.01; };
+
+    if (!rate_ok(sim.paper.maker_fee_rate) || !rate_ok(sim.paper.taker_fee_rate)
+        || !rate_ok(sim.paper.spot_fee_rate))
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account] maker/taker/spot fee rates must be "
+                           "in [0, 0.01)" };
+    }
+
+    if (sim.paper.cfd_commission_usdt_per_lot < 0.0
+        || sim.paper.cfd_swap_usdt_per_lot_per_day < 0.0)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account] CFD commission and swap must be "
+                           ">= 0" };
+    }
+
+    if (sim.paper.slippage_bps < 0.0 || sim.paper.slippage_bps > 100.0)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].slippage_bps must be in [0, 100]" };
+    }
+
+    if (sim.paper.fill_ratio <= 0.0 || sim.paper.fill_ratio > 1.0)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].fill_ratio must be in (0, 1]" };
+    }
+
+    if (sim.paper.max_mark_age_ms < 100 || sim.paper.max_mark_age_ms > 600000)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].max_mark_age_ms must be in "
+                           "[100, 600000]" };
+    }
+
+    if (sim.paper.maintenance_rate <= 0.0
+        || sim.paper.maintenance_rate >= 1.0)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].maintenance_rate must be in (0, 1)" };
+    }
+
+    if (sim.paper.cfd_stop_out_level <= 0.0
+        || sim.paper.cfd_stop_out_level > 1.0)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].cfd_stop_out_level must be in "
+                           "(0, 1]" };
+    }
+
+    if (sim.paper.snapshot_interval_ms < 100
+        || sim.paper.snapshot_interval_ms > 60000)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[sim_account].snapshot_interval_ms must be in "
+                           "[100, 60000]" };
+    }
+
+    return {};
+}
+
+} // namespace
+
 PulseError validateConfig(const PulseConfig &cfg)
 {
     // -----------------------------------------------------------------------
@@ -214,6 +417,19 @@ PulseError validateConfig(const PulseConfig &cfg)
     {
         return PulseError{ErrorCode::ConfigValidationError,
                           "exchange.restTimeoutMs must be > 0"};
+    }
+
+    // -----------------------------------------------------------------------
+    // 2b. Co-hosted simulated account ([sim_account])
+    // -----------------------------------------------------------------------
+    if (cfg.sim_account.enabled)
+    {
+        const PulseError sim_err = validateSimAccountConfig(cfg);
+
+        if (ErrorCode::Ok != sim_err.code)
+        {
+            return sim_err;
+        }
     }
 
     // -----------------------------------------------------------------------

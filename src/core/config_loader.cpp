@@ -1084,6 +1084,412 @@ PulseError parsePaper(const toml::value &root, PaperConfig &out)
     return {};
 }
 
+// ---------------------------------------------------------------------------
+// parseSimAccount — [sim_account] section (2026-12-07)
+//
+// Same fail-closed rule as [paper]: unknown keys are a hard error, because a
+// typo that silently disables the simulated account would leave the operator
+// believing a second account exists when it does not.
+// ---------------------------------------------------------------------------
+// Strict readers for [sim_account]: an ABSENT key keeps the default, while a
+// PRESENT key of the wrong TOML type is a hard error. toml::find_or catches
+// toml::type_error and silently returns the fallback, which would let
+// `enabled = "yes"` leave the simulated account disabled without a word.
+template <typename T>
+PulseError readSimScalar(const toml::value &table, const char *key, T &out)
+{
+    if (!table.contains(key))
+    {
+        return {};
+    }
+
+    try
+    {
+        out = toml::get<T>(table.at(key));
+    }
+    catch (const toml::type_error &)
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           std::string("[sim_account] ") + key
+                               + " has the wrong TOML type" };
+    }
+
+    return {};
+}
+
+PulseError readSimNumber(const toml::value &table, const char *key, double &out)
+{
+    if (!table.contains(key))
+    {
+        return {};
+    }
+
+    const auto &value = table.at(key);
+
+    try
+    {
+        out = toml::get<double>(value);
+        return {};
+    }
+    catch (const toml::type_error &)
+    {
+    }
+
+    try
+    {
+        out = static_cast<double>(toml::get<std::int64_t>(value));
+        return {};
+    }
+    catch (const toml::type_error &)
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           std::string("[sim_account] ") + key
+                               + " must be a number" };
+    }
+}
+
+PulseError readSimInteger(const toml::value &table, const char *key, int &out)
+{
+    if (!table.contains(key))
+    {
+        return {};
+    }
+
+    const auto &value = table.at(key);
+
+    try
+    {
+        out = static_cast<int>(toml::get<std::int64_t>(value));
+        return {};
+    }
+    catch (const toml::type_error &)
+    {
+    }
+
+    try
+    {
+        out = static_cast<int>(toml::get<double>(value));
+        return {};
+    }
+    catch (const toml::type_error &)
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           std::string("[sim_account] ") + key
+                               + " must be an integer" };
+    }
+}
+
+PulseError parseSimAccount(const toml::value &root, SimAccountConfig &out)
+{
+    if (!root.contains("sim_account"))
+    {
+        return {};
+    }
+
+    const auto &sec = root.at("sim_account");
+
+    if (!sec.is_table())
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           "[sim_account] must be a table" };
+    }
+
+    static const std::set<std::string> kAllowed{
+        "enabled",
+        "account_id",
+        "db_path",
+        "symbols",
+        "control",
+        "initial_balance_usdt",
+        "state_file",
+        "lock_file",
+        "maker_fee_rate",
+        "taker_fee_rate",
+        "spot_fee_rate",
+        "cfd_commission_usdt_per_lot",
+        "cfd_swap_usdt_per_lot_per_day",
+        "slippage_bps",
+        "fill_ratio",
+        "max_mark_age_ms",
+        "maintenance_rate",
+        "cfd_stop_out_level",
+        "stop_out_enabled",
+        "snapshot_interval_ms",
+        "contract_volume",
+        "price_tick",
+    };
+
+    for (const auto &entry : sec.as_table())
+    {
+        if (0 == kAllowed.count(entry.first))
+        {
+            return PulseError{ ErrorCode::ConfigInvalidValue,
+                               "[sim_account] unknown key '" + entry.first
+                                   + "' (a typo here must not silently "
+                                     "disable the simulated account)" };
+        }
+    }
+
+    PulseError err;
+
+    err = readSimScalar(sec, "enabled", out.enabled);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimScalar(sec, "account_id", out.account_id);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimScalar(sec, "db_path", out.db_path);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    if (sec.contains("symbols"))
+    {
+        const auto &arr = sec.at("symbols");
+
+        if (!arr.is_array())
+        {
+            return PulseError{ ErrorCode::ConfigInvalidValue,
+                               "[sim_account] symbols must be an array of "
+                               "strings" };
+        }
+
+        out.symbols.clear();
+        for (const auto &elem : arr.as_array())
+        {
+            if (!elem.is_string())
+            {
+                return PulseError{ ErrorCode::ConfigInvalidValue,
+                                   "[sim_account] symbols entries must be "
+                                   "strings" };
+            }
+            out.symbols.push_back(elem.as_string());
+        }
+    }
+
+    if (sec.contains("control"))
+    {
+        const auto &control = sec.at("control");
+
+        if (!control.is_table())
+        {
+            return PulseError{ ErrorCode::ConfigInvalidValue,
+                               "[sim_account.control] must be a table" };
+        }
+
+        static const std::set<std::string> kControlAllowed{ "bind_address",
+                                                            "port" };
+
+        for (const auto &entry : control.as_table())
+        {
+            if (0 == kControlAllowed.count(entry.first))
+            {
+                return PulseError{ ErrorCode::ConfigInvalidValue,
+                                   "[sim_account.control] unknown key '"
+                                       + entry.first + "'" };
+            }
+        }
+
+        err = readSimScalar(control, "bind_address", out.bind_address);
+
+        if (ErrorCode::Ok != err.code)
+        {
+            return err;
+        }
+
+        err = readSimInteger(control, "port", out.control_port);
+
+        if (ErrorCode::Ok != err.code)
+        {
+            return err;
+        }
+    }
+
+    // Venue economics reuse the [paper] keys. The paper struct's `enabled`
+    // stays false: this is an account, never a process mode.
+    PaperConfig &paper = out.paper;
+    paper.enabled = false;
+    paper.account_id = out.account_id;
+
+    err = readSimNumber(sec, "initial_balance_usdt",
+                        paper.initial_balance_usdt);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimScalar(sec, "state_file", paper.state_file);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimScalar(sec, "lock_file", paper.lock_file);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "maker_fee_rate", paper.maker_fee_rate);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "taker_fee_rate", paper.taker_fee_rate);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "spot_fee_rate", paper.spot_fee_rate);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "cfd_commission_usdt_per_lot",
+                        paper.cfd_commission_usdt_per_lot);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "cfd_swap_usdt_per_lot_per_day",
+                        paper.cfd_swap_usdt_per_lot_per_day);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "slippage_bps", paper.slippage_bps);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "fill_ratio", paper.fill_ratio);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimInteger(sec, "max_mark_age_ms", paper.max_mark_age_ms);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "maintenance_rate", paper.maintenance_rate);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimNumber(sec, "cfd_stop_out_level", paper.cfd_stop_out_level);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimScalar(sec, "stop_out_enabled", paper.stop_out_enabled);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimInteger(sec, "snapshot_interval_ms",
+                         paper.snapshot_interval_ms);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    // Symbol tables: every value must be a number; a wrong type must not fall
+    // back to "no contract size" silently.
+    const auto readSymbolTable =
+        [](const toml::value &table, const char *key,
+           std::map<std::string, double> &out) -> PulseError
+    {
+        if (!table.contains(key))
+        {
+            return {};
+        }
+
+        const auto &section = table.at(key);
+
+        if (!section.is_table())
+        {
+            return PulseError{ ErrorCode::ConfigInvalidValue,
+                               std::string("[sim_account] ") + key
+                                   + " must be a table" };
+        }
+
+        std::map<std::string, double> values;
+
+        for (const auto &entry : section.as_table())
+        {
+            const auto &value = entry.second;
+
+            if (!value.is_floating() && !value.is_integer())
+            {
+                return PulseError{ ErrorCode::ConfigInvalidValue,
+                                   std::string("[sim_account] ") + key
+                                       + " entries must be numbers" };
+            }
+
+            values[entry.first] =
+                value.is_floating()
+                    ? value.as_floating()
+                    : static_cast<double>(value.as_integer());
+        }
+
+        out = std::move(values);
+        return {};
+    };
+
+    err = readSymbolTable(sec, "contract_volume", paper.contract_volume);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSymbolTable(sec, "price_tick", paper.price_tick);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    return {};
+}
+
 PulseError parseSqlite(const toml::value &root, SqliteConfig &out)
 {
     if (!root.contains("sqlite"))
@@ -1428,6 +1834,13 @@ Result<PulseConfig> loadConfigFile(const std::filesystem::path &path)
     }
 
     err = parsePaper(root, cfg.paper);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = parseSimAccount(root, cfg.sim_account);
 
     if (ErrorCode::Ok != err.code)
     {

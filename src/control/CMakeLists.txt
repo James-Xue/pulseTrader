@@ -13,6 +13,7 @@ add_library(pulse_control STATIC
     OrderFlowExecutor.cpp
     OrderIdempotency.cpp
     EngineServices.cpp
+    SimAccountRuntime.cpp
     JsonRpcServer.cpp
     ControlClient.cpp
     CommandParser.cpp

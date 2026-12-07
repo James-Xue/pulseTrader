@@ -64,6 +64,7 @@
 #include "control/JsonRpcServer.hpp"
 #include "control/McpServer.hpp"
 #include "control/OrderFlowExecutor.hpp"
+#include "control/SimAccountRuntime.hpp"
 
 #include <fmt/ranges.h>
 
@@ -1803,6 +1804,31 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // demand via `sync_positions` / REPL `sync`.
     (void)services.syncPositions();
 
+    // ------------------------------------------------------------------
+    // 11a. Co-hosted simulated account ([sim_account])
+    // ------------------------------------------------------------------
+    // A second, fully isolated execution stack in this process: its own
+    // ledger, risk book, trade recorder, market feed and control socket
+    // (8082). The live stack above is untouched. A startup failure is logged
+    // and the live engine keeps running — availability of the real account
+    // outranks the simulation.
+    std::unique_ptr<pulse::control::SimAccountRuntime> sim_runtime;
+    if (cfg.sim_account.enabled)
+    {
+        sim_runtime =
+            std::make_unique<pulse::control::SimAccountRuntime>(cfg);
+        std::string sim_error;
+
+        if (!sim_runtime->start(sim_error))
+        {
+            log->critical("[sim] simulated account failed to start: {}",
+                          sim_error);
+            log->critical("[sim] continuing without it; the live engine is "
+                          "unaffected");
+            sim_runtime.reset();
+        }
+    }
+
     // L7 protective exits (audit B1): engine-side stop-loss / take-profit
     // supervisor. Exchange-side SL/TP orders are not attached to futures
     // entries yet, so this is the only backstop while the process is alive.
@@ -2647,6 +2673,14 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // ------------------------------------------------------------------
     log->info("──────────────────────────────────────────────────");
     log->info("Shutdown signal received. Stopping trading engine...");
+
+    // The sim stack shuts down FIRST: its tick/feed/RPC threads join and its
+    // final ledger snapshot is written while the logger is still alive.
+    if (sim_runtime)
+    {
+        sim_runtime.reset();
+        log->info("[sim] simulated account stopped");
+    }
 
     // L9: Control plane (stop before layers so remote clients drop cleanly)
     if (control_server)

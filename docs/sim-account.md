@@ -1,0 +1,225 @@
+# Simulated Account Inside the Live Engine
+
+| Field | Value |
+| ----- | ----- |
+| Status | Proposed — implementation in progress |
+| Branch | `feat/sim-account` |
+| Date | 2026-12-07 |
+| Related | [paper-trading.md](paper-trading.md) · [architecture.md](architecture.md) · [qt-client-design.md](qt-client-design.md) |
+
+## 1. Goal
+
+One `pulsetrader trade` process must manage **two accounts at the same time**:
+
+1. the **live account** on Gate.io (real money, real Gate execution), and
+2. a **simulated account** with virtual funds that trades against the same real
+   market data (currently XAUUSD CFD), executed by the local `PaperVenue`.
+
+The Qt client shows both accounts and their CFD positions side by side. There
+is no second engine to launch or manage: the simulated account starts and stops
+with the live engine.
+
+### Non-goals (P1)
+
+- Simulated futures/spot trading (`PaperVenue` is CFD-only today).
+- Simulated strategy instances inside the sim stack (P2); P1 accepts manual,
+  REPL, MCP and GT/external-runtime orders.
+- A single control port with an `account` selector (P3, optional).
+- Gate's exchange-side demo account (no API access; CFD has no demo venue).
+
+## 2. Current state
+
+Today "paper" is a **separate process**: `pulsetrader paper --config
+trading.paper.toml` requires `[paper].enabled = true`, forbids exchange
+credentials, arms a process-wide REST/WS guard, and takes its own lock, state
+file, trade DB and control port (8082). The engine core is single-account:
+`EngineServices` infers "paper" from `m_paperVenue != nullptr`, and one
+`PositionManager`, `RiskManager`, `DrawdownGuard`, `OrderFlowExecutor` and
+`TradeRecorder` serve the whole process.
+
+The Qt client already renders two accounts: a primary controller (live 8081 or
+paper 8082) plus a read-only mirror controller attached to the opposite port.
+
+## 3. Architecture decision
+
+**Co-host a second, complete execution stack inside the live process**
+(`SimAccountRuntime`). The live stack is not modified; the sim stack is a
+second set of the existing components.
+
+```
+pulsetrader trade (one process, one engine.lock)
+├── Live stack (unchanged)
+│   ├── L1 Gate REST/WS (credentialed)
+│   ├── L3 feeds · L6 strategies · L7 PositionManager/DrawdownGuard/RiskManager
+│   ├── L8 OrderFlowExecutor → Gate execution
+│   └── L9 EngineServices A + JsonRpcServer 127.0.0.1:8081
+└── SimAccountRuntime (only when [sim_account].enabled)
+    ├── public CFD REST client (empty credentials) + REST-poll MarketFeed
+    ├── PaperAccount + PaperVenue + PaperAccountStore (data/paper-state.json)
+    ├── PositionManager + DrawdownGuard + RiskManager (isolated book)
+    ├── OrderFlowExecutor whose only CFD placer/tracker is PaperVenue
+    ├── TradeRecorder (data/trades-paper.db)
+    └── EngineServices B + JsonRpcServer 127.0.0.1:8082
+```
+
+### Why not an account dimension inside `EngineServices`
+
+Routing live vs sim orders through one service bundle requires touching ~10
+process-wide `m_paperVenue != nullptr` sentinels, account-less position/order
+ids, one shared risk/drawdown stack, one idempotency cache and one trade
+ledger. A single missed branch can route a real close into the venue (or a sim
+close to the exchange). The co-host keeps isolation **structural**: the sim
+stack has no live placer at all, so a misrouted sim order fails closed with
+"No executor for market_type" instead of reaching Gate.
+
+## 4. Safety invariants
+
+1. **The process-wide paper guard stays OFF.** It would block every private
+   REST/WS call of the live account. The sim stack is safe without it because
+   its Gate client is constructed with **empty credentials** and its only
+   order path is `PaperVenue`, which never calls Gate.
+2. **No shared book.** Separate `PositionManager`, `DrawdownGuard`,
+   `RiskManager`, `OrderRateLimiter`, `OrderFlowExecutor` and `TradeRecorder`.
+   Live exit supervisors (`GoldTrader`, `ProtectiveExitManager`,
+   `ensureFuturesStops`, the grid) never see sim positions; the sim stack never
+   runs exchange reconciliation or ghost pruning.
+3. **Separate locks.** The live process keeps `data/engine.lock`; the sim
+   runtime takes `data/engine.paper.lock` (the standalone paper lock), so a
+   standalone paper engine cannot run against the same state file at the same
+   time.
+4. **Config separation.** `[paper]` remains a standalone profile and stays
+   mutually exclusive with `[sim_account]`. `[sim_account]` requires live
+   credentials, CFD wiring and contract sizes; its state/DB paths must not
+   collide with the live SQLite file.
+5. **Sim failure is not live failure.** A lock/state/bind failure is logged
+   critical and the sim stack stays down; the live engine keeps trading.
+6. **No credential exposure.** The sim stack uses the live `ExchangeConfig`
+   with `apiKey`/`apiSecret` cleared; only public market-data endpoints are
+   reachable.
+
+## 5. Configuration
+
+```toml
+# Live profile (trading.toml). The sim account is optional and off by default.
+[sim_account]
+enabled = true
+account_id = "sim-default"
+db_path = "data/trades-paper.db"
+
+# The same venue economics as [paper], minus the process-mode switch.
+state_file = "data/paper-state.json"      # continues the existing paper wallet
+lock_file = "data/engine.paper.lock"
+initial_balance_usdt = 10000.0
+maker_fee_rate = 0.0002
+taker_fee_rate = 0.0005
+spot_fee_rate = 0.001
+cfd_commission_usdt_per_lot = 6.0
+cfd_swap_usdt_per_lot_per_day = 0.0
+slippage_bps = 0.0
+fill_ratio = 1.0
+max_mark_age_ms = 5000
+maintenance_rate = 0.005
+cfd_stop_out_level = 0.5
+stop_out_enabled = true
+snapshot_interval_ms = 1000
+
+symbols = ["XAUUSD"]
+[sim_account.contract_volume]
+XAUUSD = 100.0        # 1 lot = 100 oz
+[sim_account.price_tick]
+XAUUSD = 0.01
+
+[sim_account.control]
+bind_address = "127.0.0.1"
+port = 8082
+```
+
+Rules enforced by the validator:
+
+- `[sim_account]` + `[paper]` is rejected (two simulation identities).
+- `testnet = true` is rejected (the TradFi CFD venue is mainnet-only).
+- `control.port` must differ from the live control port and bind loopback.
+- Every `symbols[]` entry needs a positive `contract_volume` (the
+  authenticated symbol-detail endpoint is unavailable to the sim client).
+- `db_path` must differ from `[sqlite].dbPath`; the state file must not equal
+  the live trade DB.
+- Unknown keys inside `[sim_account]` are hard errors (same fail-closed rule
+  as `[paper]`).
+
+## 6. Control plane
+
+The sim stack reuses `makeMethodRegistry(EngineServices&)`, so **port 8082
+speaks exactly the same 41 methods and JSON shapes** as the standalone paper
+engine. Nothing on 8081 changes. P1 does not add an account selector or a
+`sim_account` block to `get_status`; those are P3/P1.1 respectively. The sim
+stack enables the external-order gate unconditionally — its exposure is
+virtual, so GT may trade it without touching the live profile's
+`[control] external_orders_enabled`. Manual/REPL/MCP/GT order paths are
+unchanged. GT's runner keeps targeting 8082 and now reaches a stack inside
+the live process.
+
+## 7. Client
+
+- The engine already exposes both accounts; the client's primary/ mirror
+  controllers (8081 live, 8082 sim) need no wiring change.
+- The live config the Qt client generates includes `[sim_account]` with
+  `enabled = true`, port 8082 and the paper defaults, so every client-managed
+  live engine co-hosts the simulated account.
+- The dashboard keeps two account cards and two CFD position tables; the
+  paper side is relabelled **SIM** ("模拟") and the endpoint is 8082.
+- P1 leaves the controller/transport wiring untouched. A `sim_account` block
+  in `get_status` and hiding the legacy "Start paper engine" control while the
+  live engine hosts a sim account are follow-ups (P1.1).
+
+## 8. Persistence and migration
+
+- P1 reuses `data/paper-state.json` and `data/trades-paper.db`, preserving the
+  existing paper wallet, positions and trade history.
+- Before starting a live engine with `[sim_account].enabled`, stop any
+  standalone paper engine: the shared `data/engine.paper.lock` enforces this.
+- The standalone `paper` subcommand and `trading.paper.toml` remain available
+  as a development tool (e.g. no live account available).
+
+## 9. Lifecycle
+
+1. `runTrade` builds and starts the live stack exactly as today.
+2. Once the live stack is up (and the CFD symbol metadata is known), the sim
+   runtime is constructed: config copy → credentials cleared → lock → state
+   load → venue/feed/tracker → EngineServices → RPC start → tick thread.
+3. The tick thread calls `services.tickPaperVenue(now_ms)` every 200 ms and
+   feeds the sim drawdown guard; `PaperAccountStore` owns its writer thread.
+4. Shutdown stops the RPC server, then the store (final snapshot), then the
+   feed; the live stack then shuts down as usual.
+
+## 10. Acceptance tests
+
+- Config: live credentials + `[sim_account]` accepted; `[paper]` + sim
+  rejected; port collision / testnet / missing contract volume rejected;
+  unknown key rejected.
+- Runtime: a sim market order fills through `PaperVenue`; a sim futures order
+  fails closed with "No executor for market_type" and never touches Gate.
+- Isolation: opening/closing a sim position leaves the live `PositionManager`
+  untouched; the live 8081 `get_status` response is unchanged (no
+  `sim_account` block until P1.1, see §6), while the sim stack's 8082
+  `get_status` reports `mode = "paper"` / `simulated = true`.
+- Regression: the existing engine suite stays green; the Qt client tests stay
+  green.
+
+## 11. Phases
+
+| Phase | Scope |
+| ----- | ----- |
+| **P1 (this branch)** | `[sim_account]`, `SimAccountRuntime`, live-engine wiring, client generated config + SIM label; manual/REPL/MCP/GT orders only |
+| P2 | Simulated strategy instances (`[sim_account.strategy]`) and a per-account risk overlay |
+| P3 | Optional `account=live\|sim` selector on the 8081 control plane; retire the mirror |
+| P4 | Retire the standalone paper process if it is no longer used |
+
+## 12. Risks
+
+- **Duplicated market data**: the sim stack polls the public CFD REST feed.
+  One extra poller per live engine; no WebSocket, no private calls.
+- **CFD-only venue**: futures/spot simulation remains unsupported until the
+  documented P3 venue extension.
+- **Operator cost**: the second control port is another surface; in P1 it is
+  loopback plaintext (the Qt client's transport is plaintext too, and the live
+  `[control]` token/TLS is not inherited). TLS/token parity is a follow-up.

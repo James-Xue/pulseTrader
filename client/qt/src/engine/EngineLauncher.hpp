@@ -66,7 +66,8 @@ public:
                                              const QString& proxy,
                                              const QString& symbols,
                                              int port,
-                                             const QString& runtimeDir);
+                                             const QString& runtimeDir,
+                                             const QString& simRepoRoot = QString());
 
     /// Locate the engine binary: PULSE_ENGINE_BIN, then the build trees next
     /// to the client, then PATH. Empty when nothing executable was found.

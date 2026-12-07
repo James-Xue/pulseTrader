@@ -175,13 +175,13 @@
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="247" />
-        <source>PAPER</source>
+        <source>SIM</source>
         <translation>模拟</translation>
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="250" />
-        <source>Start the paper engine from Settings or run ./run.sh paper.</source>
-        <translation>请从设置页启动模拟引擎，或运行 ./run.sh paper。</translation>
+        <source>Runs inside the live engine on port 8082.</source>
+        <translation>内置于实盘引擎（端口 8082）。</translation>
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="483" />
@@ -2363,8 +2363,8 @@
     </message>
     <message>
         <location filename="../qml/pages/SettingsPage.qml" line="37" />
-        <source>The dashboard PAPER card is live.</source>
-        <translation>仪表盘 PAPER 卡片已连接。</translation>
+        <source>The dashboard SIM card is live.</source>
+        <translation>仪表盘 SIM 卡片已连接。</translation>
     </message>
     <message>
         <location filename="../qml/pages/SettingsPage.qml" line="40" />
