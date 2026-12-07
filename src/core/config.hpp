@@ -674,6 +674,38 @@ struct PaperConfig
     std::map<std::string, double> price_tick;
 };
 
+// ---------------------------------------------------------------------------
+// SimAccountConfig — [sim_account] simulated account co-hosted by the live
+// `trade` process (2026-12-07)
+//
+// Unlike [paper], this is NOT a process mode: the live engine keeps its
+// credentials and opens a second, isolated execution stack for a virtual
+// wallet. The venue economics are the [paper] ones, so the same keys are
+// accepted here (minus the process switch), plus the sim control endpoint.
+// ---------------------------------------------------------------------------
+struct SimAccountConfig
+{
+    /// Master switch. The live process stays fully live with this false.
+    bool enabled = false;
+
+    /// Ledger identity, distinct from the live exchange account.
+    std::string account_id = "sim-default";
+
+    /// SQLite file for the simulated fills (must differ from [sqlite].dbPath).
+    std::string db_path = "data/trades-paper.db";
+
+    /// Control socket of the sim stack. Loopback only.
+    std::string bind_address = "127.0.0.1";
+    int control_port = 8082;
+
+    /// CFD symbols the simulated venue accepts (XAUUSD today).
+    std::vector<std::string> symbols{ "XAUUSD" };
+
+    /// Venue economics, state file and lock; loaded from the same keys as
+    /// [paper]. `paper.enabled` stays false — it is not a process mode.
+    PaperConfig paper;
+};
+
 struct PulseConfig
 {
     ExchangeConfig exchange;
@@ -691,6 +723,7 @@ struct PulseConfig
     BacktestConfig backtest;            ///< [backtest] backtest/kline-store tooling (M33).
     ExecutionConfig execution;          ///< [execution] markets wired without a strategy.
     PaperConfig paper;                  ///< [paper] in-process simulated venue (2026-11-25).
+    SimAccountConfig sim_account;       ///< [sim_account] co-hosted simulated account (2026-12-07).
     std::vector<std::string> symbols; ///< Symbols to trade, e.g. {"BTC_USDT"}.
     /// Extra symbols to stream in the ACTIVE market only (watchlist). They are
     /// unioned into that market's feed subscriptions but create no strategy

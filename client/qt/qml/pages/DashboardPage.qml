@@ -92,10 +92,10 @@ Flickable {
                 Layout.fillWidth: true
                 controller: root.paperController
                 market: "cfd"
-                title: qsTr("PAPER")
+                title: qsTr("SIM")
                 tone: "paper"
                 endpoint: "127.0.0.1:8082"
-                hint: qsTr("Start the paper engine from Settings or run ./run.sh paper.")
+                hint: qsTr("Runs inside the live engine on port 8082.")
             }
         }
 
@@ -118,7 +118,7 @@ Flickable {
                     { controller: root.liveController,
                       title: qsTr("LIVE"), tone: "live" },
                     { controller: root.paperController,
-                      title: qsTr("PAPER"), tone: "paper" }
+                      title: qsTr("SIM"), tone: "paper" }
                 ]
 
                 delegate: Rectangle {

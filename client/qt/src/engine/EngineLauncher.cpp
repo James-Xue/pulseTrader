@@ -21,6 +21,32 @@ namespace pulse::client
 namespace
 {
 
+/// Locate the repository root from the engine binary: the first ancestor that
+/// carries `trading.paper.toml`. The generated live config carries a
+/// co-hosted [sim_account] whose relative data paths (state, DB, lock)
+/// resolve against the repository root — exactly like startPaper(). A desktop
+/// launch must not drop the sim ledger into the user's home directory.
+QString findRepoRoot(const QString& binary)
+{
+    QDir directory = QFileInfo(binary).absoluteDir();
+
+    for (int depth = 0; depth < 8; ++depth)
+    {
+        if (QFileInfo::exists(
+                directory.filePath(QStringLiteral("trading.paper.toml"))))
+        {
+            return directory.absolutePath();
+        }
+
+        if (!directory.cdUp())
+        {
+            break;
+        }
+    }
+
+    return {};
+}
+
 /// Escape a value for a TOML basic string. API keys are alphanumeric in
 /// practice, but the proxy URL and a pasted secret may contain anything.
 QString tomlString(const QString& value)
@@ -170,7 +196,8 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
                                     const QString& proxy,
                                     const QString& symbols,
                                     int port,
-                                    const QString& runtimeDir)
+                                    const QString& runtimeDir,
+                                    const QString& simRepoRoot)
 {
     // 1. Gate.io testnet is futures-only; the config validator rejects spot
     //    and cfd instances in that mode, so the strategy market follows the
@@ -258,6 +285,46 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
         << "dbPath = \"" << tomlString(runtimeDir) << "/trades.db\"\n"
         << "record_signals = true\n";
 
+    // 7. Co-hosted simulated account (docs/sim-account.md). The live engine
+    //    opens a second, isolated execution stack on 8082 with its own
+    //    ledger; the client's mirror controller attaches to it. Testnet
+    //    profiles cannot host it (the validator rejects testnet +
+    //    [sim_account]; the TradFi CFD venue has no testnet), and an unknown
+    //    repository root omits the block rather than writing a ledger into an
+    //    arbitrary working directory.
+    if (!testnet && !simRepoRoot.isEmpty())
+    {
+        const QString simData =
+            simRepoRoot + QStringLiteral("/data");
+
+        out << "\n[sim_account]\n"
+            << "enabled = true\n"
+            << "account_id = \"sim-default\"\n"
+            << "db_path = \""
+            << tomlString(simData + QStringLiteral("/trades-paper.db"))
+            << "\"\n"
+            << "symbols = [\"XAUUSD\"]\n"
+            << "state_file = \""
+            << tomlString(simData + QStringLiteral("/paper-state.json"))
+            << "\"\n"
+            << "lock_file = \""
+            << tomlString(simData + QStringLiteral("/engine.paper.lock"))
+            << "\"\n"
+            << "initial_balance_usdt = 10000.0\n"
+            << "maker_fee_rate = 0.0002\n"
+            << "taker_fee_rate = 0.0005\n"
+            << "spot_fee_rate = 0.001\n"
+            << "cfd_commission_usdt_per_lot = 6.0\n"
+            << "max_mark_age_ms = 5000\n"
+            << "\n[sim_account.control]\n"
+            << "bind_address = \"127.0.0.1\"\n"
+            << "port = 8082\n"
+            << "\n[sim_account.contract_volume]\n"
+            << "XAUUSD = 100.0\n"
+            << "\n[sim_account.price_tick]\n"
+            << "XAUUSD = 0.01\n";
+    }
+
     out.flush();
     return config;
 }
@@ -315,9 +382,15 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
         return false;
     }
 
+    // Resolve the repository root BEFORE writing the config: the co-hosted
+    // simulated account's data paths are emitted absolute, and a missing root
+    // omits the [sim_account] block instead of writing a ledger into an
+    // arbitrary working directory.
+    const QString repoRoot = findRepoRoot(binary);
+
     const QByteArray config =
         buildConfig(apiKey, apiSecret, network, market, proxy, symbols, port,
-                    runtimeDir)
+                    runtimeDir, repoRoot)
             .toUtf8();
     configFile.write(config);
     configFile.close();
@@ -328,6 +401,15 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
     m_process = new QProcess(this);
     m_process->setProgram(binary);
     m_process->setArguments({ QStringLiteral("--config"), m_configPath });
+
+    // The generated config carves the simulated account out of the live
+    // profile with absolute data paths; the working directory still moves to
+    // the repository root so any other relative path behaves like startPaper().
+    if (!repoRoot.isEmpty())
+    {
+        m_process->setWorkingDirectory(repoRoot);
+    }
+
     m_process->setStandardOutputFile(runtimeDir + QStringLiteral("/engine.log"),
                                      QIODevice::Append);
     m_process->setStandardErrorFile(runtimeDir + QStringLiteral("/engine.log"),

@@ -34,7 +34,7 @@ Flickable {
         : (root.paperConnecting ? "warning" : "neutral")
     readonly property string paperStateDetail: {
         if (root.paperAttached) {
-            return qsTr("The dashboard PAPER card is live.")
+            return qsTr("The dashboard SIM card is live.")
         }
         if (root.paperConnecting) {
             return qsTr("Waiting for the paper engine on 127.0.0.1:8082.")
