@@ -1636,7 +1636,12 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // The CFD registry (contract_volume per symbol) merges into the same
     // shared lookup: XAUUSD's 100 oz/lot plays the same multiplier role.
     std::shared_ptr<pulse::market::SymbolRegistry> symbol_registry;
-    if (futures_rest)
+    // Only a wired futures market needs the futures contract table. When
+    // futures has no feed/executor, futures_rest exists for balance queries
+    // only, and loading the full contract list there is pure startup cost:
+    // a failing public endpoint retried for ~40 s before the control socket
+    // could open (measured 2026-12-08 on a CFD-only profile).
+    if (has_futures && futures_rest)
     {
         symbol_registry = std::make_shared<pulse::market::SymbolRegistry>(
             *futures_rest, pulse::MarketType::Futures);
@@ -1667,8 +1672,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             if (!symbol_registry)
             {
                 symbol_registry = std::make_shared<pulse::market::SymbolRegistry>(
-                    futures_rest ? *futures_rest : *cfd_rest,
-                    pulse::MarketType::Futures);
+                    *cfd_rest, pulse::MarketType::Cfd);
             }
             symbol_registry->mergeFrom(cfd_registry);
         }
