@@ -447,6 +447,21 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
 
     if (embedded)
     {
+        // Surface an engine that dies on its own (bad config, lock held,
+        // fatal startup error) instead of leaving the dashboard waiting.
+        EmbeddedEngine::setExitHandler([this](int exitCode)
+        {
+            if (0 == exitCode || !m_running)
+            {
+                return;
+            }
+
+            m_running = false;
+            setError(tr("The in-process engine exited (code %1). "
+                        "See the client log.").arg(exitCode));
+            emit runningChanged();
+        });
+
         // 3e. Start the engine in this process. It reports the live/sim
         //     registries through RpcClient's local dispatchers; no port is
         //     opened or dialed by the UI.

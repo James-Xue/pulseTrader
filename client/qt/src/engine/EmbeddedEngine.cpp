@@ -37,6 +37,9 @@ QHash<quint16, const pulse::control::MethodRegistry*> g_registries;
 quint16 g_livePort = 0;
 quint16 g_simPort = 0;
 
+/// GUI-thread callback for an engine that exits on its own.
+EmbeddedEngine::ExitHandler g_exitHandler;
+
 QByteArray engineStoppedReply()
 {
     return QByteArrayLiteral(
@@ -54,6 +57,11 @@ bool EmbeddedEngine::available()
 bool EmbeddedEngine::running()
 {
     return g_running.load(std::memory_order_acquire);
+}
+
+void EmbeddedEngine::setExitHandler(ExitHandler handler)
+{
+    g_exitHandler = std::move(handler);
 }
 
 bool EmbeddedEngine::start(const QString& configPath)
@@ -120,7 +128,7 @@ bool EmbeddedEngine::start(const QString& configPath)
             }, Qt::QueuedConnection);
         };
 
-        pulse::engine::runEmbedded(path, ready);
+        const int exitCode = pulse::engine::runEmbedded(path, ready);
 
         alive->store(false, std::memory_order_release);
 
@@ -136,9 +144,14 @@ bool EmbeddedEngine::start(const QString& configPath)
         QCoreApplication* app = QCoreApplication::instance();
         if (nullptr != app)
         {
-            QMetaObject::invokeMethod(app, []()
+            QMetaObject::invokeMethod(app, [exitCode]()
             {
                 RpcClient::clearLocalDispatchers();
+
+                if (g_exitHandler)
+                {
+                    g_exitHandler(exitCode);
+                }
             }, Qt::QueuedConnection);
         }
     });

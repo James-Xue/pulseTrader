@@ -3084,15 +3084,15 @@ int runEmbedded(const std::string &configPath, StackReady onStackReady)
     g_embedded_stack_ready = std::move(onStackReady);
     g_stop_requested.store(false, std::memory_order_release);
 
-    // runTrade() parses argv from index 0 and only understands --config; the
-    // program name is cosmetic. The strings must be mutable char* because the
-    // parser takes char* argv[].
-    std::string program = "pulseTrader";
+    // runTrade() parses argv from index 0 (the CLI main already stripped the
+    // program name), so pass only the real arguments. Passing argv[0] here
+    // made the parser reject "pulseTrader" and the embedded engine exited
+    // before touching the lock or the feeds.
+    std::string flag = "--config";
     std::string config = configPath;
-    char *argv[] = { program.data(), const_cast<char *>("--config"),
-                     config.data() };
+    char *argv[] = { flag.data(), config.data() };
 
-    const int rc = runTrade(3, argv, /*paper_requested=*/false);
+    const int rc = runTrade(2, argv, /*paper_requested=*/false);
     g_embedded_stack_ready = nullptr;
     return rc;
 }

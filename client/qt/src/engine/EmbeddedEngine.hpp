@@ -3,6 +3,8 @@
 #include <QByteArray>
 #include <QString>
 
+#include <functional>
+
 #ifdef PULSE_EMBEDDED_CLIENT
 #include "control/JsonRpcServer.hpp"
 
@@ -36,6 +38,12 @@ public:
     static void stop();
 
     [[nodiscard]] static bool running();
+
+    /// Called on the GUI thread when runEmbedded() returns. A non-zero code
+    /// means the engine died on its own (bad config, lock held, fatal error);
+    /// the launcher turns it into the UI's error banner.
+    using ExitHandler = std::function<void(int exitCode)>;
+    static void setExitHandler(ExitHandler handler);
 
 #ifdef PULSE_EMBEDDED_CLIENT
     /// Run one newline-delimited JSON-RPC request line against the stack that
