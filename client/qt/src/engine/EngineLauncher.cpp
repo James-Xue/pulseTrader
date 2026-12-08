@@ -231,7 +231,22 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
 
     // `watch_symbols` is streamed in the active market only; `symbols` stays
     // as the fallback list for markets without strategies.
-    const QStringList watchlist = watchSymbols(symbols);
+    QStringList watchlist = watchSymbols(symbols);
+
+    if (cfdMarket)
+    {
+        // Crypto pairs have no CFD ticker: polling them logs
+        // SYMBOL_NOT_EXISTS every second. Keep the profile's TradFi names,
+        // defaulting to the gold symbol.
+        watchlist.removeAll(QStringLiteral("BTC_USDT"));
+        watchlist.removeAll(QStringLiteral("ETH_USDT"));
+
+        if (watchlist.isEmpty())
+        {
+            watchlist << QStringLiteral("XAUUSD");
+        }
+    }
+
     out << "watch_symbols = [";
 
     for (int index = 0; index < watchlist.size(); ++index)

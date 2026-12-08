@@ -493,10 +493,11 @@ ApplicationWindow {
                         id: pages
                         objectName: "pagesStack"
                         anchors.fill: parent
-                        // Land on Positions: the operator opens the client to
-                        // see current exposure first. Any later navigation
-                        // (sidebar, Ctrl+N) assigns this property as usual.
-                        currentIndex: 1
+                        // Land on the Dashboard: the operator opens the
+                        // client to see the live and simulated accounts at a
+                        // glance. Any later navigation (sidebar, Ctrl+N)
+                        // assigns this property as usual.
+                        currentIndex: 0
 
                         DashboardPage {
                             controller: engine
