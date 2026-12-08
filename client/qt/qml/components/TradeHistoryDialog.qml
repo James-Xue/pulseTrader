@@ -96,11 +96,10 @@ Dialog {
                                          ? root.controller.canLoadOlderHistory
                                          : false
 
-    function rowTime(row) {
-        const ms = Number(row.exit_time_ms || 0)
-                   || Number(row.entry_time_ms || 0)
-        return ms > 0 ? Qt.formatDateTime(new Date(ms), "MM-dd HH:mm")
-                      : "—"
+    function rowTime(ms) {
+        const value = Number(ms || 0)
+        return value > 0 ? Qt.formatDateTime(new Date(value), "MM-dd HH:mm")
+                         : "—"
     }
 
     contentItem: ColumnLayout {
@@ -178,7 +177,8 @@ Dialog {
             Layout.fillWidth: true
             spacing: Style.gapSmall
 
-            SelectableText { Layout.preferredWidth: 110; text: qsTr("Time"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
+            SelectableText { Layout.preferredWidth: 110; text: qsTr("Open time"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
+            SelectableText { Layout.preferredWidth: 110; text: qsTr("Close time"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
             SelectableText { Layout.preferredWidth: 50; text: qsTr("Side"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
             SelectableText { Layout.preferredWidth: 70; text: qsTr("Qty"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
             SelectableText { Layout.preferredWidth: 90; text: qsTr("Entry"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
@@ -204,67 +204,87 @@ Dialog {
                 model: root.rows
                 spacing: 2
 
-                delegate: RowLayout {
+                delegate: Rectangle {
                     required property var modelData
+                    required property int index
+
                     width: historyList.width
-                    spacing: Style.gapSmall
+                    implicitHeight: rowLayout.implicitHeight + 4
+                    // Zebra striping keeps rows traceable without making the
+                    // dialog louder (the operator asked for a quiet screen).
+                    color: index % 2 === 0 ? "transparent"
+                                           : Style.controlBackgroundHover
 
                     readonly property var row: modelData
 
-                    SelectableText {
-                        Layout.preferredWidth: 110
-                        text: root.rowTime(row)
-                        color: Style.secondaryText
-                        font.pixelSize: 11
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 50
-                        text: row.side === undefined ? "" : String(row.side)
-                        color: "buy" === row.side ? Style.success : Style.danger
-                        font.pixelSize: 11
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 70
-                        text: row.quantity === undefined ? "" : String(row.quantity)
-                        color: Style.text
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignRight
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 90
-                        text: Number(row.entry_price || 0).toFixed(2)
-                        color: Style.text
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignRight
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 90
-                        text: Number(row.exit_price || 0) > 0
-                              ? Number(row.exit_price).toFixed(2) : "—"
-                        color: Style.text
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignRight
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 90
-                        text: Number(row.pnl || 0).toFixed(2)
-                        color: Number(row.pnl || 0) >= 0 ? Style.upColor : Style.downColor
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignRight
-                    }
-                    SelectableText {
-                        Layout.preferredWidth: 80
-                        text: Number(row.fees || 0).toFixed(2)
-                        color: Style.secondaryText
-                        font.pixelSize: 11
-                        horizontalAlignment: Text.AlignRight
-                    }
-                    SelectableText {
-                        Layout.fillWidth: true
-                        text: row.strategy === undefined ? "" : String(row.strategy)
-                        color: Style.secondaryText
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
+                    RowLayout {
+                        id: rowLayout
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Style.gapSmall
+
+                        SelectableText {
+                            Layout.preferredWidth: 110
+                            text: root.rowTime(row.entry_time_ms)
+                            color: Style.secondaryText
+                            font.pixelSize: 11
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 110
+                            text: root.rowTime(row.exit_time_ms)
+                            color: Style.secondaryText
+                            font.pixelSize: 11
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 50
+                            text: row.side === undefined ? "" : String(row.side)
+                            color: "buy" === row.side ? Style.success : Style.danger
+                            font.pixelSize: 11
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 70
+                            text: row.quantity === undefined ? "" : String(row.quantity)
+                            color: Style.text
+                            font.pixelSize: 11
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 90
+                            text: Number(row.entry_price || 0).toFixed(2)
+                            color: Style.text
+                            font.pixelSize: 11
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 90
+                            text: Number(row.exit_price || 0) > 0
+                                  ? Number(row.exit_price).toFixed(2) : "—"
+                            color: Style.text
+                            font.pixelSize: 11
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 90
+                            text: Number(row.pnl || 0).toFixed(2)
+                            color: Number(row.pnl || 0) >= 0 ? Style.upColor : Style.downColor
+                            font.pixelSize: 11
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        SelectableText {
+                            Layout.preferredWidth: 80
+                            text: Number(row.fees || 0).toFixed(2)
+                            color: Style.secondaryText
+                            font.pixelSize: 11
+                            horizontalAlignment: Text.AlignRight
+                        }
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: row.strategy === undefined ? "" : String(row.strategy)
+                            color: Style.secondaryText
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                        }
                     }
                 }
 

@@ -91,6 +91,7 @@ qt_add_qml_module(pulseTraderQt
         src/account/AccountService.cpp src/account/AccountService.hpp
         src/engine/EngineController.cpp src/engine/EngineController.hpp
         src/engine/EngineLauncher.cpp  src/engine/EngineLauncher.hpp
+        src/pack/PackControl.cpp       src/pack/PackControl.hpp
         src/i18n/Translator.cpp        src/i18n/Translator.hpp
         src/data/DataServerConfig.hpp
         src/data/IndicatorEngine.cpp   src/data/IndicatorEngine.hpp
@@ -126,6 +127,7 @@ target_include_directories(pulseTraderQt PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n
     ${CMAKE_CURRENT_SOURCE_DIR}/src/market
     ${CMAKE_CURRENT_SOURCE_DIR}/src/models
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/pack
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rpc
     ${CMAKE_CURRENT_SOURCE_DIR}/src/security)
 

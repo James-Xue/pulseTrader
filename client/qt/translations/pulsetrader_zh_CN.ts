@@ -189,6 +189,34 @@
         <translation>内置于实盘引擎（端口 8082）。</translation>
     </message>
     <message>
+        <source>XAU strategy pack</source>
+        <translation>XAU 策略包</translation>
+    </message>
+    <message>
+        <source>Reverse</source>
+        <translation>反向开仓</translation>
+    </message>
+    <message>
+        <source>Sync real</source>
+        <translation>同步真实仓</translation>
+    </message>
+    <message>
+        <source>Real orders will be placed</source>
+        <translation>将产生真实订单</translation>
+    </message>
+    <message>
+        <source>Enable real-account sync?</source>
+        <translation>开启真实账户同步？</translation>
+    </message>
+    <message>
+        <source>The XAU pack executor mirrors simulated opens, modifies and closes onto the real account (8081). Real money will be used.</source>
+        <translation>XAU 策略包执行器会把模拟账户的开仓、改单与平仓同步到真实账户（8081），将使用真实资金。</translation>
+    </message>
+    <message>
+        <source>Enable</source>
+        <translation>开启</translation>
+    </message>
+    <message>
         <location filename="../qml/pages/DashboardPage.qml" line="483" />
         <source>Market</source>
         <translation>市场</translation>
@@ -3670,6 +3698,14 @@
         <translation>策略</translation>
     </message>
     <message>
+        <source>Open time</source>
+        <translation>开仓时间</translation>
+    </message>
+    <message>
+        <source>Close time</source>
+        <translation>平仓时间</translation>
+    </message>
+    <message>
         <source>Loading trade history…</source>
         <translation>正在加载交易历史…</translation>
     </message>
@@ -3692,6 +3728,29 @@
     <message>
         <source>LIVE</source>
         <translation>实盘</translation>
+    </message>
+</context>
+<context>
+    <name>pulse::client::PackControl</name>
+    <message>
+        <source>Cannot read %1: %2</source>
+        <translation>无法读取 %1：%2</translation>
+    </message>
+    <message>
+        <source>%1 is not a JSON object</source>
+        <translation>%1 不是 JSON 对象</translation>
+    </message>
+    <message>
+        <source>Cannot create %1</source>
+        <translation>无法创建 %1</translation>
+    </message>
+    <message>
+        <source>Cannot write %1: %2</source>
+        <translation>无法写入 %1：%2</translation>
+    </message>
+    <message>
+        <source>Cannot replace %1: %2</source>
+        <translation>无法替换 %1：%2</translation>
     </message>
 </context>
 </TS>

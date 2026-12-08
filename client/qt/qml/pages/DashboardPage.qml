@@ -33,6 +33,17 @@ Flickable {
         historyDialog.open()
     }
 
+    /// The real-account switch must never flip on a single click: revert the
+    /// box and ask first. Disabling is immediate.
+    function onSyncRealToggled(checked) {
+        if (checked) {
+            syncRealBox.checked = false
+            syncRealConfirm.open()
+        } else {
+            pack.setSyncReal(false)
+        }
+    }
+
     ColumnLayout {
         id: content
         x: Style.pad
@@ -113,6 +124,54 @@ Flickable {
                 onHistoryRequested: root.openHistory(root.paperController,
                                                      qsTr("SIM"), "paper",
                                                      "127.0.0.1:8082")
+            }
+        }
+
+        // -- XAU strategy pack switches --------------------------------------
+        //
+        // Both default OFF and write the executor's control file
+        // (gold-trader-mind/data/xau_pack/control.json); the executor picks a
+        // change up within a second. "Sync real" mirrors orders onto the real
+        // account, so enabling it is confirmed first.
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.gap
+
+            SelectableText {
+                text: qsTr("XAU strategy pack")
+                color: Style.secondaryText
+                font.pixelSize: Style.fontSizeSmall
+            }
+
+            MacCheckBox {
+                id: reverseBox
+                text: qsTr("Reverse")
+                font.pixelSize: Style.fontSizeSmall
+                onToggled: pack.setReverse(checked)
+            }
+
+            MacCheckBox {
+                id: syncRealBox
+                text: qsTr("Sync real")
+                font.pixelSize: Style.fontSizeSmall
+                onToggled: root.onSyncRealToggled(checked)
+            }
+
+            Item { Layout.fillWidth: true }
+
+            SelectableText {
+                visible: pack.syncReal
+                text: qsTr("Real orders will be placed")
+                color: Style.danger
+                font.pixelSize: Style.fontSizeSmall
+            }
+
+            SelectableText {
+                visible: pack.lastError.length > 0
+                text: pack.lastError
+                color: Style.warning
+                font.pixelSize: Style.fontSizeSmall
+                elide: Text.ElideRight
             }
         }
 
@@ -304,5 +363,35 @@ Flickable {
 
     TradeHistoryDialog {
         id: historyDialog
+    }
+
+    /// File bridge for the two pack switches; see src/pack/PackControl.hpp.
+    PackControl {
+        id: pack
+
+        onChanged: {
+            reverseBox.checked = pack.reverse
+            syncRealBox.checked = pack.syncReal
+        }
+    }
+
+    Component.onCompleted: {
+        reverseBox.checked = pack.reverse
+        syncRealBox.checked = pack.syncReal
+    }
+
+    ConfirmDialog {
+        id: syncRealConfirm
+        title: qsTr("Enable real-account sync?")
+        message: qsTr("The XAU pack executor mirrors simulated opens, modifies "
+                      + "and closes onto the real account (8081). Real money "
+                      + "will be used.")
+        confirmText: qsTr("Enable")
+        destructive: true
+
+        onConfirmed: {
+            pack.setSyncReal(true)
+            syncRealBox.checked = true
+        }
     }
 }
