@@ -91,7 +91,7 @@ Dialog {
     readonly property int lastHistoryMs: root.controller
                                          ? root.controller.lastHistoryMs : 0
     readonly property bool loading: root.controller
-                                    && root.lastHistoryMs <= 0
+                                    ? root.lastHistoryMs <= 0 : false
     readonly property bool canLoadOlder: root.controller
                                          ? root.controller.canLoadOlderHistory
                                          : false
