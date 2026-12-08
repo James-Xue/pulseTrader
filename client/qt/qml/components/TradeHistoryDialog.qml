@@ -9,6 +9,11 @@ import Pulse.Client
 /// the controller's existing get_trade_history poll (merged into round trips
 /// by EngineController::mergedTradeHistory); this dialog only filters the rows
 /// to the CFD market and renders them. It never places or changes anything.
+///
+/// The table is laid out from one shared column model (`columns`): the header
+/// and every row are generated from the same ratios, inside the same width, so
+/// a header label can never drift away from the values below it. Numeric
+/// columns use the tabular mono face for the same reason.
 Dialog {
     id: root
 
@@ -36,6 +41,8 @@ Dialog {
     onOpened: if (root.controller) root.controller.fetchTradeHistory()
     onClosed: if (root.controller) root.controller.setHistoryRange(0, 0)
 
+    // -- Data ---------------------------------------------------------------
+
     /// Market of a merged round trip, mirroring OrdersPage.orderMarket():
     /// the entry leg wins, an orphan exit group falls back to its first leg.
     function marketOf(order) {
@@ -53,6 +60,11 @@ Dialog {
         return fallback
     }
 
+    /// The CFD rows, newest first as the controller already sorts them. Each
+    /// row is copied so a `dateKey` can be attached: ListView sections need a
+    /// model role, and the controller's page has none. The key follows the
+    /// leg that defines the row (exit when closed, entry while open), which is
+    /// also the one the controller sorts by.
     readonly property var rows: {
         const orders = root.controller ? root.controller.mergedTradeHistory : []
         const out = []
@@ -60,9 +72,15 @@ Dialog {
             const order = orders[i]
             const cfd = (root.marketOf(order) === "cfd")
                         || (String(order.symbol || "").toUpperCase() === "XAUUSD")
-            if (cfd) {
-                out.push(order)
+            if (!cfd) {
+                continue
             }
+            const when = Number(order.exit_time_ms)
+                         || Number(order.entry_time_ms) || 0
+            const copy = Object.assign({}, order)
+            copy.dateKey = when > 0
+                           ? Qt.formatDate(new Date(when), "yyyy-MM-dd") : ""
+            out.push(copy)
         }
         return out
     }
@@ -92,19 +110,154 @@ Dialog {
         }
     }
 
-    readonly property int lastHistoryMs: root.controller
-                                         ? root.controller.lastHistoryMs : 0
+    /// Epoch milliseconds do not fit a 32-bit QML int; keeping this a double
+    /// preserves the value (an int overflowed to <= 0 and made the summary
+    /// tiles read "unknown" and the freshness label "waiting for data").
+    readonly property double lastHistoryMs: root.controller
+                                            ? root.controller.lastHistoryMs : 0
     readonly property bool loading: root.controller
                                     ? root.lastHistoryMs <= 0 : false
     readonly property bool canLoadOlder: root.controller
                                          ? root.controller.canLoadOlderHistory
                                          : false
 
+    // -- Formatting ---------------------------------------------------------
+
+    function isClosed(row) {
+        return "closed" === String(row.status)
+    }
+
     function rowTime(ms) {
         const value = Number(ms || 0)
         return value > 0 ? Qt.formatDateTime(new Date(value), "MM-dd HH:mm")
-                         : "—"
+                         : Format.dash
     }
+
+    function sideLabel(side) {
+        if ("buy" === String(side)) {
+            return qsTr("Buy")
+        }
+        if ("sell" === String(side)) {
+            return qsTr("Sell")
+        }
+        return String(side || "")
+    }
+
+    /// Attribution shown in the last column. The XAU pack encodes the roster
+    /// member after "xau_team:" in its client order id; mirror OrdersPage so
+    /// both views attribute a fill to the same member.
+    function strategyLabel(row) {
+        const clientId = String(row.client_order_id || "")
+        if (clientId.indexOf("xau_team:") === 0) {
+            const parts = clientId.split(":")
+            if (parts.length > 1 && parts[1] !== "") {
+                return parts[1]
+            }
+        }
+        return row.strategy || clientId || Format.dash
+    }
+
+    // -- Table geometry -----------------------------------------------------
+    //
+    // Column order follows the operator's reading priority (2026-12-08):
+    // when -> what -> outcome -> reference prices -> low-information fields ->
+    // attribution. A ratio of 0 marks the flexible attribution column: it
+    // absorbs the remainder, so flooring the fixed widths can never leave a
+    // gap or push the header past the rows' right edge.
+    readonly property var columns: [
+        { key: "open_time",  label: qsTr("Open time"),  ratio: 0.115,
+          align: Text.AlignLeft,  mono: true },
+        { key: "close_time", label: qsTr("Close time"), ratio: 0.115,
+          align: Text.AlignLeft,  mono: true },
+        { key: "side",       label: qsTr("Side"),       ratio: 0.060,
+          align: Text.AlignLeft,  mono: false },
+        { key: "status",     label: qsTr("Status"),     ratio: 0.077,
+          align: Text.AlignLeft,  mono: false },
+        { key: "pnl",        label: qsTr("Net PnL"),    ratio: 0.105,
+          align: Text.AlignRight, mono: true },
+        { key: "entry",      label: qsTr("Entry"),      ratio: 0.100,
+          align: Text.AlignRight, mono: true },
+        { key: "exit",       label: qsTr("Exit"),       ratio: 0.100,
+          align: Text.AlignRight, mono: true },
+        { key: "qty",        label: qsTr("Qty"),        ratio: 0.060,
+          align: Text.AlignRight, mono: true },
+        { key: "fees",       label: qsTr("Fees"),       ratio: 0.075,
+          align: Text.AlignRight, mono: true },
+        { key: "strategy",   label: qsTr("Strategy"),   ratio: 0,
+          align: Text.AlignLeft,  mono: false }
+    ]
+
+    /// Fixed column widths are a single function of the table width. The
+    /// header and the row delegates both call it against the same layout
+    /// (`table.width`), which is what keeps all ten columns on one grid.
+    function columnWidth(ratio) {
+        const gaps = (root.columns.length - 1) * Style.gapSmall
+        return Math.max(28, Math.floor((table.width - gaps) * ratio))
+    }
+
+    function cellText(row, key) {
+        switch (key) {
+        case "open_time":
+            return root.rowTime(row.entry_time_ms)
+        case "close_time":
+            return root.isClosed(row) ? root.rowTime(row.exit_time_ms)
+                                    : Format.dash
+        case "side":
+            return root.sideLabel(row.side)
+        case "status":
+            return root.isClosed(row) ? qsTr("Closed") : qsTr("Open")
+        case "pnl":
+            // An open round trip has no realised result; 0.00 would read as
+            // break-even and, coloured as a win, lie about it.
+            return root.isClosed(row) ? Format.signed(row.pnl) : Format.dash
+        case "entry":
+            return Format.price(row.entry_price)
+        case "exit":
+            return root.isClosed(row) ? Format.price(row.exit_price)
+                                    : Format.dash
+        case "qty":
+            return Format.qty(row.quantity)
+        case "fees":
+            return Format.money(row.fees)
+        case "strategy":
+            return root.strategyLabel(row)
+        default:
+            return ""
+        }
+    }
+
+    function cellColor(row, key) {
+        switch (key) {
+        case "side":
+            return "buy" === String(row.side) ? Style.success : Style.danger
+        case "status":
+            // A state, not an outcome: green would imply profit next to a
+            // losing PnL. Open stays accent-coloured because it is live.
+            return root.isClosed(row) ? Style.secondaryText : Style.accent
+        case "pnl":
+            return root.isClosed(row)
+                   ? (Number(row.pnl || 0) >= 0 ? Style.upColor : Style.downColor)
+                   : Style.secondaryText
+        case "entry":
+        case "exit":
+        case "qty":
+            return Style.text
+        case "fees":
+        case "strategy":
+            return Style.secondaryText
+        default:
+            return Style.secondaryText
+        }
+    }
+
+    function dateLabel(key) {
+        if (!key) {
+            return Format.dash
+        }
+        return Qt.formatDate(new Date(key + "T00:00:00"), "yyyy-MM-dd ddd")
+    }
+
+    // -- Content ------------------------------------------------------------
 
     contentItem: ColumnLayout {
         spacing: Style.gapSmall
@@ -149,14 +302,15 @@ Dialog {
                 Layout.fillWidth: true
                 compact: true
                 label: qsTr("Round trips")
-                value: root.loading ? "—" : String(root.stats.closed)
+                value: root.loading ? Format.dash : String(root.stats.closed)
             }
             MetricTile {
                 Layout.fillWidth: true
                 compact: true
                 label: qsTr("Net PnL")
                 present: !root.loading
-                value: root.loading ? "—" : "%1 USDT".arg(root.stats.net.toFixed(2))
+                value: root.loading ? Format.dash
+                                    : "%1 USDT".arg(Format.signed(root.stats.net))
                 valueColor: root.stats.net >= 0 ? Style.upColor : Style.downColor
             }
             MetricTile {
@@ -164,34 +318,25 @@ Dialog {
                 compact: true
                 label: qsTr("Fees")
                 present: !root.loading
-                value: root.loading ? "—" : "%1 USDT".arg(root.stats.fees.toFixed(2))
+                value: root.loading ? Format.dash
+                                    : "%1 USDT".arg(Format.money(root.stats.fees))
             }
             MetricTile {
                 Layout.fillWidth: true
                 compact: true
                 label: qsTr("Win rate")
-                present: !root.loading && root.stats.closed > 0
-                value: root.loading ? "—"
+                // A zero-trade window is a known "no rate", not an unknown
+                // value: keep the tile present and show the dash.
+                present: !root.loading
+                value: root.loading ? Format.dash
                        : (root.stats.closed > 0
-                          ? "%1%".arg(root.stats.winRate.toFixed(1)) : "—")
+                          ? "%1%".arg(root.stats.winRate.toFixed(1)) : Format.dash)
             }
         }
 
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: Style.gapSmall
-
-            SelectableText { Layout.preferredWidth: 110; text: qsTr("Open time"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
-            SelectableText { Layout.preferredWidth: 110; text: qsTr("Close time"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
-            SelectableText { Layout.preferredWidth: 50; text: qsTr("Side"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
-            SelectableText { Layout.preferredWidth: 90; text: qsTr("PnL"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
-            SelectableText { Layout.preferredWidth: 90; text: qsTr("Entry"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
-            SelectableText { Layout.preferredWidth: 90; text: qsTr("Exit"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
-            SelectableText { Layout.preferredWidth: 70; text: qsTr("Qty"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
-            SelectableText { Layout.preferredWidth: 80; text: qsTr("Fees"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
-            SelectableText { Layout.fillWidth: true; text: qsTr("Strategy"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
-        }
-
+        // The table frame. The day sections, the column header and every row
+        // are painted over the same background, which is what lets the zebra
+        // stripes and section labels read as one surface.
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -199,109 +344,141 @@ Dialog {
             color: Style.contentBackground
             border.width: 1
             border.color: Style.separator
+            clip: true
 
-            ListView {
-                id: historyList
+            ColumnLayout {
+                id: table
+
                 anchors.fill: parent
-                anchors.margins: Style.gapSmall
-                clip: true
-                model: root.rows
-                spacing: 2
+                anchors.leftMargin: Style.gapSmall
+                anchors.rightMargin: Style.gapSmall
+                anchors.topMargin: Style.gapSmall
+                anchors.bottomMargin: Style.gapSmall
+                spacing: 0
 
-                delegate: Rectangle {
-                    required property var modelData
-                    required property int index
+                // Header and rows share `table.width` and the same
+                // `columnWidth()`; no item on this grid carries a local
+                // margin, so the columns cannot shift between the two.
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 26
+                    spacing: Style.gapSmall
 
-                    width: historyList.width
-                    implicitHeight: rowLayout.implicitHeight + 4
-                    // Zebra striping keeps rows traceable without making the
-                    // dialog louder (the operator asked for a quiet screen).
-                    color: index % 2 === 0 ? "transparent"
-                                           : Style.controlBackgroundHover
+                    Repeater {
+                        model: root.columns
 
-                    readonly property var row: modelData
+                        delegate: SelectableText {
+                            required property var modelData
 
-                    RowLayout {
-                        id: rowLayout
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: Style.gapSmall
-
-                        SelectableText {
-                            Layout.preferredWidth: 110
-                            text: root.rowTime(row.entry_time_ms)
-                            color: Style.secondaryText
-                            font.pixelSize: 11
-                        }
-                        SelectableText {
-                            Layout.preferredWidth: 110
-                            text: root.rowTime(row.exit_time_ms)
-                            color: Style.secondaryText
-                            font.pixelSize: 11
-                        }
-                        SelectableText {
-                            Layout.preferredWidth: 50
-                            text: row.side === undefined ? "" : String(row.side)
-                            color: "buy" === row.side ? Style.success : Style.danger
-                            font.pixelSize: 11
-                        }
-                        SelectableText {
-                            Layout.preferredWidth: 90
-                            text: Number(row.pnl || 0).toFixed(2)
-                            color: Number(row.pnl || 0) >= 0 ? Style.upColor : Style.downColor
-                            font.pixelSize: 11
-                            horizontalAlignment: Text.AlignRight
-                        }
-                        SelectableText {
-                            Layout.preferredWidth: 90
-                            text: Number(row.entry_price || 0).toFixed(2)
-                            color: Style.text
-                            font.pixelSize: 11
-                            horizontalAlignment: Text.AlignRight
-                        }
-                        SelectableText {
-                            Layout.preferredWidth: 90
-                            text: Number(row.exit_price || 0) > 0
-                                  ? Number(row.exit_price).toFixed(2) : "—"
-                            color: Style.text
-                            font.pixelSize: 11
-                            horizontalAlignment: Text.AlignRight
-                        }
-                        SelectableText {
-                            Layout.preferredWidth: 70
-                            text: row.quantity === undefined ? "" : String(row.quantity)
-                            color: Style.text
-                            font.pixelSize: 11
-                            horizontalAlignment: Text.AlignRight
-                        }
-                        SelectableText {
-                            Layout.preferredWidth: 80
-                            text: Number(row.fees || 0).toFixed(2)
-                            color: Style.secondaryText
-                            font.pixelSize: 11
-                            horizontalAlignment: Text.AlignRight
-                        }
-                        SelectableText {
-                            Layout.fillWidth: true
-                            text: row.strategy === undefined ? "" : String(row.strategy)
-                            color: Style.secondaryText
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
+                            Layout.preferredWidth: 0 < modelData.ratio
+                                                   ? root.columnWidth(modelData.ratio)
+                                                   : 0
+                            Layout.fillWidth: 0 >= modelData.ratio
+                            Layout.alignment: Qt.AlignVCenter
+                            text: modelData.label
+                            color: Style.labelText
+                            font.pixelSize: Style.fontSizeSmall
+                            horizontalAlignment: modelData.align
                         }
                     }
                 }
 
-                SelectableText {
-                    anchors.centerIn: parent
-                    width: parent.width - 2 * Style.pad
-                    visible: historyList.count === 0
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    text: root.loading ? qsTr("Loading trade history…")
-                                       : qsTr("No CFD trades recorded")
-                    color: Style.tertiaryText
-                    font.pixelSize: Style.fontSizeSmall
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Style.hairline
+                    color: Style.separator
+                }
+
+                ListView {
+                    id: historyList
+
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.rows
+                    spacing: 0
+
+                    // One section per local calendar day. The row's own
+                    // "MM-dd HH:mm" stays explicit because a round trip can
+                    // open on one day and close on the next.
+                    section.property: "dateKey"
+                    section.criteria: ViewSection.FullString
+                    section.delegate: Rectangle {
+                        width: historyList.width
+                        height: 24
+                        color: Style.contentBackground
+
+                        SelectableText {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.dateLabel(section)
+                            color: Style.secondaryText
+                            font.pixelSize: Style.fontSizeSmall
+                            font.bold: true
+                        }
+                    }
+
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                    delegate: Rectangle {
+                        id: historyRow
+                        required property var modelData
+                        required property int index
+
+                        readonly property var row: modelData
+                        readonly property bool hovered: hover.hovered
+
+                        width: historyList.width
+                        height: 26
+                        color: historyRow.hovered ? Style.hoverRow
+                               : (index % 2 === 0 ? "transparent"
+                                                  : Style.rowAlternate)
+
+                        HoverHandler { id: hover }
+
+                        RowLayout {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: Style.gapSmall
+
+                            Repeater {
+                                model: root.columns
+
+                                delegate: SelectableText {
+                                    required property var modelData
+
+                                    Layout.preferredWidth: 0 < modelData.ratio
+                                                           ? root.columnWidth(modelData.ratio)
+                                                           : 0
+                                    Layout.fillWidth: 0 >= modelData.ratio
+                                    Layout.alignment: Qt.AlignVCenter
+                                    text: root.cellText(historyRow.row,
+                                                        modelData.key)
+                                    color: root.cellColor(historyRow.row,
+                                                          modelData.key)
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.family: modelData.mono
+                                                 ? Style.monoFamily
+                                                 : Style.fontFamily
+                                    horizontalAlignment: modelData.align
+                                }
+                            }
+                        }
+                    }
+
+                    SelectableText {
+                        anchors.centerIn: parent
+                        width: parent.width - 2 * Style.pad
+                        visible: historyList.count === 0
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        text: root.loading ? qsTr("Loading trade history…")
+                                           : qsTr("No CFD trades recorded")
+                        color: Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
                 }
             }
         }

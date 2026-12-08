@@ -3678,6 +3678,26 @@
         <translation>方向</translation>
     </message>
     <message>
+        <source>Status</source>
+        <translation>状态</translation>
+    </message>
+    <message>
+        <source>Buy</source>
+        <translation>买入</translation>
+    </message>
+    <message>
+        <source>Sell</source>
+        <translation>卖出</translation>
+    </message>
+    <message>
+        <source>Open</source>
+        <translation>未平仓</translation>
+    </message>
+    <message>
+        <source>Closed</source>
+        <translation>已平仓</translation>
+    </message>
+    <message>
         <source>Qty</source>
         <translation>数量</translation>
     </message>

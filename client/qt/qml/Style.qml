@@ -60,6 +60,10 @@ QtObject {
     readonly property color focusRing: accent
     readonly property color hoverRow: dark ? Qt.rgba(1, 1, 1, 0.06)
                                            : Qt.rgba(0, 0, 0, 0.04)
+    /// Zebra stripe for dense tables. One step above contentBackground: just
+    /// enough contrast to trace a row across many columns, quiet enough that
+    /// alternate rows do not compete with the data.
+    readonly property color rowAlternate: dark ? "#232326" : "#F7F7F9"
     readonly property color disabledText: dark ? "#6E6E73" : "#AEAEB2"
     readonly property color disabledSurface: dark ? "#242426" : "#F2F2F7"
     readonly property color disabledBorder: dark ? "#3A3A3C" : "#D8D8DC"
