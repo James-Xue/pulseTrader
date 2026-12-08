@@ -184,10 +184,10 @@ Dialog {
             SelectableText { Layout.preferredWidth: 110; text: qsTr("Open time"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
             SelectableText { Layout.preferredWidth: 110; text: qsTr("Close time"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
             SelectableText { Layout.preferredWidth: 50; text: qsTr("Side"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
-            SelectableText { Layout.preferredWidth: 70; text: qsTr("Qty"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
+            SelectableText { Layout.preferredWidth: 90; text: qsTr("PnL"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
             SelectableText { Layout.preferredWidth: 90; text: qsTr("Entry"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
             SelectableText { Layout.preferredWidth: 90; text: qsTr("Exit"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
-            SelectableText { Layout.preferredWidth: 90; text: qsTr("PnL"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
+            SelectableText { Layout.preferredWidth: 70; text: qsTr("Qty"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
             SelectableText { Layout.preferredWidth: 80; text: qsTr("Fees"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall; horizontalAlignment: Text.AlignRight }
             SelectableText { Layout.fillWidth: true; text: qsTr("Strategy"); color: Style.tertiaryText; font.pixelSize: Style.fontSizeSmall }
         }
@@ -247,9 +247,9 @@ Dialog {
                             font.pixelSize: 11
                         }
                         SelectableText {
-                            Layout.preferredWidth: 70
-                            text: row.quantity === undefined ? "" : String(row.quantity)
-                            color: Style.text
+                            Layout.preferredWidth: 90
+                            text: Number(row.pnl || 0).toFixed(2)
+                            color: Number(row.pnl || 0) >= 0 ? Style.upColor : Style.downColor
                             font.pixelSize: 11
                             horizontalAlignment: Text.AlignRight
                         }
@@ -269,9 +269,9 @@ Dialog {
                             horizontalAlignment: Text.AlignRight
                         }
                         SelectableText {
-                            Layout.preferredWidth: 90
-                            text: Number(row.pnl || 0).toFixed(2)
-                            color: Number(row.pnl || 0) >= 0 ? Style.upColor : Style.downColor
+                            Layout.preferredWidth: 70
+                            text: row.quantity === undefined ? "" : String(row.quantity)
+                            color: Style.text
                             font.pixelSize: 11
                             horizontalAlignment: Text.AlignRight
                         }
