@@ -15,6 +15,10 @@
 #include "i18n/Translator.hpp"
 #include "rpc/RpcClient.hpp"
 
+#ifdef PULSE_EMBEDDED_CLIENT
+#include "mcp/McpHttpServer.hpp"
+#endif
+
 /// Application entry point.
 ///
 /// The QML module `Pulse.Client` is compiled into the executable by
@@ -219,6 +223,25 @@ int main(int argc, char* argv[])
             QCoreApplication::exit(frame.isNull() || !frame.save(path) ? 4 : 0);
         });
     }
+
+#ifdef PULSE_EMBEDDED_CLIENT
+    // Embedded MCP for Claude Code. Loopback only; the protocol layer is the
+    // same one the headless `mcp` subcommand serves over stdio. 8095 avoids
+    // the engine (8081/8082), the DataServer (8090) and taskPilot (8091).
+    pulse::client::McpHttpServer mcpServer;
+    bool mcpPortValid = false;
+    const int configuredMcpPort =
+        qEnvironmentVariableIntValue("PULSE_MCP_PORT", &mcpPortValid);
+    const quint16 mcpPort =
+        (mcpPortValid && configuredMcpPort > 0)
+            ? static_cast<quint16>(configuredMcpPort)
+            : static_cast<quint16>(8095);
+
+    if (!mcpServer.listen(mcpPort))
+    {
+        qWarning("MCP HTTP server could not bind 127.0.0.1:%u", mcpPort);
+    }
+#endif
 
     return app.exec();
 }

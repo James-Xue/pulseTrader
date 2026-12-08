@@ -9,8 +9,12 @@
 #include <QCoreApplication>
 #include <QMetaObject>
 
+#include <QHash>
+#include <QMutex>
+
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -25,6 +29,13 @@ std::atomic<bool> g_running{ false };
 /// Cleared before requestStop(): a dispatcher that races the engine shutdown
 /// returns a JSON-RPC error instead of touching freed services.
 std::shared_ptr<std::atomic<bool>> g_alive;
+
+/// Registries published by the engine thread. Guarded because the MCP HTTP
+/// server and the UI's local dispatchers call them from different threads.
+std::mutex g_registryMutex;
+QHash<quint16, const pulse::control::MethodRegistry*> g_registries;
+quint16 g_livePort = 0;
+quint16 g_simPort = 0;
 
 QByteArray engineStoppedReply()
 {
@@ -70,6 +81,20 @@ bool EmbeddedEngine::start(const QString& configPath)
             const quint16 port = stack.port;
             const auto* registry = stack.registry;
 
+            {
+                std::lock_guard<std::mutex> lock(g_registryMutex);
+                g_registries.insert(port, registry);
+
+                if (stack.simulated)
+                {
+                    g_simPort = port;
+                }
+                else
+                {
+                    g_livePort = port;
+                }
+            }
+
             auto dispatcher = [alive, registry](const QByteArray& line) -> QByteArray
             {
                 if (!alive->load(std::memory_order_acquire) || nullptr == registry)
@@ -98,6 +123,14 @@ bool EmbeddedEngine::start(const QString& configPath)
         pulse::engine::runEmbedded(path, ready);
 
         alive->store(false, std::memory_order_release);
+
+        {
+            std::lock_guard<std::mutex> lock(g_registryMutex);
+            g_registries.clear();
+            g_livePort = 0;
+            g_simPort = 0;
+        }
+
         g_running.store(false, std::memory_order_release);
 
         QCoreApplication* app = QCoreApplication::instance();
@@ -129,6 +162,73 @@ void EmbeddedEngine::stop()
     pulse::engine::requestStop();
     g_thread.join();
     g_running.store(false, std::memory_order_release);
+}
+
+QByteArray EmbeddedEngine::dispatch(quint16 port, const QByteArray& line)
+{
+    if (!g_alive || !g_alive->load(std::memory_order_acquire))
+    {
+        return engineStoppedReply();
+    }
+
+    std::lock_guard<std::mutex> lock(g_registryMutex);
+    const auto it = g_registries.constFind(port);
+
+    if (g_registries.cend() == it)
+    {
+        return engineStoppedReply();
+    }
+
+    return QByteArray::fromStdString(
+        pulse::control::JsonRpcServer::dispatchLine(line.toStdString(),
+                                                    *it.value()));
+}
+
+pulse::control::RpcResult
+EmbeddedEngine::callControl(const std::string& method,
+                            const nlohmann::json& params)
+{
+    if (!g_alive || !g_alive->load(std::memory_order_acquire))
+    {
+        return pulse::PulseError{ pulse::ErrorCode::ControlEngineUnreachable,
+                                  "embedded engine is not running" };
+    }
+
+    bool simulated = false;
+
+    if (params.is_object() && params.contains("stack")
+        && params["stack"].is_string())
+    {
+        simulated = ("sim" == params["stack"].get<std::string>());
+    }
+
+    std::lock_guard<std::mutex> lock(g_registryMutex);
+    const quint16 port = simulated ? g_simPort : g_livePort;
+    const auto it = g_registries.constFind(port);
+
+    if (g_registries.cend() == it)
+    {
+        return pulse::PulseError{ pulse::ErrorCode::ControlEngineUnreachable,
+                                  "no embedded stack is ready" };
+    }
+
+    const auto handler = it.value()->find(method);
+
+    if (it.value()->end() == handler)
+    {
+        return pulse::PulseError{ pulse::ErrorCode::ControlMethodNotFound,
+                                  "method not found: " + method };
+    }
+
+    try
+    {
+        return handler->second(params);
+    }
+    catch (const std::exception& exception)
+    {
+        return pulse::PulseError{ pulse::ErrorCode::ControlProtocolError,
+                                  exception.what() };
+    }
 }
 
 } // namespace pulse::client

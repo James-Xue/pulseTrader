@@ -1,6 +1,15 @@
 #pragma once
 
+#include <QByteArray>
 #include <QString>
+
+#ifdef PULSE_EMBEDDED_CLIENT
+#include "control/JsonRpcServer.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <string>
+#endif
 
 namespace pulse::client
 {
@@ -27,6 +36,19 @@ public:
     static void stop();
 
     [[nodiscard]] static bool running();
+
+#ifdef PULSE_EMBEDDED_CLIENT
+    /// Run one newline-delimited JSON-RPC request line against the stack that
+    /// was published on `port`. Used by the embedded MCP server and by any
+    /// in-process consumer that wants the wire shape without a socket.
+    [[nodiscard]] static QByteArray dispatch(quint16 port, const QByteArray& line);
+
+    /// Invoke one control method synchronously for the embedded MCP server.
+    /// `params["stack"]` may be "sim" to target the simulated book; every
+    /// other parameter is passed to the control handler unchanged.
+    [[nodiscard]] static pulse::control::RpcResult
+    callControl(const std::string& method, const nlohmann::json& params);
+#endif
 };
 
 } // namespace pulse::client

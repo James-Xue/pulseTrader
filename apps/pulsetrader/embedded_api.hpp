@@ -32,6 +32,8 @@ struct EmbeddedStack
     std::uint16_t port{ 0 };
     control::EngineServices *services{ nullptr };
     const control::MethodRegistry *registry{ nullptr };
+    /// true for the co-hosted [sim_account] stack, false for the live book.
+    bool simulated{ false };
 };
 
 /// Invoked on the engine thread as soon as a stack is ready: the live stack

@@ -92,6 +92,7 @@ qt_add_qml_module(pulseTraderQt
         src/engine/EngineController.cpp src/engine/EngineController.hpp
         src/engine/EngineLauncher.cpp  src/engine/EngineLauncher.hpp
         src/engine/EmbeddedEngine.cpp  src/engine/EmbeddedEngine.hpp
+        src/mcp/McpHttpServer.cpp      src/mcp/McpHttpServer.hpp
         src/pack/PackControl.cpp       src/pack/PackControl.hpp
         src/i18n/Translator.cpp        src/i18n/Translator.hpp
         src/data/DataServerConfig.hpp
@@ -127,6 +128,7 @@ target_include_directories(pulseTraderQt PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/engine
     ${CMAKE_CURRENT_SOURCE_DIR}/src/i18n
     ${CMAKE_CURRENT_SOURCE_DIR}/src/market
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/mcp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/models
     ${CMAKE_CURRENT_SOURCE_DIR}/src/pack
     ${CMAKE_CURRENT_SOURCE_DIR}/src/rpc

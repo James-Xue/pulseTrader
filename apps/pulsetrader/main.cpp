@@ -1866,7 +1866,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                 pulse::control::makeMethodRegistry(*sim_runtime->services());
             g_embedded_stack_ready(
                 { static_cast<std::uint16_t>(sim_runtime->port()),
-                  sim_runtime->services(), &*embedded_sim_registry });
+                  sim_runtime->services(), &*embedded_sim_registry, true });
         }
 #endif
     }
@@ -2162,7 +2162,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         // from a worker thread. Both outlive every request by construction.
         g_embedded_stack_ready(
             { static_cast<std::uint16_t>(cfg.control.port), &services,
-              &control_registry });
+              &control_registry, false });
     }
 #endif
     std::unique_ptr<pulse::control::JsonRpcServer> control_server;
