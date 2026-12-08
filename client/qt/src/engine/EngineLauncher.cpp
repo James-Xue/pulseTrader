@@ -271,7 +271,14 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
     };
 
     writeInstance("momentum_scalper", 0.001, 0.6, 500);
-    writeInstance("orderbook_scalper", 0.001, 0.65, 200);
+
+    // The CFD venue has no order-book channel, and the engine's config
+    // validator rejects orderbook_scalper on market_type "cfd". Keep the
+    // generated monitor config valid for whichever market the profile picks.
+    if (QStringLiteral("cfd") != strategyMarket)
+    {
+        writeInstance("orderbook_scalper", 0.001, 0.65, 200);
+    }
 
     // 5. Control socket consumed by this client.
     out << "\n[control]\n"
