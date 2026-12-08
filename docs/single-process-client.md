@@ -1,7 +1,8 @@
 # Single-Process Client — Target Architecture and Migration Plan
 
-> Status: proposal, 2026-12-08. Branch: `refactor/single-process-client`.
-> This document is the source of truth for the refactor; update it as phases land.
+> Status: P1–P3 implemented on `refactor/single-process-client` (2026-12-08);
+> P4–P6 pending. This document is the source of truth for the refactor;
+> update it as phases land.
 
 ## 1. Goal
 
@@ -17,6 +18,48 @@ Non-goals (for now):
 - Keeping the GT (gold-trader-mind) repository's *research* notebooks and
   analysis scripts inside the client; only its live runtime and operator UI
   move in.
+
+## 1a. Implementation status (2026-12-08)
+
+P1–P3 are implemented and pushed on `refactor/single-process-client`:
+
+- **P1/P2** (`b7fb015`): the engine is compiled as the static library
+  `pulse::engine_embedded` (`PULSE_EMBEDDED` hides the headless `main()` and
+  exports `pulse::engine::runEmbedded`). The Qt client starts it in-process;
+  `RpcClient` dispatches control methods through the engine's
+  `MethodRegistry` on the thread pool, with the same JSON-RPC shapes the
+  socket served. `EngineLauncher` writes the profile TOML as before but no
+  longer spawns `pulsetrader`; the UI never dials 8081/8082.
+- **Combined build**: `build_single`
+  (`cmake -S . -B build_single -DPULSE_BUILD_QT_CLIENT=ON
+  -DPULSE_ENABLE_SQLITE=ON -DCMAKE_PREFIX_PATH="...Qt 6.12..."`), binary
+  `build_single/client/qt/pulseTraderQt`. The desktop entry now points at it.
+- **P3** (`ff52eca`): `McpHttpServer` serves Streamable HTTP `POST /mcp` on
+  `127.0.0.1:8095` (`PULSE_MCP_PORT` overrides), reusing
+  `pulse::control::McpServer` for `server/discover`, `tools/list` and
+  `tools/call`. Registered once with Claude Code:
+  `claude mcp add --transport http pulsetrader http://127.0.0.1:8095/mcp`.
+  The tool arguments accept `"stack":"sim"` to target the simulated book.
+- **Bring-up fixes**: `d0033cf` — `runEmbedded` passed the program name as
+  `argv[0]`, which `runTrade` rejected, so the engine exited before taking
+  the lock; the launcher now also surfaces a self-exited engine. `PackControl`
+  propagates a failed control-file write.
+
+Verified with the live client unlocked (2026-12-08 15:47):
+
+- one process (`pulseTraderQt`) hosts the UI, the live stack and the sim
+  stack; there is no `pulsetrader` child process;
+- the UI makes no TCP connections to 8081/8082. The established connections
+  there belong to the external GT Python processes, kept during the
+  migration;
+- MCP `get_status` returns live mode (XAUUSD, 500 CFD klines, 1 strategy,
+  0 positions); `get_account` returns CFD 40.0009 USD; `get_status` with
+  `"stack":"sim"` returns paper mode with 85.33 USDT equity.
+
+Still open: P4 (embedded CPython + GT runner/team/xau_pack), P5 (GT PySide
+UI ported to QML), P6 (offline tools and the socket/DataServer/binary
+cleanup). The 8081/8082 control sockets and the 8090 DataServer stay until
+those phases retire them.
 
 ## 2. Why
 
@@ -125,7 +168,7 @@ Each phase is independently shippable and must keep the full test suite green.
 - Branch `refactor/single-process-client` from `main`.
 - No behavior change.
 
-### P1 — Extract `pulse::engine`
+### P1 — Extract `pulse::engine` ✅
 
 - Create `src/engine/EngineRuntime.{hpp,cpp}` (namespace `pulse::engine`).
 - Move the ownership/wiring that is currently the body of `runTrade()` into
@@ -151,7 +194,7 @@ Each phase is independently shippable and must keep the full test suite green.
 - Acceptance: `ctest` (1341) green; `./run.sh trade` boots and the control
   socket serves the same methods; no config or log format changes.
 
-### P2 — In-process UI
+### P2 — In-process UI ✅
 
 - Link `pulse::engine` into `pulseTraderQt`.
 - Add `LocalEngineApi` implementing the controller transport against
@@ -166,7 +209,7 @@ Each phase is independently shippable and must keep the full test suite green.
   opened by the client; the dashboard's position/order/account flows match the
   old client.
 
-### P3 — Embedded HTTP MCP
+### P3 — Embedded HTTP MCP ✅
 
 - Add `McpHttpServer` (Qt `QTcpServer`): POST JSON-RPC, `server/discover`,
   modern `_meta` handling, `resultType` on every result, no sessions. Reuse
