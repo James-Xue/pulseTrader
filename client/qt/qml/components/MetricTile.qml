@@ -11,6 +11,10 @@ Rectangle {
     property string value: "—"
     property bool present: true
     property color valueColor: Style.text
+    /// Dense variant for secondary views (e.g. the trade-history summary):
+    /// smaller value, normal weight, shorter tile. The main dashboard keeps
+    /// the default.
+    property bool compact: false
 
     /// The old fixed 180 px width made a four-tile row overflow the 860 px
     /// minimum window once the sidebar and padding were subtracted. A soft
@@ -18,7 +22,7 @@ Rectangle {
     implicitWidth: 140
     Layout.minimumWidth: 110
     Layout.fillWidth: true
-    implicitHeight: 84
+    implicitHeight: root.compact ? 56 : 84
     radius: Style.radius
     color: Style.contentBackground
     border.color: Style.separator
@@ -37,8 +41,8 @@ Rectangle {
         SelectableText {
             text: root.present ? root.value : qsTr("unknown")
             color: root.present ? root.valueColor : Style.secondaryText
-            font.pixelSize: 20
-            font.bold: true
+            font.pixelSize: root.compact ? Style.fontSize : 20
+            font.bold: !root.compact
             width: parent.width
         }
     }

@@ -22,6 +22,17 @@ Flickable {
     contentHeight: content.implicitHeight + 2 * Style.pad
     clip: true
 
+    /// Open the CFD trade-history dialog for one of the two accounts. The
+    /// controller already owns the get_trade_history data; the dialog only
+    /// filters it to CFD and never writes anything.
+    function openHistory(controller, title, tone, endpoint) {
+        historyDialog.controller = controller
+        historyDialog.accountTitle = title
+        historyDialog.tone = tone
+        historyDialog.endpoint = endpoint
+        historyDialog.open()
+    }
+
     ColumnLayout {
         id: content
         x: Style.pad
@@ -86,6 +97,9 @@ Flickable {
                 tone: "live"
                 endpoint: "127.0.0.1:8081"
                 hint: qsTr("Start the live engine from the connection profile.")
+                onHistoryRequested: root.openHistory(root.liveController,
+                                                     qsTr("LIVE"), "live",
+                                                     "127.0.0.1:8081")
             }
 
             AccountSnapshotCard {
@@ -96,6 +110,9 @@ Flickable {
                 tone: "paper"
                 endpoint: "127.0.0.1:8082"
                 hint: qsTr("Runs inside the live engine on port 8082.")
+                onHistoryRequested: root.openHistory(root.paperController,
+                                                     qsTr("SIM"), "paper",
+                                                     "127.0.0.1:8082")
             }
         }
 
@@ -232,7 +249,7 @@ Flickable {
                                     Layout.minimumWidth: 80
                                     text: model.symbol === undefined ? "" : model.symbol
                                     color: Style.text
-                                    font.pixelSize: 12
+                                    font.pixelSize: Style.fontSizeSmall
                                     elide: Text.ElideRight
                                 }
                                 SelectableText {
@@ -240,14 +257,14 @@ Flickable {
                                     text: model.side === undefined ? "" : model.side
                                     color: "buy" === model.side
                                            ? Style.success : Style.danger
-                                    font.pixelSize: 12
+                                    font.pixelSize: Style.fontSizeSmall
                                 }
                                 SelectableText {
                                     Layout.preferredWidth: 70
                                     text: model.quantity === undefined
                                           ? "" : String(model.quantity)
                                     color: Style.text
-                                    font.pixelSize: 12
+                                    font.pixelSize: Style.fontSizeSmall
                                     horizontalAlignment: Text.AlignRight
                                 }
                                 SelectableText {
@@ -255,7 +272,7 @@ Flickable {
                                     text: model.entry_price === undefined
                                           ? "" : String(model.entry_price)
                                     color: Style.text
-                                    font.pixelSize: 12
+                                    font.pixelSize: Style.fontSizeSmall
                                     horizontalAlignment: Text.AlignRight
                                 }
                                 SelectableText {
@@ -264,7 +281,7 @@ Flickable {
                                           ? "" : Number(model.unrealized_pnl).toFixed(2)
                                     color: Number(model.unrealized_pnl) >= 0
                                            ? Style.upColor : Style.downColor
-                                    font.pixelSize: 12
+                                    font.pixelSize: Style.fontSizeSmall
                                     horizontalAlignment: Text.AlignRight
                                 }
                             }
@@ -283,5 +300,9 @@ Flickable {
         }
 
         Item { Layout.fillHeight: true }
+    }
+
+    TradeHistoryDialog {
+        id: historyDialog
     }
 }

@@ -72,6 +72,11 @@
         <source>balances</source>
         <translation>余额</translation>
     </message>
+    <message>
+        <location filename="../qml/components/AccountSnapshotCard.qml" line="26" />
+        <source>History</source>
+        <translation>历史</translation>
+    </message>
 </context>
 <context>
     <name>ConfirmDialog</name>
@@ -3434,69 +3439,6 @@
     </message>
 </context>
 <context>
-    <name>TradeHistoryDialog</name>
-    <message>
-        <source>Trade History</source>
-        <translation type="vanished">历史交易数据</translation>
-    </message>
-    <message>
-        <source>No trades yet — fills appear here once recorded</source>
-        <translation type="vanished">暂无交易记录（成交后会自动写入）</translation>
-    </message>
-    <message>
-        <source>%1 trades · %2 filled · win rate %3% · net %4 · fees %5</source>
-        <translation type="vanished">共 %1 笔 · 成交 %2 笔 · 胜率 %3% · 净盈亏 %4 · 手续费 %5</translation>
-    </message>
-    <message>
-        <source>Time</source>
-        <translation type="vanished">时间</translation>
-    </message>
-    <message>
-        <source>Symbol</source>
-        <translation type="vanished">交易对</translation>
-    </message>
-    <message>
-        <source>Side</source>
-        <translation type="vanished">方向</translation>
-    </message>
-    <message>
-        <source>Qty</source>
-        <translation type="vanished">数量</translation>
-    </message>
-    <message>
-        <source>Price</source>
-        <translation type="vanished">价格</translation>
-    </message>
-    <message>
-        <source>PnL</source>
-        <translation type="vanished">盈亏</translation>
-    </message>
-    <message>
-        <source>Fees</source>
-        <translation type="vanished">手续费</translation>
-    </message>
-    <message>
-        <source>Status</source>
-        <translation type="vanished">状态</translation>
-    </message>
-    <message>
-        <source>Strategy</source>
-        <translation type="vanished">策略</translation>
-    </message>
-    <message>
-        <source>No trades yet</source>
-        <translation type="vanished">暂无成交</translation>
-    </message>
-    <message>
-        <source>Refresh</source>
-        <translation type="vanished">刷新</translation>
-    </message>
-    <message>
-        <source>Close</source>
-        <translation type="vanished">关闭</translation>
-    </message>
-</context>
-<context>
     <name>pulse::client::AccountService</name>
     <message>
         <location filename="../src/account/AccountService.cpp" line="141" />
@@ -3671,6 +3613,85 @@
         <location filename="../src/security/SecretStore.cpp" line="396" />
         <source>vault is corrupt</source>
         <translation>档案库已损坏</translation>
+    </message>
+</context>
+<context>
+    <name>TradeHistoryDialog</name>
+    <message>
+        <source>%1 · CFD trade history</source>
+        <translation>%1 · CFD 交易历史</translation>
+    </message>
+    <message>
+        <source>history</source>
+        <translation>历史</translation>
+    </message>
+    <message>
+        <source>Round trips</source>
+        <translation>回合数</translation>
+    </message>
+    <message>
+        <source>Net PnL</source>
+        <translation>净盈亏</translation>
+    </message>
+    <message>
+        <source>Fees</source>
+        <translation>手续费</translation>
+    </message>
+    <message>
+        <source>Win rate</source>
+        <translation>胜率</translation>
+    </message>
+    <message>
+        <source>Time</source>
+        <translation>时间</translation>
+    </message>
+    <message>
+        <source>Side</source>
+        <translation>方向</translation>
+    </message>
+    <message>
+        <source>Qty</source>
+        <translation>数量</translation>
+    </message>
+    <message>
+        <source>Entry</source>
+        <translation>开仓价</translation>
+    </message>
+    <message>
+        <source>Exit</source>
+        <translation>平仓价</translation>
+    </message>
+    <message>
+        <source>PnL</source>
+        <translation>盈亏</translation>
+    </message>
+    <message>
+        <source>Strategy</source>
+        <translation>策略</translation>
+    </message>
+    <message>
+        <source>Loading trade history…</source>
+        <translation>正在加载交易历史…</translation>
+    </message>
+    <message>
+        <source>No CFD trades recorded</source>
+        <translation>暂无 CFD 成交记录</translation>
+    </message>
+    <message>
+        <source>Refresh</source>
+        <translation>刷新</translation>
+    </message>
+    <message>
+        <source>Load older</source>
+        <translation>加载更早</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>关闭</translation>
+    </message>
+    <message>
+        <source>LIVE</source>
+        <translation>实盘</translation>
     </message>
 </context>
 </TS>

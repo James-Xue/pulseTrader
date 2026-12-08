@@ -23,6 +23,9 @@ Rectangle {
     property string endpoint: "127.0.0.1:8081"
     /// One line telling the operator how to start this engine.
     property string hint: ""
+    /// Emitted when the operator asks for this engine's trade history. The
+    /// dashboard owns the dialog (one dialog, two accounts).
+    signal historyRequested()
 
     readonly property var account: root.controller
                                    ? root.controller.accountModel : null
@@ -159,6 +162,11 @@ Rectangle {
 
             Item { Layout.fillWidth: true }
 
+            MacButton {
+                text: qsTr("History")
+                onClicked: root.historyRequested()
+            }
+
             SelectableText {
                 text: root.effectiveEndpoint
                 color: Style.tertiaryText
@@ -190,8 +198,7 @@ Rectangle {
                              : "≈ %1 USDT".arg(Format.money(root.equity)))
                           : Format.dash
                     color: Style.text
-                    font.pixelSize: 18
-                    font.weight: Font.DemiBold
+                    font.pixelSize: Style.fontSize
                     font.family: Style.monoFamily
                 }
             }
@@ -211,8 +218,7 @@ Rectangle {
                     color: !root.anyPresent ? Style.secondaryText
                            : (root.unrealised >= 0 ? Style.upColor
                                                    : Style.downColor)
-                    font.pixelSize: 18
-                    font.weight: Font.DemiBold
+                    font.pixelSize: Style.fontSize
                     font.family: Style.monoFamily
                 }
             }
@@ -230,8 +236,7 @@ Rectangle {
                     text: -1 === root.openPositionCount
                           ? Format.dash : String(root.openPositionCount)
                     color: Style.text
-                    font.pixelSize: 18
-                    font.weight: Font.DemiBold
+                    font.pixelSize: Style.fontSize
                     font.family: Style.monoFamily
                 }
             }
@@ -250,8 +255,7 @@ Rectangle {
                     text: root.anyPresent ? Format.money(root.marginUsed)
                                           : Format.dash
                     color: Style.text
-                    font.pixelSize: 18
-                    font.weight: Font.DemiBold
+                    font.pixelSize: Style.fontSize
                     font.family: Style.monoFamily
                 }
             }
