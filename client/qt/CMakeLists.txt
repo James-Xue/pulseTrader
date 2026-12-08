@@ -91,6 +91,7 @@ qt_add_qml_module(pulseTraderQt
         src/account/AccountService.cpp src/account/AccountService.hpp
         src/engine/EngineController.cpp src/engine/EngineController.hpp
         src/engine/EngineLauncher.cpp  src/engine/EngineLauncher.hpp
+        src/engine/EmbeddedEngine.cpp  src/engine/EmbeddedEngine.hpp
         src/pack/PackControl.cpp       src/pack/PackControl.hpp
         src/i18n/Translator.cpp        src/i18n/Translator.hpp
         src/data/DataServerConfig.hpp
@@ -134,6 +135,16 @@ target_include_directories(pulseTraderQt PRIVATE
 target_link_libraries(pulseTraderQt PRIVATE
     Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network
     OpenSSL::Crypto)
+
+# Single-process build: when the top-level project also builds the engine, link
+# the embedded engine library. The client then starts the engine in this very
+# process instead of spawning `pulsetrader` and talking over a socket.
+if(TARGET pulse::engine_embedded)
+    target_link_libraries(pulseTraderQt PRIVATE pulse::engine_embedded)
+    target_compile_definitions(pulseTraderQt PRIVATE PULSE_EMBEDDED_CLIENT=1)
+    target_include_directories(pulseTraderQt PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/pulsetrader)
+endif()
 
 set_target_properties(pulseTraderQt PROPERTIES
     WIN32_EXECUTABLE TRUE

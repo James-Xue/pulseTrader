@@ -11,7 +11,9 @@
 #include <QTimer>
 #include <QWindow>
 
+#include "engine/EmbeddedEngine.hpp"
 #include "i18n/Translator.hpp"
+#include "rpc/RpcClient.hpp"
 
 /// Application entry point.
 ///
@@ -99,6 +101,14 @@ int main(int argc, char* argv[])
     //    frame would render English strings that only retranslate on click.
     //    The QML singleton factory later returns this same instance.
     pulse::client::Translator::instance();
+
+    // Single-process builds never dial a control socket. Controllers created
+    // by Main.qml go straight into "waiting for the embedded backend" and flip
+    // to Ready when the engine reports its stacks.
+    if (pulse::client::EmbeddedEngine::available())
+    {
+        pulse::client::RpcClient::setEmbeddedMode(true);
+    }
 
     QQmlApplicationEngine engine;
 

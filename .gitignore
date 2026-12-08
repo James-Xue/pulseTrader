@@ -115,3 +115,6 @@ cmake_test_discovery_*.json
 deploy/cloud-out/
 deploy/cloud-context/
 __pycache__/
+
+# Combined single-process build tree
+build_single/

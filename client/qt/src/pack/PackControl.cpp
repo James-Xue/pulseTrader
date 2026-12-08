@@ -59,8 +59,15 @@ void PackControl::setReverse(bool enabled)
         return;
     }
 
+    const bool previous = m_reverse;
     m_reverse = enabled;
-    save();
+
+    // A failed write must not leave the checkbox claiming a state the
+    // executor will never see; revert and let lastError explain it.
+    if (!save())
+    {
+        m_reverse = previous;
+    }
     emit changed();
 }
 
@@ -71,8 +78,13 @@ void PackControl::setSyncReal(bool enabled)
         return;
     }
 
+    const bool previous = m_syncReal;
     m_syncReal = enabled;
-    save();
+
+    if (!save())
+    {
+        m_syncReal = previous;
+    }
     emit changed();
 }
 

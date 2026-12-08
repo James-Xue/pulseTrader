@@ -5,8 +5,11 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QTimer>
+
+#include <functional>
 
 #include "rpc/RpcError.hpp"
 
@@ -61,6 +64,29 @@ public:
     /// Stop reconnecting and close the socket now.
     void disconnectFromEngine();
 
+    // -- In-process transport (single-process client) ----------------------
+    //
+    // When the client hosts the engine, the UI must not open a socket. A
+    // dispatcher takes the same newline-delimited JSON-RPC request line the
+    // socket would carry, runs it against the engine's MethodRegistry, and
+    // returns the same reply line. Replies are delivered through the normal
+    // callSucceeded/callFailed signals, asynchronously, so EngineController
+    // needs no special case.
+    using LocalDispatcher = std::function<QByteArray(const QByteArray& requestLine)>;
+
+    /// Put the client into embedded mode: connectToEngine() waits for a
+    /// dispatcher for the requested port instead of dialing a socket.
+    static void setEmbeddedMode(bool enabled);
+
+    /// Register (or replace) the in-process backend for one control port.
+    /// Safe to call from the GUI thread only; the engine's ready callback
+    /// must marshal here before calling it.
+    static void setLocalDispatcher(quint16 port, LocalDispatcher dispatcher);
+
+    /// Drop every in-process backend. In-flight calls complete against the
+    /// dispatcher they captured; new calls fail with "not connected".
+    static void clearLocalDispatchers();
+
     /// Send one request. Returns the request id; the reply arrives through
     /// callSucceeded() or callFailed(). The timeout is per call, in ms.
     [[nodiscard]] qint64 call(const QString& method, const QJsonObject& params,
@@ -114,6 +140,7 @@ private:
     static constexpr int kMaxBackoffMs = 2000;
 
     void setState(State state);
+    void handleLocalReply(qint64 id, const QByteArray& payload);
     void failAll(const RpcError& error);
     void onReadyRead();
     void onConnected();
@@ -137,8 +164,15 @@ private:
 
     State m_state = State::Disconnected;
     bool m_wantConnected = false;
+    bool m_local = false; ///< Using the in-process dispatcher, not a socket.
     int m_backoffMs = 250;
     QTimer m_reconnectTimer;
+
+    static bool s_embeddedMode;
+    static QHash<quint16, LocalDispatcher> s_localDispatchers;
+    /// Every live RpcClient, so a dispatcher registered after the controllers
+    /// started connecting can flip them to Ready without a polling race.
+    static QList<QPointer<RpcClient>> s_instances;
 };
 
 } // namespace pulse::client

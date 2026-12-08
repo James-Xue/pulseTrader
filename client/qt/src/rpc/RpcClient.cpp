@@ -1,14 +1,17 @@
 #include "rpc/RpcClient.hpp"
 
 #include <QJsonDocument>
+#include <QJsonParseError>
 #include <QJsonValue>
 #include <QQueue>
 #include <QSet>
 #include <QSslSocket>
 #include <QTcpSocket>
+#include <QThreadPool>
 #include <QtNetwork>
 
 #include <algorithm>
+#include <utility>
 
 namespace pulse::client
 {
@@ -18,13 +21,43 @@ namespace
 /// Bounded memory of recently expired request ids. A reply that arrives after
 /// its timeout is discarded instead of being reported as a protocol desync.
 constexpr int kMaxExpiredIds = 64;
+
+/// Runs one in-process JSON-RPC hop on the global thread pool. Control methods
+/// touch Gate REST (get_account can take tens of seconds), so they must never
+/// run on the GUI thread even though there is no socket involved.
+class LocalTask : public QRunnable
+{
+  public:
+    explicit LocalTask(std::function<void()> work)
+        : m_work(std::move(work))
+    {
+        setAutoDelete(true);
+    }
+
+    void run() override
+    {
+        if (m_work)
+        {
+            m_work();
+        }
+    }
+
+  private:
+    std::function<void()> m_work;
+};
+
 } // namespace
+
+bool RpcClient::s_embeddedMode = false;
+QHash<quint16, RpcClient::LocalDispatcher> RpcClient::s_localDispatchers;
+QList<QPointer<RpcClient>> RpcClient::s_instances;
 
 RpcClient::RpcClient(QString name, QObject* parent)
     : QObject(parent)
     , m_name(std::move(name))
 {
     qRegisterMetaType<RpcError>("pulse::client::RpcError");
+    s_instances.append(this);
 
     // A single-shot timer owns the retry cadence; every path that wants to
     // reconnect arms it instead of calling connectToEngine() directly, so the
@@ -41,6 +74,7 @@ RpcClient::RpcClient(QString name, QObject* parent)
 
 RpcClient::~RpcClient()
 {
+    s_instances.removeAll(QPointer<RpcClient>(this));
     m_wantConnected = false;
     m_reconnectTimer.stop();
     failAll(RpcError{ RpcErrorKind::Transport, QStringLiteral("client destroyed"), 0, 0 });
@@ -80,6 +114,41 @@ void RpcClient::setToken(const QString& token)
     m_token = token;
 }
 
+void RpcClient::setEmbeddedMode(bool enabled)
+{
+    s_embeddedMode = enabled;
+}
+
+void RpcClient::setLocalDispatcher(quint16 port, LocalDispatcher dispatcher)
+{
+    s_localDispatchers.insert(port, std::move(dispatcher));
+
+    // Controllers start connecting when the shell opens, often before the
+    // engine has built its services. Flip every waiting client on this port
+    // to Ready now that the backend exists; the queued call keeps the state
+    // change on each client's own thread.
+    for (const QPointer<RpcClient>& client : s_instances)
+    {
+        if (client.isNull() || client->m_port != port)
+        {
+            continue;
+        }
+        QPointer<RpcClient> guarded = client;
+        QMetaObject::invokeMethod(client.data(), [guarded]()
+        {
+            if (!guarded.isNull() && guarded->m_wantConnected)
+            {
+                guarded->connectToEngine();
+            }
+        }, Qt::QueuedConnection);
+    }
+}
+
+void RpcClient::clearLocalDispatchers()
+{
+    s_localDispatchers.clear();
+}
+
 void RpcClient::setIdBase(qint64 base)
 {
     m_nextId = base;
@@ -88,6 +157,35 @@ void RpcClient::setIdBase(qint64 base)
 void RpcClient::connectToEngine()
 {
     m_wantConnected = true;
+
+    // Embedded mode: the engine lives in this process, so there is no socket
+    // to dial. Wait for the ready callback to register a dispatcher; that call
+    // re-enters this function and flips us to Ready.
+    if (s_embeddedMode)
+    {
+        if (m_local && State::Ready == m_state
+            && s_localDispatchers.contains(m_port))
+        {
+            return;
+        }
+
+        failAll(RpcError{ RpcErrorKind::Transport,
+                          QStringLiteral("reconnecting"), 0, 0 });
+        m_buffer.clear();
+
+        if (nullptr != m_socket)
+        {
+            m_socket->disconnect(this);
+            m_socket->deleteLater();
+            m_socket = nullptr;
+        }
+
+        m_local = s_localDispatchers.contains(m_port);
+        setState(m_local ? State::Ready : State::Connecting);
+        return;
+    }
+
+    m_local = false;
 
     // 1. Drop the previous socket. Recreating it keeps signal wiring and TLS
     //    state from leaking across attempts.
@@ -168,6 +266,17 @@ void RpcClient::disconnectFromEngine()
 {
     m_wantConnected = false;
     m_reconnectTimer.stop();
+
+    if (s_embeddedMode)
+    {
+        failAll(RpcError{ RpcErrorKind::Transport,
+                          QStringLiteral("disconnected by user"), 0, 0 });
+        m_local = false;
+        m_buffer.clear();
+        setState(State::Disconnected);
+        return;
+    }
+
     failAll(RpcError{ RpcErrorKind::Transport, QStringLiteral("disconnected by user"), 0, 0 });
     if (nullptr != m_socket)
     {
@@ -180,6 +289,59 @@ void RpcClient::disconnectFromEngine()
 qint64 RpcClient::call(const QString& method, const QJsonObject& params, int timeoutMs)
 {
     const qint64 id = m_nextId++;
+
+    // 0. In-process transport. The request line is identical to the socket
+    //    path's, so the engine's JSON-RPC dispatch (including its error
+    //    mapping) is reused verbatim. The hop runs on the thread pool because
+    //    several read-only methods block on Gate REST.
+    if (s_embeddedMode && m_local)
+    {
+        const LocalDispatcher dispatcher = s_localDispatchers.value(m_port);
+
+        if (!dispatcher)
+        {
+            const RpcError error{ RpcErrorKind::Transport,
+                                  QStringLiteral("no in-process backend"), 0, 0 };
+            QMetaObject::invokeMethod(this, [this, id, error]()
+            {
+                emit callFailed(id, error);
+            }, Qt::QueuedConnection);
+            return id;
+        }
+
+        QJsonObject request;
+        request[QStringLiteral("jsonrpc")] = QStringLiteral("2.0");
+        request[QStringLiteral("id")] = id;
+        request[QStringLiteral("method")] = method;
+        if (!params.isEmpty())
+        {
+            request[QStringLiteral("params")] = params;
+        }
+
+        QByteArray line = QJsonDocument(request).toJson(QJsonDocument::Compact);
+        line.append('\n');
+
+        QPointer<RpcClient> self(this);
+        auto* task = new LocalTask([self, id, dispatcher, line]()
+        {
+            const QByteArray response = dispatcher(line);
+
+            if (self.isNull())
+            {
+                return;
+            }
+
+            QMetaObject::invokeMethod(self.data(), [self, id, response]()
+            {
+                if (!self.isNull())
+                {
+                    self->handleLocalReply(id, response);
+                }
+            }, Qt::QueuedConnection);
+        });
+        QThreadPool::globalInstance()->start(task);
+        return id;
+    }
 
     // 1. Refuse early when the socket is not ready. The failure is delivered
     //    asynchronously so the caller can finish connecting its own slots.
@@ -231,6 +393,61 @@ qint64 RpcClient::call(const QString& method, const QJsonObject& params, int tim
                                       QStringLiteral("short write"), 0, 0 });
     }
     return id;
+}
+
+void RpcClient::handleLocalReply(qint64 id, const QByteArray& payload)
+{
+    QJsonParseError parseError{};
+    const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
+
+    if (QJsonParseError::NoError != parseError.error || !document.isObject())
+    {
+        emit callFailed(id, RpcError{ RpcErrorKind::ProtocolDesync,
+                                      QStringLiteral("in-process reply is not a JSON object"),
+                                      0, 0 });
+        return;
+    }
+
+    const QJsonObject reply = document.object();
+    const QJsonValue errorValue = reply.value(QStringLiteral("error"));
+
+    if (errorValue.isObject())
+    {
+        // Same mapping as the socket path: keep both the JSON-RPC code and the
+        // engine's PulseError code so the UI affordances do not change.
+        const QJsonObject error = errorValue.toObject();
+        RpcError rpcError;
+        rpcError.kind = RpcErrorKind::RpcError;
+        rpcError.jsonRpcCode = error.value(QStringLiteral("code")).toInt();
+        rpcError.message = error.value(QStringLiteral("message")).toString();
+
+        const QJsonObject data = error.value(QStringLiteral("data")).toObject();
+        if (!data.isEmpty())
+        {
+            rpcError.dataCode = data.value(QStringLiteral("code")).toInt();
+        }
+
+        emit callFailed(id, rpcError);
+        return;
+    }
+
+    const QJsonValue result = reply.value(QStringLiteral("result"));
+
+    if (result.isArray())
+    {
+        emit callSucceededArray(id, result.toArray());
+        return;
+    }
+
+    if (result.isObject())
+    {
+        emit callSucceeded(id, result.toObject());
+        return;
+    }
+
+    emit callFailed(id, RpcError{ RpcErrorKind::ProtocolDesync,
+                                  QStringLiteral("in-process reply has no result"),
+                                  0, 0 });
 }
 
 void RpcClient::setState(State state)

@@ -1,0 +1,50 @@
+#pragma once
+// embedded_api.hpp — in-process entry point for the trading engine.
+//
+// apps/pulsetrader/main.cpp is also compiled into the static library
+// `pulse::engine_embedded` with PULSE_EMBEDDED defined. That build hides the
+// headless main() and exports the functions below, so the Qt client can run
+// the same engine — live stack plus [sim_account] — on a worker thread and
+// dispatch control methods straight into the engine's MethodRegistry, with no
+// socket between the UI and the engine.
+//
+// This header is the only contract between the client and the embedded build;
+// keep it free of Qt types so the headless sources stay Qt-independent.
+
+#include "control/JsonRpcServer.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace pulse::control
+{
+class EngineServices;
+}
+
+namespace pulse::engine
+{
+
+/// One ready engine stack. `registry` is the same MethodRegistry the control
+/// socket serves, so a local caller sees byte-identical JSON shapes.
+struct EmbeddedStack
+{
+    std::uint16_t port{ 0 };
+    control::EngineServices *services{ nullptr };
+    const control::MethodRegistry *registry{ nullptr };
+};
+
+/// Invoked on the engine thread as soon as a stack is ready: the live stack
+/// once EngineServices exists, the sim stack once [sim_account] has started.
+/// Callers must marshal to their own thread before touching UI state.
+using StackReady = std::function<void(const EmbeddedStack &)>;
+
+/// Run the engine on the calling thread until requestStop() is called.
+/// `configPath` is a normal engine TOML (the client's generated profile).
+/// Returns the same exit code the headless binary would use.
+int runEmbedded(const std::string &configPath, StackReady onStackReady);
+
+/// Ask runEmbedded() to leave its main loop and shut the engine down.
+void requestStop();
+
+} // namespace pulse::engine

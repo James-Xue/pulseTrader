@@ -1,5 +1,7 @@
 #include "engine/EngineLauncher.hpp"
 
+#include "engine/EmbeddedEngine.hpp"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -389,9 +391,13 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
         return false;
     }
 
-    const QString binary = findEngineBinary();
+    // Embedded builds do not need a separate engine executable. The config
+    // file is still generated (credentials from the unlocked vault) and is
+    // read by runEmbedded() in this process.
+    const bool embedded = EmbeddedEngine::available();
+    const QString binary = embedded ? QString() : findEngineBinary();
 
-    if (binary.isEmpty())
+    if (!embedded && binary.isEmpty())
     {
         setError(tr("Engine binary not found. Set PULSE_ENGINE_BIN or build "
                     "apps/pulsetrader."));
@@ -426,8 +432,10 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
     // Resolve the repository root BEFORE writing the config: the co-hosted
     // simulated account's data paths are emitted absolute, and a missing root
     // omits the [sim_account] block instead of writing a ledger into an
-    // arbitrary working directory.
-    const QString repoRoot = findRepoRoot(binary);
+    // arbitrary working directory. Embedded mode has no engine binary, so the
+    // client's own location is the anchor.
+    const QString repoRoot =
+        findRepoRoot(embedded ? QCoreApplication::applicationFilePath() : binary);
 
     const QByteArray config =
         buildConfig(apiKey, apiSecret, network, market, proxy, symbols, port,
@@ -436,6 +444,26 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
     configFile.write(config);
     configFile.close();
     QFile::setPermissions(m_configPath, QFile::ReadOwner | QFile::WriteOwner);
+
+    if (embedded)
+    {
+        // 3e. Start the engine in this process. It reports the live/sim
+        //     registries through RpcClient's local dispatchers; no port is
+        //     opened or dialed by the UI.
+        if (!EmbeddedEngine::start(m_configPath))
+        {
+            setError(tr("The in-process engine failed to start."));
+            cleanupRuntimeFiles();
+            return false;
+        }
+
+        m_port = port;
+        m_running = true;
+        m_lastError.clear();
+        emit lastErrorChanged();
+        emit runningChanged();
+        return true;
+    }
 
     // 3. Spawn. Output goes to one log file in the runtime directory; a
     //    detached engine would outlive the client and keep trading.
@@ -613,6 +641,14 @@ bool EngineLauncher::startPaper()
 
 void EngineLauncher::stop()
 {
+    if (EmbeddedEngine::running())
+    {
+        // Join the engine thread before returning: the runtime owns SQLite
+        // handles and the venue state file, and the next profile switch must
+        // not overlap the previous engine's shutdown.
+        EmbeddedEngine::stop();
+    }
+
     if (nullptr != m_process)
     {
         if (QProcess::Running == m_process->state())

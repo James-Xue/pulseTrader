@@ -66,6 +66,10 @@
 #include "control/OrderFlowExecutor.hpp"
 #include "control/SimAccountRuntime.hpp"
 
+#ifdef PULSE_EMBEDDED
+#include "embedded_api.hpp"
+#endif
+
 #include <fmt/ranges.h>
 
 
@@ -94,6 +98,7 @@ class SignalRecorder;
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -115,6 +120,13 @@ class SignalRecorder;
 // Global stop flag — set by SIGINT / SIGTERM handler
 // ---------------------------------------------------------------------------
 static std::atomic<bool> g_stop_requested{ false };
+
+#ifdef PULSE_EMBEDDED
+// Set only by pulse::engine::runEmbedded(). When present, runTrade() reports
+// each ready stack through it, skips the embedded REPL, and main() is not
+// compiled at all (see the bottom of this file).
+static pulse::engine::StackReady g_embedded_stack_ready;
+#endif
 
 static void signalHandler(int /*sig*/)
 {
@@ -637,6 +649,14 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
 {
     using pulse::MarketType;
     using pulse::MarginMode;
+
+#ifdef PULSE_EMBEDDED
+    // The embedded build is driven by the Qt client, not by a terminal: skip
+    // the REPL and publish the registries the client dispatches into.
+    const bool embedded = static_cast<bool>(g_embedded_stack_ready);
+#else
+    constexpr bool embedded = false;
+#endif
 
     // ------------------------------------------------------------------
     // 0. Command-line parsing
@@ -1817,6 +1837,11 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // and the live engine keeps running — availability of the real account
     // outranks the simulation.
     std::unique_ptr<pulse::control::SimAccountRuntime> sim_runtime;
+#ifdef PULSE_EMBEDDED
+    // Must outlive the callback: the client stores this pointer for the whole
+    // engine lifetime, so it cannot be a block-local in the branch below.
+    std::optional<pulse::control::MethodRegistry> embedded_sim_registry;
+#endif
     if (cfg.sim_account.enabled)
     {
         sim_runtime =
@@ -1831,6 +1856,19 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                           "unaffected");
             sim_runtime.reset();
         }
+#ifdef PULSE_EMBEDDED
+        else if (embedded && g_embedded_stack_ready)
+        {
+            // The sim stack has its own EngineServices; build the same
+            // MethodRegistry the 8082 socket would serve. The registry lives
+            // in runTrade() scope, i.e. exactly as long as the engine.
+            embedded_sim_registry =
+                pulse::control::makeMethodRegistry(*sim_runtime->services());
+            g_embedded_stack_ready(
+                { static_cast<std::uint16_t>(sim_runtime->port()),
+                  sim_runtime->services(), &*embedded_sim_registry });
+        }
+#endif
     }
 
     // L7 protective exits (audit B1): engine-side stop-loss / take-profit
@@ -2116,6 +2154,17 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // The registry is copied into the server; the local copy is used by
     // the embedded REPL (both dispatch to the same EngineServices).
     auto control_registry = pulse::control::makeMethodRegistry(services);
+#ifdef PULSE_EMBEDDED
+    if (embedded && g_embedded_stack_ready)
+    {
+        // The client keeps a pointer to these two objects for the engine's
+        // whole lifetime and dispatches control methods into the registry
+        // from a worker thread. Both outlive every request by construction.
+        g_embedded_stack_ready(
+            { static_cast<std::uint16_t>(cfg.control.port), &services,
+              &control_registry });
+    }
+#endif
     std::unique_ptr<pulse::control::JsonRpcServer> control_server;
     if (cfg.control.enabled)
     {
@@ -2445,7 +2494,9 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
 
     // Embedded REPL: enabled when stdin is a TTY. Commands dispatch
     // directly to EngineServices in-process (no socket round-trip).
-    bool repl_enabled = stdinIsTty();
+    // Embedded mode has no terminal UI: the Qt client owns the console and
+    // dispatches methods through the in-process registry instead.
+    bool repl_enabled = !embedded && stdinIsTty();
     std::string repl_buffer;
     if (repl_enabled)
     {
@@ -2970,6 +3021,7 @@ int runMcp(int argc, char *argv[])
     return 0;
 }
 
+#ifndef PULSE_EMBEDDED
 int main(int argc, char *argv[])
 {
     // Strip the program name; subcommand consumers also strip the
@@ -3021,3 +3073,34 @@ int main(int argc, char *argv[])
     }
     return runTrade(argc, argv);
 }
+#endif // PULSE_EMBEDDED
+
+#ifdef PULSE_EMBEDDED
+namespace pulse::engine
+{
+
+int runEmbedded(const std::string &configPath, StackReady onStackReady)
+{
+    g_embedded_stack_ready = std::move(onStackReady);
+    g_stop_requested.store(false, std::memory_order_release);
+
+    // runTrade() parses argv from index 0 and only understands --config; the
+    // program name is cosmetic. The strings must be mutable char* because the
+    // parser takes char* argv[].
+    std::string program = "pulseTrader";
+    std::string config = configPath;
+    char *argv[] = { program.data(), const_cast<char *>("--config"),
+                     config.data() };
+
+    const int rc = runTrade(3, argv, /*paper_requested=*/false);
+    g_embedded_stack_ready = nullptr;
+    return rc;
+}
+
+void requestStop()
+{
+    g_stop_requested.store(true, std::memory_order_release);
+}
+
+} // namespace pulse::engine
+#endif // PULSE_EMBEDDED

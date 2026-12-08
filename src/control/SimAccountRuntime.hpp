@@ -65,6 +65,11 @@ class SimAccountRuntime
     [[nodiscard]] bool running() const noexcept { return m_running.load(); }
     [[nodiscard]] int port() const noexcept { return m_sim.control_port; }
 
+    /// The sim stack's control-plane services. Valid only after a successful
+    /// start(); the embedded client builds a MethodRegistry over it so the UI
+    /// can talk to the sim book without the 8082 socket.
+    [[nodiscard]] EngineServices *services() noexcept { return m_services.get(); }
+
   private:
     /// Construct the components in dependency order. Called from the ctor;
     /// failures here are programming errors, not operator errors.

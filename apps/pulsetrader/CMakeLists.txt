@@ -29,3 +29,41 @@ if(PULSE_ENABLE_SQLITE)
     target_compile_definitions(pulsetrader PRIVATE PULSE_ENABLE_SQLITE=1)
     target_link_libraries(pulsetrader PRIVATE pulse::trade_recorder)
 endif()
+
+# In-process build of the same engine for the Qt client. Defining PULSE_EMBEDDED
+# hides the headless main() and exports pulse::engine::runEmbedded; the client
+# links this static library so the engine and the UI share one process.
+add_library(pulse_engine_embedded STATIC
+    main.cpp
+    backtest_cli.cpp
+    kline_store_cli.cpp
+)
+
+target_compile_definitions(pulse_engine_embedded PRIVATE PULSE_EMBEDDED=1)
+target_include_directories(pulse_engine_embedded PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR})
+
+target_link_libraries(pulse_engine_embedded
+    PUBLIC
+        pulse::strategy
+        pulse::market
+        pulse::risk
+        pulse::execution
+        pulse::ai
+        pulse::heartbeat
+        pulse::exchange
+        pulse::logging
+        pulse::core
+        pulse::control
+        pulse::backtest
+        pulse::funding
+)
+
+if(PULSE_ENABLE_SQLITE)
+    # PUBLIC: the client embeds the same EngineServices ABI, so the definition
+    # must agree across the library and its consumers.
+    target_compile_definitions(pulse_engine_embedded PUBLIC PULSE_ENABLE_SQLITE=1)
+    target_link_libraries(pulse_engine_embedded PUBLIC pulse::trade_recorder)
+endif()
+
+add_library(pulse::engine_embedded ALIAS pulse_engine_embedded)
