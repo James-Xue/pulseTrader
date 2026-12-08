@@ -1,0 +1,259 @@
+# Single-Process Client — Target Architecture and Migration Plan
+
+> Status: proposal, 2026-12-08. Branch: `refactor/single-process-client`.
+> This document is the source of truth for the refactor; update it as phases land.
+
+## 1. Goal
+
+One process, one binary: the PT desktop client owns the trading engine, both
+account stacks, the GT strategy runtime, the offline tools, and the MCP control
+surface. The UI never talks to the engine over a socket, and no engine/runtime
+process is spawned.
+
+Non-goals (for now):
+
+- Rewriting the QML UI or the engine's trading logic.
+- Replacing Gate.io or changing the risk model.
+- Keeping the GT (gold-trader-mind) repository's *research* notebooks and
+  analysis scripts inside the client; only its live runtime and operator UI
+  move in.
+
+## 2. Why
+
+Measured on this machine on 2026-12-08 (live engine started by the client):
+
+| Symptom | Measurement |
+|---|---|
+| Engine start → control socket bound | `15:10:39.120` → `15:11:31.205` = **52 s** |
+| Live `get_account` round trip | **27.6 s** (Gate REST retries; sim returns in ~0 s) |
+| Processes for one operator session | PT client, live engine (hosting SIM), GT runner(s), GT PySide app |
+| IPC surfaces | control JSON-RPC 8081/8082, data IPC 8090, files `control.json`, `gold.exec/1` |
+
+The socket hop itself is cheap; the cost is the process lifecycle: spawn,
+config generation, lock, port binding, and a UI that polls a peer that may not
+be listening yet. The refactor removes that boundary first, then removes the
+remaining process boundaries one by one.
+
+## 3. Current building blocks (facts the plan relies on)
+
+- `pulse::control::makeMethodRegistry(EngineServices&)` already binds all 41
+  control methods to a `MethodRegistry` (`src/control/JsonRpcServer.hpp:216`).
+  `JsonRpcServer` and the embedded REPL both dispatch through it; the socket is
+  only one transport.
+- `McpServer::handleLine(line, backend, should_exit)` is transport-agnostic
+  and already implements MCP 2026-07-28 (`server/discover`, per-request
+  `_meta`) plus the legacy handshake. Its `Backend` is
+  `RpcResult(method, params)` — an in-process registry fits it directly.
+- The Qt client's `EngineController` polls JSON methods and updates its models;
+  replacing its transport preserves every model and QML binding.
+- GT's live runtime (`app/runner.py`, `app/team`, `app/xau_pack`,
+  `app/strategies`) is **pure Python standard library**; PySide6 is only used
+  by the desktop viewer (`app/ui.py`, `app/main.py`).
+- Python 3.14.4 with embedding headers and `libpython3.14.so` is installed
+  (`pkg-config python3-embed` = 3.14).
+- GT's current live entry points: `app.runner` and the team runner (orders via
+  the PT control socket with `size_authority="caller"`), the XAU pack executor
+  (reads `control.json`, emits `gold.exec/1`), and the PySide viewer (reads the
+  PT DataServer on 8090).
+
+## 4. Target architecture
+
+```
+┌────────────────────────── pulseTrader (single process) ──────────────────────────┐
+│                                                                                  │
+│  Qt Quick UI (existing QML + models)                                             │
+│    EngineController (LIVE) ─┐                                                    │
+│    EngineController (SIM)  ─┤→ LocalEngineApi → MethodRegistry → EngineServices  │
+│    GT pages (ported QML)  ──┘                      (live + sim stacks)           │
+│                                                                                  │
+│  pulse::engine::EngineRuntime                                                     │
+│    ├─ live stack: L1–L8, feeds, strategies, risk, execution, recorder            │
+│    └─ SimAccountRuntime: isolated ledger/risk/DB/PaperVenue                      │
+│                                                                                  │
+│  GtRuntime (embedded CPython 3.14, dedicated thread)                             │
+│    ├─ app.runner / team leader+members / strategies                              │
+│    ├─ XAU pack executor (direct bridge; no control.json, no gold.exec socket)    │
+│    └─ pt_call(method, params) → MethodRegistry (same shapes as today)            │
+│                                                                                  │
+│  McpHttpServer (Streamable HTTP, 127.0.0.1:<port>)                               │
+│    └─ backend → live registry | sim registry | GT tools | offline tools          │
+│                                                                                  │
+│  Offline services: backtest engine, kline store, sweep (linked libraries)        │
+└──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+Design decisions:
+
+1. **Keep JSON DTOs inside the process.** The control methods already return
+   ready-to-serialize JSON; reusing them keeps the 1,700-line controller and
+   every QML binding unchanged, and makes the socket and in-process paths
+   byte-for-byte equivalent during migration. Typed facades can come later
+   where they pay off.
+2. **The engine is a library.** `apps/pulsetrader/main.cpp`'s `runTrade()` is
+   extracted into `EngineRuntime` (owns components, exposes `start()`,
+   `stop()`, `services()`, `registry()`). The headless binary becomes a thin
+   wrapper so CI, backtests and the transition period keep working.
+3. **CPython embedding, not a rewrite.** GT's live runtime is stdlib-only and
+   small (~2.9k lines plus strategies). Reimplementing it in C++ would be
+   weeks of risk; embedding Python 3.14 preserves behavior. The PySide6
+   *viewer* is not embedded — two Qt event loops cannot share one process —
+   it is ported to QML pages over the in-process GT state.
+4. **MCP is HTTP, embedded.** The client listens on loopback and serves the
+   same tool set; Claude Code connects by URL. No bridge process and no stdio
+   ownership coupling.
+5. **No runtime control socket in the client path.** `EngineLauncher`,
+   generated runtime TOMLs, and the client's `ControlClient` are removed from
+   the normal launch path in P2. The socket may stay available behind an
+   explicit debug/headless flag until P6.
+
+### 4.1 Ports and state after the refactor
+
+- 8081/8082: no longer used by the client (kept only by the headless engine
+  during migration; removed in P6).
+- 8090: freed from the DataServer; reused for MCP HTTP (configurable
+  `[mcp] bind_address/port`).
+- State paths: one `data/` tree for live, one for sim, plus the GT state that
+  currently lives in `11_gold-trader-mind/data` (pack control, ledgers) —
+  reviewed in P4 so the client owns them.
+
+## 5. Migration phases
+
+Each phase is independently shippable and must keep the full test suite green.
+
+### P0 — Branch and design (this document)
+
+- Branch `refactor/single-process-client` from `main`.
+- No behavior change.
+
+### P1 — Extract `pulse::engine`
+
+- Create `src/engine/EngineRuntime.{hpp,cpp}` (namespace `pulse::engine`).
+- Move the ownership/wiring that is currently the body of `runTrade()` into
+  the class: config validation, single-instance guard, clients, feeds,
+  strategies, risk, execution, sim stack, registries, services.
+- Public API (first cut):
+  ```cpp
+  class EngineRuntime {
+    struct Options { bool paper = false; std::string configPath; };
+    bool start(const Options&);           // idempotent
+    void stop();
+    control::EngineServices& live();
+    control::EngineServices* sim();       // null when [sim_account] is off
+    control::MethodRegistry& liveRegistry();
+    control::MethodRegistry* simRegistry();
+    const PulseConfig& config() const;
+    bool running() const;
+  };
+  ```
+- `apps/pulsetrader` keeps its CLI surface and behavior by constructing one
+  `EngineRuntime`; the control socket, REPL and MCP subcommand remain for
+  compatibility.
+- Acceptance: `ctest` (1341) green; `./run.sh trade` boots and the control
+  socket serves the same methods; no config or log format changes.
+
+### P2 — In-process UI
+
+- Link `pulse::engine` into `pulseTraderQt`.
+- Add `LocalEngineApi` implementing the controller transport against
+  `MethodRegistry`; swap it in for `ControlClient`. Polling cadence and JSON
+  shapes are unchanged, so `EngineController` and the models keep working.
+- The profile/vault flow now starts `EngineRuntime` in-process (live and sim at
+  once) instead of writing a runtime TOML and spawning the engine.
+- Delete the `EngineLauncher` path from the client's normal startup; keep the
+  class until P6 for the transition/CI.
+- Acceptance: with no `pulsetrader` process running, the client shows live and
+  sim data; closing the client stops both stacks; no 8081/8082 listeners are
+  opened by the client; the dashboard's position/order/account flows match the
+  old client.
+
+### P3 — Embedded HTTP MCP
+
+- Add `McpHttpServer` (Qt `QTcpServer`): POST JSON-RPC, `server/discover`,
+  modern `_meta` handling, `resultType` on every result, no sessions. Reuse
+  `McpServer::handleLine` for the protocol layer.
+- Backend dispatches to the live/sim registries plus the new GT/offline tools;
+  a `stack` parameter (default live) selects the account.
+- Register once for Claude Code:
+  `claude mcp add --transport http pulsetrader http://127.0.0.1:8090/mcp`.
+- Acceptance: Claude Code lists all tools and can call `get_status`,
+  `get_positions`, `set_strategy_param`, `open_order` (subject to the existing
+  gates); results match the UI immediately.
+
+### P4 — Embed the GT runtime
+
+- Build with `PULSE_ENABLE_GT=ON`: link `python3.14-embed`, initialize an
+  isolated interpreter on a dedicated thread.
+- Vendor the live runtime subset into `gt/` (runner, team, xau_pack,
+  strategies, ledger, config) with a provenance note and a sync script; the
+  research tree stays in `11_gold-trader-mind`.
+- Bridge: expose `pt_call(method, params) -> dict` and a push queue; refactor
+  `app/pt_control.py` to accept a transport (socket vs. embedded) without
+  changing its call sites.
+- The XAU pack executor calls the bridge directly; `control.json` remains a
+  compatibility file until the GT CLI is retired, then becomes internal state.
+- Shutdown order: stop GT threads, finalize the interpreter, stop feeds.
+- Acceptance: the team leader and XAU pack run inside the client against the
+  SIM stack with no Python subprocess; direct calls produce the same orders as
+  the socket path; a parity test replays one session's actions.
+
+### P5 — Port the GT UI
+
+- Identify the operator-critical subset of the PySide6 viewer (team roster and
+  member state, orders/history, status, pack switches) and reimplement it as
+  QML pages fed by `GtRuntime`.
+- The GT i18n catalogue is merged into the PT translation pipeline.
+- Retire `app/ui.py`/`app/main.py` and the 8090 DataServer dependency.
+- Acceptance: a feature checklist signed off by the operator; both languages
+  work; history and attribution match the GT ledger.
+
+### P6 — Offline tools and cleanup
+
+- Link the backtest/kline-store/sweep libraries and expose them as client
+  pages and MCP tools; keep `--headless` subcommands on the same binary for CI.
+- Remove `EngineLauncher`, the client's `ControlClient` path, the runtime
+  control socket default, the DataServer, and the separate GT app/runner
+  packaging.
+- Update `AGENTS.md`, `docs/architecture.md`, `docs/control-push.md`, and the
+  desktop packaging for the single binary.
+
+## 6. Startup latency workstream (parallel with P1/P2)
+
+The process merge removes spawn/bind/wait, but not Gate REST latency. Track
+these separately:
+
+1. Start the UI first; engine construction reports per-component state
+   (`config → clients → feeds → metadata → strategies → ready`) to the
+   dashboard instead of a blank "waiting for data".
+2. Do not touch futures REST when the profile has no futures market; the
+   2026-12-08 log shows a 20 s futures sync timeout before the live socket
+   even came up.
+3. Parallelize **CFD metadata** and **`get_account`**; the account call is
+   REST-bound (27.6 s observed) and must never gate the UI.
+4. Cache the last account snapshot and show it as stale while a fresh one is
+   in flight (the UI already has freshness labels).
+5. Keep `get_account(include_spot_balances=false)` for polling; request the
+   per-currency breakdown only on the Account page.
+
+## 7. Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Extracting 2,300 lines of `runTrade` changes behavior | Mechanical move, no logic edits in P1; full ctest; keep the headless binary as a reference path until P6 |
+| QML UI and engine share a process → one crash kills trading | Crash-only failure either way; keep the single-instance lock, supervisor restart, and a `--headless` fallback |
+| Python GIL stalls the UI | GT runs on its own thread; C++→Python calls acquire the GIL; never call Python from the hot path; bounded queues |
+| Embedded interpreter lifecycle (shutdown, finalize) | Explicit stop order; `Py_FinalizeEx` after GT threads join; no Python callbacks after stop |
+| GT UI port scope creep | Define the operator-critical checklist in P5; research views stay out |
+| Socket-removal breaks external tools | Keep the headless mode and its socket until P6; document the MCP replacement |
+| Build/deploy grows a Python dependency | Gate behind `PULSE_ENABLE_GT`; package `libpython3.14` and the vendored `gt/` tree with the client |
+
+## 8. P1 task list (first implementation slice)
+
+1. Add `src/engine/CMakeLists.txt` and the `pulse::engine` target.
+2. Move `runTrade()`'s component ownership into `EngineRuntime` without
+   changing construction order or callbacks.
+3. Keep `runTrade()` as: parse args → construct `EngineRuntime` → `start()` →
+   wait for stop → `stop()`.
+4. Move the signal handling/main loop into the runtime or keep it in the
+   binary behind a callback; the client will use its own event loop.
+5. Build, run the full `ctest`, and boot the headless engine against
+   `trading.toml` to compare logs with the pre-refactor run.
