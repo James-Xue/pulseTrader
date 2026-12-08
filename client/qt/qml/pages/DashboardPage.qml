@@ -40,7 +40,9 @@ Flickable {
             syncRealBox.checked = false
             syncRealConfirm.open()
         } else {
-            pack.setSyncReal(false)
+            // Q_PROPERTY WRITE accessors are not callable from QML as
+            // methods; assign the property so the C++ setter runs.
+            pack.syncReal = false
         }
     }
 
@@ -156,7 +158,7 @@ Flickable {
                 id: reverseBox
                 text: qsTr("Reverse")
                 font.pixelSize: Style.fontSizeSmall
-                onToggled: pack.setReverse(checked)
+                onToggled: pack.reverse = checked
             }
 
             Item { Layout.fillWidth: true }
@@ -392,7 +394,7 @@ Flickable {
         destructive: true
 
         onConfirmed: {
-            pack.setSyncReal(true)
+            pack.syncReal = true
             syncRealBox.checked = true
         }
     }
