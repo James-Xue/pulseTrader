@@ -143,18 +143,20 @@ Flickable {
                 font.pixelSize: Style.fontSizeSmall
             }
 
-            MacCheckBox {
-                id: reverseBox
-                text: qsTr("Reverse")
-                font.pixelSize: Style.fontSizeSmall
-                onToggled: pack.setReverse(checked)
-            }
-
+            // "Sync real" sits first (left) because it is the switch with the
+            // real-money consequence; "Reverse" is the pack-level mirror.
             MacCheckBox {
                 id: syncRealBox
                 text: qsTr("Sync real")
                 font.pixelSize: Style.fontSizeSmall
                 onToggled: root.onSyncRealToggled(checked)
+            }
+
+            MacCheckBox {
+                id: reverseBox
+                text: qsTr("Reverse")
+                font.pixelSize: Style.fontSizeSmall
+                onToggled: pack.setReverse(checked)
             }
 
             Item { Layout.fillWidth: true }
