@@ -19,8 +19,12 @@ Dialog {
 
     title: qsTr("%1 · CFD trade history").arg(root.accountTitle)
     modal: false
-    width: Math.min(960, Overlay.overlay ? Overlay.overlay.width - 80 : 960)
-    height: Math.min(640, Overlay.overlay ? Overlay.overlay.height - 80 : 640)
+    /// Own top-level window. As an in-window popup, the dialog's Overlay
+    /// covered the frameless main window's 4 px resize zones and the operator
+    /// could not resize the client while it was open.
+    popupType: Popup.Window
+    width: 960
+    height: 640
     standardButtons: Dialog.NoButton
 
     background: Rectangle {
