@@ -80,6 +80,49 @@ Dialog {
         return fallback
     }
 
+    /// Strategy scope for the whole view. "" means every strategy in the
+    /// loaded page; a member label narrows the table, the summary strip and
+    /// the daily P&L roll-up together.
+    property string strategyFilter: ""
+
+    /// Distinct strategy labels present in the loaded page, sorted for a
+    /// stable selector.
+    readonly property var strategyKeys: {
+        const seen = {}
+        for (let i = 0; i < root.rows.length; ++i) {
+            const key = root.strategyLabel(root.rows[i])
+            if ("" !== key && Format.dash !== key) {
+                seen[key] = true
+            }
+        }
+        return Object.keys(seen).sort()
+    }
+
+    /// The rows shown for the current strategy scope. Every downstream
+    /// aggregate reads this, so a selected strategy can never disagree with
+    /// the table above it.
+    readonly property var filteredRows: {
+        if ("" === root.strategyFilter) {
+            return root.rows
+        }
+        const out = []
+        for (let i = 0; i < root.rows.length; ++i) {
+            if (root.strategyLabel(root.rows[i]) === root.strategyFilter) {
+                out.push(root.rows[i])
+            }
+        }
+        return out
+    }
+
+    onStrategyKeysChanged: {
+        if ("" !== root.strategyFilter
+            && root.strategyKeys.indexOf(root.strategyFilter) < 0) {
+            root.strategyFilter = ""
+        }
+    }
+
+    onControllerChanged: root.strategyFilter = ""
+
     /// The CFD rows, newest first as the controller already sorts them. Each
     /// row is copied so a `dateKey` can be attached: ListView sections need a
     /// model role, and the controller's page has none. The key follows the
@@ -110,8 +153,8 @@ Dialog {
         let wins = 0
         let net = 0
         let fees = 0
-        for (let i = 0; i < root.rows.length; ++i) {
-            const row = root.rows[i]
+        for (let i = 0; i < root.filteredRows.length; ++i) {
+            const row = root.filteredRows[i]
             fees += Number(row.fees || 0)
             if (row.status !== "closed") {
                 continue
@@ -135,8 +178,8 @@ Dialog {
     /// the grouping useful instead of just decorative.
     readonly property var dayStats: {
         const out = {}
-        for (let i = 0; i < root.rows.length; ++i) {
-            const row = root.rows[i]
+        for (let i = 0; i < root.filteredRows.length; ++i) {
+            const row = root.filteredRows[i]
             const key = String(row.dateKey || "")
             if ("" === key) {
                 continue
@@ -384,6 +427,25 @@ Dialog {
                 text: root.endpoint
                 color: Style.tertiaryText
                 font.pixelSize: 10
+            }
+
+            SelectableText {
+                Layout.leftMargin: Style.gapSmall
+                text: qsTr("Strategy")
+                color: Style.labelText
+                font.pixelSize: 10
+            }
+
+            MacComboBox {
+                id: strategyCombo
+
+                Layout.preferredWidth: 190
+                model: [qsTr("All strategies")].concat(root.strategyKeys)
+                onActivated: function (index) {
+                    root.strategyFilter = 0 === index
+                                         ? ""
+                                         : (root.strategyKeys[index - 1] || "")
+                }
             }
 
             Item { Layout.fillWidth: true }
@@ -658,7 +720,7 @@ Dialog {
                     Layout.fillHeight: true
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
-                    model: root.rows
+                    model: root.filteredRows
                     spacing: 0
                     // A row carries ten SelectableText cells. Without reuse a
                     // wheel step destroyed and rebuilt a screen edge worth of
@@ -775,7 +837,10 @@ Dialog {
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
                         text: root.loading ? qsTr("Loading trade history…")
-                                           : qsTr("No CFD trades recorded")
+                               : ("" !== root.strategyFilter
+                                  ? qsTr("No CFD trades for %1")
+                                        .arg(root.strategyFilter)
+                                  : qsTr("No CFD trades recorded"))
                         color: Style.tertiaryText
                         font.pixelSize: Style.fontSizeSmall
                     }
@@ -813,13 +878,27 @@ Dialog {
         }
     }
 
+    /// Keep the selector in sync when the strategy list is rebuilt (history
+    /// refresh, account switch) instead of relying on ComboBox's own index.
+    Binding {
+        target: strategyCombo
+        property: "currentIndex"
+        value: "" === root.strategyFilter
+               ? 0
+               : Math.max(0, root.strategyKeys.indexOf(root.strategyFilter) + 1)
+        restoreMode: Binding.RestoreBindingOrValue
+    }
+
     /// Per-day P&L over the CFD rows currently loaded in this dialog. The
     /// rows already carry `dateKey`, so the roll-up matches the day sections
-    /// in the table behind it.
+    /// in the table behind it; when a strategy is selected it narrows to that
+    /// strategy.
     DailyPnlDialog {
         id: dailyPnl
         controller: root.controller
-        orders: root.rows
+        orders: root.filteredRows
         scopeLabel: root.accountTitle + " CFD"
+                    + ("" !== root.strategyFilter
+                       ? " · " + root.strategyFilter : "")
     }
 }
