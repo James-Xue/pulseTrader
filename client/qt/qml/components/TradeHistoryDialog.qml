@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import Pulse.Client
 
 /// Read-only CFD trade history for one engine.
@@ -41,6 +42,24 @@ Dialog {
 
     onOpened: if (root.controller) root.controller.fetchTradeHistory()
     onClosed: if (root.controller) root.controller.setHistoryRange(0, 0)
+
+    /// Bring this popup window back after the operator minimized it or sent
+    /// it behind another window. `open()` on an already-open Popup is a
+    /// no-op, so the dashboard calls this on every history click.
+    function bringToFront() {
+        const item = root.contentItem
+        const win = item ? item.Window.window : null
+        if (!win) {
+            return
+        }
+        // showNormal() restores a minimized window; raise/requestActivate
+        // then put it above the parent window and give it keyboard focus.
+        if (Window.Minimized === win.visibility) {
+            win.showNormal()
+        }
+        win.raise()
+        win.requestActivate()
+    }
 
     // -- Data ---------------------------------------------------------------
 

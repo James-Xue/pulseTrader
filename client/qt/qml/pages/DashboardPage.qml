@@ -39,7 +39,16 @@ Flickable {
         historyDialog.accountTitle = title
         historyDialog.tone = tone
         historyDialog.endpoint = endpoint
-        historyDialog.open()
+        // Re-clicking the same history button must restore a minimized or
+        // backgrounded window, not silently do nothing: Popup.open() on an
+        // already-open popup is a no-op.
+        if (historyDialog.opened) {
+            historyDialog.bringToFront()
+        } else {
+            historyDialog.open()
+            // The popup window exists only after the open has been processed.
+            Qt.callLater(function () { historyDialog.bringToFront() })
+        }
     }
 
     /// Stage a full close and ask first. The engine treats a missing quantity
