@@ -28,8 +28,9 @@ Dialog {
     /// covered the frameless main window's 4 px resize zones and the operator
     /// could not resize the client while it was open.
     popupType: Popup.Window
-    width: 960
-    height: 640
+    width: 1000
+    height: 600
+    padding: Style.gap
     standardButtons: Dialog.NoButton
 
     background: Rectangle {
@@ -108,6 +109,33 @@ Dialog {
             net: net,
             fees: fees
         }
+    }
+
+    /// Per-day totals for the section divider. The table already groups by
+    /// day; showing the closed count and realised net on that divider makes
+    /// the grouping useful instead of just decorative.
+    readonly property var dayStats: {
+        const out = {}
+        for (let i = 0; i < root.rows.length; ++i) {
+            const row = root.rows[i]
+            const key = String(row.dateKey || "")
+            if ("" === key) {
+                continue
+            }
+            if (undefined === out[key]) {
+                out[key] = { trades: 0, wins: 0, net: 0 }
+            }
+            if (!root.isClosed(row)) {
+                continue
+            }
+            const pnl = Number(row.pnl || 0)
+            out[key].trades += 1
+            out[key].net += pnl
+            if (pnl > 0) {
+                out[key].wins += 1
+            }
+        }
+        return out
     }
 
     /// Epoch milliseconds do not fit a 32-bit QML int; keeping this a double
@@ -334,12 +362,6 @@ Dialog {
             }
 
             SelectableText {
-                text: "CFD"
-                color: Style.secondaryText
-                font.pixelSize: Style.fontSizeSmall
-            }
-
-            SelectableText {
                 text: root.endpoint
                 color: Style.tertiaryText
                 font.pixelSize: 10
@@ -354,44 +376,127 @@ Dialog {
             }
         }
 
-        GridLayout {
+        // Compact summary strip. The four separate tiles cost 56 px each and
+        // pushed the table down; the same figures fit in one 40 px band with
+        // label/value pairs and thin dividers.
+        Rectangle {
             Layout.fillWidth: true
-            columns: 4
-            columnSpacing: Style.gap
+            Layout.preferredHeight: 40
+            radius: Style.radius
+            color: Style.contentBackground
+            border.width: 1
+            border.color: Style.separator
 
-            MetricTile {
-                Layout.fillWidth: true
-                compact: true
-                label: qsTr("Round trips")
-                value: root.loading ? Format.dash : String(root.stats.closed)
-            }
-            MetricTile {
-                Layout.fillWidth: true
-                compact: true
-                label: qsTr("Net PnL")
-                present: !root.loading
-                value: root.loading ? Format.dash
-                                    : "%1 USDT".arg(Format.signed(root.stats.net))
-                valueColor: root.stats.net >= 0 ? Style.upColor : Style.downColor
-            }
-            MetricTile {
-                Layout.fillWidth: true
-                compact: true
-                label: qsTr("Fees")
-                present: !root.loading
-                value: root.loading ? Format.dash
-                                    : "%1 USDT".arg(Format.money(root.stats.fees))
-            }
-            MetricTile {
-                Layout.fillWidth: true
-                compact: true
-                label: qsTr("Win rate")
-                // A zero-trade window is a known "no rate", not an unknown
-                // value: keep the tile present and show the dash.
-                present: !root.loading
-                value: root.loading ? Format.dash
-                       : (root.stats.closed > 0
-                          ? "%1%".arg(root.stats.winRate.toFixed(1)) : Format.dash)
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                spacing: 12
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 0
+
+                    SelectableText {
+                        text: qsTr("Round trips")
+                        color: Style.secondaryText
+                        font.pixelSize: 10
+                    }
+                    SelectableText {
+                        text: root.loading ? Format.dash
+                                           : String(root.stats.closed)
+                        color: Style.text
+                        font.pixelSize: Style.fontSize
+                        font.family: Style.monoFamily
+                        font.bold: true
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredWidth: Style.hairline
+                    Layout.preferredHeight: 24
+                    color: Style.separator
+                    opacity: 0.6
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 0
+
+                    SelectableText {
+                        text: qsTr("Net PnL")
+                        color: Style.secondaryText
+                        font.pixelSize: 10
+                    }
+                    SelectableText {
+                        text: root.loading ? Format.dash
+                                           : "%1 USDT".arg(Format.signed(root.stats.net))
+                        color: root.stats.net >= 0 ? Style.upColor : Style.downColor
+                        font.pixelSize: Style.fontSize
+                        font.family: Style.monoFamily
+                        font.bold: true
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredWidth: Style.hairline
+                    Layout.preferredHeight: 24
+                    color: Style.separator
+                    opacity: 0.6
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 0
+
+                    SelectableText {
+                        text: qsTr("Fees")
+                        color: Style.secondaryText
+                        font.pixelSize: 10
+                    }
+                    SelectableText {
+                        text: root.loading ? Format.dash
+                                           : "%1 USDT".arg(Format.money(root.stats.fees))
+                        color: Style.text
+                        font.pixelSize: Style.fontSize
+                        font.family: Style.monoFamily
+                        font.bold: true
+                    }
+                }
+
+                Rectangle {
+                    Layout.preferredWidth: Style.hairline
+                    Layout.preferredHeight: 24
+                    color: Style.separator
+                    opacity: 0.6
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 0
+
+                    SelectableText {
+                        text: qsTr("Win rate")
+                        color: Style.secondaryText
+                        font.pixelSize: 10
+                    }
+                    SelectableText {
+                        // A zero-trade window is a known "no rate", not an
+                        // unknown value: keep the pair and show the dash.
+                        text: root.loading ? Format.dash
+                               : (root.stats.closed > 0
+                                  ? "%1%".arg(root.stats.winRate.toFixed(1))
+                                  : Format.dash)
+                        color: Style.text
+                        font.pixelSize: Style.fontSize
+                        font.family: Style.monoFamily
+                        font.bold: true
+                    }
+                }
             }
         }
 
@@ -423,7 +528,17 @@ Dialog {
                 Item {
                     id: historyHeader
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 26
+                    Layout.preferredHeight: 22
+
+                    // A faint band separates the labels from the rows without
+                    // adding another border. It is painted first so the
+                    // SelectableText labels and drag handles stay on top.
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Style.radiusSmall
+                        color: Style.rowAlternate
+                        opacity: 0.55
+                    }
 
                     RowLayout {
                         anchors.fill: parent
@@ -435,14 +550,25 @@ Dialog {
                             delegate: SelectableText {
                                 required property var modelData
 
+                                // Pin the fixed columns on all three sides.
+                                // Preferred width alone let a wide header
+                                // label ("Close time") expand its column and
+                                // push every later header out of line with
+                                // the numeric row below it.
                                 Layout.preferredWidth: 0 < modelData.ratio
                                                        ? root.columnWidth(modelData.ratio)
                                                        : 0
+                                Layout.minimumWidth: 0 < modelData.ratio
+                                                     ? root.columnWidth(modelData.ratio)
+                                                     : 0
+                                Layout.maximumWidth: 0 < modelData.ratio
+                                                     ? root.columnWidth(modelData.ratio)
+                                                     : Number.POSITIVE_INFINITY
                                 Layout.fillWidth: 0 >= modelData.ratio
                                 Layout.alignment: Qt.AlignVCenter
                                 text: modelData.label
                                 color: Style.labelText
-                                font.pixelSize: Style.fontSizeSmall
+                                font.pixelSize: 10
                                 horizontalAlignment: modelData.align
                             }
                         }
@@ -530,16 +656,39 @@ Dialog {
                     section.criteria: ViewSection.FullString
                     section.delegate: Rectangle {
                         width: historyList.width
-                        height: 24
-                        color: Style.contentBackground
+                        height: 22
+                        color: Style.rowAlternate
 
-                        SelectableText {
-                            anchors.left: parent.left
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: root.dateLabel(section)
-                            color: Style.secondaryText
-                            font.pixelSize: Style.fontSizeSmall
-                            font.bold: true
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 4
+                            anchors.rightMargin: 4
+                            spacing: Style.gapSmall
+
+                            SelectableText {
+                                text: root.dateLabel(section)
+                                color: Style.secondaryText
+                                font.pixelSize: 10
+                                font.bold: true
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            // The grouping already costs a band per day, so
+                            // make it carry the day's result instead of only
+                            // the date.
+                            SelectableText {
+                                readonly property var day: root.dayStats[section] || ({})
+
+                                visible: Number(day.trades || 0) > 0
+                                text: qsTr("%1 trips · net %2")
+                                      .arg(Number(day.trades || 0))
+                                      .arg(Format.signed(Number(day.net || 0)))
+                                color: Number(day.net || 0) >= 0
+                                       ? Style.upColor : Style.downColor
+                                font.pixelSize: 10
+                                font.family: Style.monoFamily
+                            }
                         }
                     }
 
@@ -554,7 +703,7 @@ Dialog {
                         readonly property bool hovered: hover.hovered
 
                         width: historyList.width
-                        height: 26
+                        height: 23
                         color: historyRow.hovered ? Style.hoverRow
                                : (index % 2 === 0 ? "transparent"
                                                   : Style.rowAlternate)
@@ -573,9 +722,17 @@ Dialog {
                                 delegate: SelectableText {
                                     required property var modelData
 
+                                    // Same pinned widths as the header, so
+                                    // the two rows share one column grid.
                                     Layout.preferredWidth: 0 < modelData.ratio
                                                            ? root.columnWidth(modelData.ratio)
                                                            : 0
+                                    Layout.minimumWidth: 0 < modelData.ratio
+                                                         ? root.columnWidth(modelData.ratio)
+                                                         : 0
+                                    Layout.maximumWidth: 0 < modelData.ratio
+                                                         ? root.columnWidth(modelData.ratio)
+                                                         : Number.POSITIVE_INFINITY
                                     Layout.fillWidth: 0 >= modelData.ratio
                                     Layout.alignment: Qt.AlignVCenter
                                     text: root.cellText(historyRow.row,
