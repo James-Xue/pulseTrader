@@ -615,6 +615,12 @@ Dialog {
                 onClicked: if (root.controller) root.controller.fetchOlderTradeHistory()
             }
 
+            MacButton {
+                text: qsTr("Daily P&L")
+                enabled: !root.loading
+                onClicked: dailyPnl.open()
+            }
+
             Item { Layout.fillWidth: true }
 
             MacButton {
@@ -622,5 +628,15 @@ Dialog {
                 onClicked: root.close()
             }
         }
+    }
+
+    /// Per-day P&L over the CFD rows currently loaded in this dialog. The
+    /// rows already carry `dateKey`, so the roll-up matches the day sections
+    /// in the table behind it.
+    DailyPnlDialog {
+        id: dailyPnl
+        controller: root.controller
+        orders: root.rows
+        scopeLabel: root.accountTitle + " CFD"
     }
 }

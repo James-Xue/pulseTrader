@@ -321,6 +321,42 @@ ColumnLayout {
         }
     }
 
+    /// One-click windows for the history view. The start is local midnight,
+    /// not "now minus N*24h", so "Today" means the calendar day the operator
+    /// is reading; the upper side stays unbounded to include the current
+    /// moment. 0 clears the window back to every loaded row.
+    function applyQuickRange(days) {
+        if (!root.controller) return
+        if (days <= 0) {
+            root.controller.setHistoryRange(0, 0)
+            return
+        }
+        const start = new Date()
+        start.setHours(0, 0, 0, 0)
+        start.setDate(start.getDate() - (days - 1))
+        root.controller.setHistoryRange(start.getTime(), 0)
+    }
+
+    /// Which quick-range button matches the current controller window, or
+    /// -1 for a custom range. It is display-only: the controller remains the
+    /// single owner of the window.
+    readonly property int quickRangeDays: {
+        if (!root.controller || root.historyFromMs <= 0 || root.historyToMs > 0) {
+            return 0
+        }
+        const today = new Date()
+        today.setHours(0, 0, 0, 0)
+        const windows = [1, 7, 30]
+        for (let i = 0; i < windows.length; ++i) {
+            const start = new Date(today)
+            start.setDate(start.getDate() - (windows[i] - 1))
+            if (root.historyFromMs === start.getTime()) {
+                return windows[i]
+            }
+        }
+        return -1
+    }
+
     /// Percent text for a 0..1 rate. Format.percent adds a sign, which a win
     /// rate must not carry, so only the numeric part is reused.
     function winRateText(rate) {
@@ -1062,6 +1098,47 @@ ColumnLayout {
                 Item { Layout.fillWidth: true }
             }
 
+            // Quick windows and the Daily P&L view. These buttons write the
+            // same controller window the wheels above edit, so the two rows
+            // can never disagree; the active window is highlighted.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Style.gapSmall
+
+                SelectableText {
+                    text: qsTr("Quick range")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                MacButton {
+                    text: qsTr("Today")
+                    primary: 1 === root.quickRangeDays
+                    onClicked: root.applyQuickRange(1)
+                }
+                MacButton {
+                    text: qsTr("7D")
+                    primary: 7 === root.quickRangeDays
+                    onClicked: root.applyQuickRange(7)
+                }
+                MacButton {
+                    text: qsTr("30D")
+                    primary: 30 === root.quickRangeDays
+                    onClicked: root.applyQuickRange(30)
+                }
+                MacButton {
+                    text: qsTr("All")
+                    primary: !root.hasHistoryRange
+                    onClicked: root.applyQuickRange(0)
+                }
+
+                Item { Layout.fillWidth: true }
+
+                MacButton {
+                    text: qsTr("Daily P&L")
+                    onClicked: dailyPnl.open()
+                }
+            }
+
             // The list and the state view share one plain Item: a ListView is
             // a Layout item with no intrinsic height, and a state placed
             // directly in a ColumnLayout is undefined behaviour. The wrapper
@@ -1541,6 +1618,18 @@ ColumnLayout {
             if (viewStack.currentIndex === 2) {
                 root.controller.fetchTradeHistory()
             }
+        }
+    }
+
+    /// Per-day roll-up over exactly the rows the History table is showing:
+    /// every filter above (strategy, market, time window) already applied.
+    DailyPnlDialog {
+        id: dailyPnl
+        controller: root.controller
+        orders: root.filteredHistory
+        scopeLabel: {
+            const filters = root.filterSummary()
+            return filters.length > 0 ? filters : qsTr("all loaded trades")
         }
     }
 }

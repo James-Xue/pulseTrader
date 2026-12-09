@@ -52,6 +52,7 @@ qt_add_qml_module(pulseTraderQt
         qml/pages/SettingsPage.qml
         qml/components/TradeDetailDialog.qml
         qml/components/TradeHistoryDialog.qml
+        qml/components/DailyPnlDialog.qml
         qml/components/TeamMemberDialog.qml
         qml/components/GtHistoryDialog.qml
         qml/components/PositionDetailDialog.qml

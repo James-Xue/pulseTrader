@@ -273,6 +273,13 @@ public:
     /// Append the next older page (bounded by the oldest loaded fill). No-op
     /// while a request is in flight or when the last page was short.
     Q_INVOKABLE void fetchOlderTradeHistory();
+
+    /// Roll the merged round trips up one row per local calendar day, newest
+    /// first, for the Daily P&L view. The caller passes the rows it is
+    /// showing (already filtered), so the roll-up can never disagree with the
+    /// table behind it. `trades` counts closed round trips, `open` counts the
+    /// rest, `net` is realised P&L only and `fees` sums every trip that day.
+    Q_INVOKABLE QVariantList dailyPnl(const QVariantList& orders) const;
     [[nodiscard]] bool canLoadOlderHistory() const { return m_historyHasMore; }
     [[nodiscard]] bool simulated() const { return m_simulated; }
     [[nodiscard]] bool tradingHalted() const { return m_tradingHalted; }

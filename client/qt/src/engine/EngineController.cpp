@@ -774,6 +774,90 @@ QVariantList EngineController::mergedTradeHistory() const
     return orders;
 }
 
+QVariantList EngineController::dailyPnl(const QVariantList& orders) const
+{
+    // One bucket per local calendar day:
+    // 1. A `dateKey` supplied by the page is authoritative — OrdersPage and
+    //    TradeHistoryDialog derive it from the same exit-else-entry timestamp
+    //    the row is sorted by.
+    // 2. Without one, derive the local calendar day from that timestamp.
+    // 3. A row with neither is dropped rather than folded into "today": an
+    //    unknown time must not invent a P&L day.
+    struct Bucket
+    {
+        int trades = 0; ///< Closed round trips.
+        int open = 0;   ///< Still-open round trips; no realised P&L.
+        int wins = 0;   ///< Closed round trips with pnl > 0.
+        double net = 0.0;
+        double fees = 0.0;
+    };
+
+    QHash<QString, Bucket> byDay;
+    for (const QVariant& item : orders)
+    {
+        const QVariantMap row = item.toMap();
+        QString day = row.value(QStringLiteral("dateKey")).toString();
+        if (day.isEmpty())
+        {
+            qint64 when =
+                row.value(QStringLiteral("exit_time_ms")).toLongLong();
+            if (when <= 0)
+            {
+                when = row.value(QStringLiteral("entry_time_ms")).toLongLong();
+            }
+            if (when <= 0)
+            {
+                continue;
+            }
+            day = QDateTime::fromMSecsSinceEpoch(when)
+                      .date()
+                      .toString(QStringLiteral("yyyy-MM-dd"));
+        }
+
+        Bucket& bucket = byDay[day];
+        // Fees are real on every round trip, including one still open: the
+        // entry leg was already charged. Net stays realised-only below.
+        bucket.fees += row.value(QStringLiteral("fees")).toDouble();
+        if (QStringLiteral("closed")
+            != row.value(QStringLiteral("status")).toString())
+        {
+            bucket.open += 1;
+            continue;
+        }
+        const double pnl = row.value(QStringLiteral("pnl")).toDouble();
+        bucket.trades += 1;
+        bucket.net += pnl;
+        if (pnl > 0.0)
+        {
+            bucket.wins += 1;
+        }
+    }
+
+    // Newest day first, matching the history table's order.
+    QStringList days = byDay.keys();
+    days.sort();
+    std::reverse(days.begin(), days.end());
+
+    QVariantList out;
+    for (const QString& day : days)
+    {
+        const Bucket& bucket = byDay[day];
+        QVariantMap row;
+        row[QStringLiteral("dateKey")] = day;
+        row[QStringLiteral("trades")] = bucket.trades;
+        row[QStringLiteral("open")] = bucket.open;
+        row[QStringLiteral("wins")] = bucket.wins;
+        row[QStringLiteral("winRate")] =
+            bucket.trades > 0
+                ? static_cast<double>(bucket.wins) / static_cast<double>(bucket.trades)
+                : 0.0;
+        row[QStringLiteral("net")] = bucket.net;
+        row[QStringLiteral("fees")] = bucket.fees;
+        out.append(row);
+    }
+    return out;
+}
+
 void EngineController::setHistoryDate(const QString& day)
 {
     const QString normalized = day.trimmed();

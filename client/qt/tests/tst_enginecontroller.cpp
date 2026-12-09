@@ -38,6 +38,7 @@ private slots:
     void historyPaginationAppendsOlderRows();
     void freshnessAndPerKindErrors();
     void closePositionSendsFullClose();
+    void dailyPnlRollup();
     void autoConnectCanBeDisabled();
 
 private:
@@ -1153,6 +1154,73 @@ void TestEngineController::closePositionSendsFullClose()
     QVERIFY(!controller.closePositionInFlight());
 
     controller.disconnectFromEngine();
+}
+
+void TestEngineController::dailyPnlRollup()
+{
+    // The Daily P&L view is a pure roll-up: same rows in, one bucket per local
+    // calendar day out. No socket is needed.
+    EngineController controller;
+
+    const auto closed = [](const QString& day, double pnl, double fees)
+    {
+        QVariantMap row;
+        row[QStringLiteral("dateKey")] = day;
+        row[QStringLiteral("status")] = QStringLiteral("closed");
+        row[QStringLiteral("pnl")] = pnl;
+        row[QStringLiteral("fees")] = fees;
+        return QVariant(row);
+    };
+
+    QVariantMap openRow;
+    openRow[QStringLiteral("dateKey")] = QStringLiteral("2026-12-08");
+    openRow[QStringLiteral("status")] = QStringLiteral("open");
+    openRow[QStringLiteral("fees")] = 0.5;
+
+    // No dateKey: the local calendar day is derived from exit_time_ms.
+    const QDateTime stamp(QDate(2026, 12, 7), QTime(12, 0));
+    QVariantMap derived;
+    derived[QStringLiteral("status")] = QStringLiteral("closed");
+    derived[QStringLiteral("pnl")] = 5.0;
+    derived[QStringLiteral("fees")] = 0.0;
+    derived[QStringLiteral("exit_time_ms")] =
+        static_cast<qint64>(stamp.toMSecsSinceEpoch());
+
+    const QVariantList days = controller.dailyPnl(QVariantList{
+        closed(QStringLiteral("2026-12-09"), 10.0, 1.0),
+        closed(QStringLiteral("2026-12-09"), -4.0, 1.0),
+        QVariant(openRow),
+        QVariant(derived),
+    });
+
+    QCOMPARE(days.size(), 3);
+
+    // Newest day first; two closed trips, one winner, realised net 6.
+    const QVariantMap first = days.at(0).toMap();
+    QCOMPARE(first.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-09"));
+    QCOMPARE(first.value(QStringLiteral("trades")).toInt(), 2);
+    QCOMPARE(first.value(QStringLiteral("open")).toInt(), 0);
+    QCOMPARE(first.value(QStringLiteral("wins")).toInt(), 1);
+    QCOMPARE(first.value(QStringLiteral("net")).toDouble(), 6.0);
+    QCOMPARE(first.value(QStringLiteral("fees")).toDouble(), 2.0);
+    QCOMPARE(first.value(QStringLiteral("winRate")).toDouble(), 0.5);
+
+    // An open trip is counted separately and contributes fees, not net.
+    const QVariantMap second = days.at(1).toMap();
+    QCOMPARE(second.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-08"));
+    QCOMPARE(second.value(QStringLiteral("trades")).toInt(), 0);
+    QCOMPARE(second.value(QStringLiteral("open")).toInt(), 1);
+    QCOMPARE(second.value(QStringLiteral("net")).toDouble(), 0.0);
+    QCOMPARE(second.value(QStringLiteral("fees")).toDouble(), 0.5);
+
+    // The derived day lands on the same local calendar date as the stamp.
+    const QVariantMap third = days.at(2).toMap();
+    QCOMPARE(third.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-07"));
+    QCOMPARE(third.value(QStringLiteral("trades")).toInt(), 1);
+    QCOMPARE(third.value(QStringLiteral("net")).toDouble(), 5.0);
 }
 
 void TestEngineController::autoConnectCanBeDisabled()
