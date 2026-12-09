@@ -1855,8 +1855,36 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     std::optional<pulse::control::MethodRegistry> sim_control_registry;
     if (cfg.sim_account.enabled)
     {
-        sim_runtime =
-            std::make_unique<pulse::control::SimAccountRuntime>(cfg);
+        // First-run seeding source: mirror the live account's per-leg
+        // balances so the simulated book starts where the real account
+        // stands. The provider runs only when [sim_account].seed_from_live is
+        // set AND the sim ledger has no state file yet; a failed or
+        // unauthenticated live lookup returns nullopt and the runtime falls
+        // back to the configured initial_balance_usdt.
+        auto live_seed =
+            [&services]() -> std::optional<pulse::control::SimSeedBalances>
+        {
+            const auto snapshot = services.account(false);
+
+            if (!snapshot.value("available", false))
+            {
+                return std::nullopt;
+            }
+
+            pulse::control::SimSeedBalances out;
+            out.spot_usdt = snapshot.value("spot", nlohmann::json::object())
+                                .value("total", 0.0);
+            // The top-level total is the futures wallet (see
+            // EngineServices::account); the CFD wallet is reported
+            // separately in USD.
+            out.futures_usdt = snapshot.value("total", 0.0);
+            out.cfd_usdt = snapshot.value("cfd", nlohmann::json::object())
+                               .value("total", 0.0);
+            return out;
+        };
+
+        sim_runtime = std::make_unique<pulse::control::SimAccountRuntime>(
+            cfg, std::move(live_seed));
         std::string sim_error;
 
         if (!sim_runtime->start(sim_error))

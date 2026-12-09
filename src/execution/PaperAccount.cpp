@@ -191,6 +191,32 @@ void PaperAccount::seedEquityBaselines(double peak, double daily_start)
     m_dailyStartEquity = daily_start;
 }
 
+void PaperAccount::seedOpeningBalances(double spot_usdt, double futures_usdt,
+                                       double cfd_usdt)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    // 1. Rewrite each leg as a fresh wallet: cash and deposits both equal the
+    //    live balance, and the activity counters restart. A first-run ledger
+    //    cannot carry positions, so clearing the leg loses nothing.
+    const auto seed_leg = [](Wallet &w, double amount)
+    {
+        w = Wallet{};
+        w.cash = amount;
+        w.deposits = amount;
+    };
+    seed_leg(m_spot, spot_usdt);
+    seed_leg(m_futures, futures_usdt);
+    seed_leg(m_cfd, cfd_usdt);
+
+    // 2. Baselines follow the seeded total rather than the configured 3x
+    //    seed: SimAccountRuntime hands these values to the drawdown guard
+    //    immediately after this call, so a stale 30,000 baseline against a
+    //    ~71 USD live balance would otherwise disable the sim's brakes.
+    m_peakEquity = spot_usdt + futures_usdt + cfd_usdt;
+    m_dailyStartEquity = m_peakEquity;
+}
+
 double PaperAccount::peakEquity() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);

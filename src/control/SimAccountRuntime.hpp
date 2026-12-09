@@ -22,8 +22,10 @@
 #include "core/config.hpp"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -40,12 +42,31 @@ namespace pulse::trade_recorder { class TradeRecorder; }
 namespace pulse::control
 {
 
+/// Per-leg opening balances for a first-run simulated ledger.
+///
+/// The live stack supplies these when [sim_account].seed_from_live is set so
+/// the sim starts where the real account actually stands. A missing optional
+/// from the provider means the live lookup failed and the runtime keeps the
+/// configured initial_balance_usdt seed.
+struct SimSeedBalances
+{
+    double spot_usdt{ 0.0 };
+    double futures_usdt{ 0.0 };
+    double cfd_usdt{ 0.0 };
+};
+
+/// Callback into the live stack's account snapshot. Returns nullopt when the
+/// live account cannot be read; runs on the engine's startup thread only.
+using SimSeedProvider = std::function<std::optional<SimSeedBalances>()>;
+
 class SimAccountRuntime
 {
   public:
     /// Build the isolated stack from the live configuration. Nothing is
-    /// started and no lock is taken until start().
-    explicit SimAccountRuntime(const PulseConfig &live_cfg);
+    /// started and no lock is taken until start(). `seed_provider` is only
+    /// consulted on a first run with [sim_account].seed_from_live enabled.
+    explicit SimAccountRuntime(const PulseConfig &live_cfg,
+                               SimSeedProvider seed_provider = {});
     ~SimAccountRuntime();
 
     SimAccountRuntime(const SimAccountRuntime &) = delete;
@@ -85,6 +106,8 @@ class SimAccountRuntime
 
     SimAccountConfig m_sim;
     PaperConfig m_paper;
+    /// Live-balance source for a first-run seed (may be empty).
+    SimSeedProvider m_seedProvider;
     /// Sim-scoped config handed to EngineServices (credentials cleared,
     /// sqlite/control/paper fields pointed at the sim stack).
     PulseConfig m_cfg;

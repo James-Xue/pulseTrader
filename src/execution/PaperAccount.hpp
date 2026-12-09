@@ -102,6 +102,16 @@ class PaperAccount
     /// Seed every leg with `cfg.initial_balance_usdt` and adopt the fee model.
     explicit PaperAccount(const PaperConfig &cfg);
 
+    /// Replace the constructor's uniform seed with per-leg opening balances.
+    ///
+    /// Used by [sim_account].seed_from_live so a first-run simulated ledger
+    /// starts from the live account's real balances. Only valid before any
+    /// position exists: the caller invokes it exclusively on
+    /// PaperStoreLoad::FirstRun. Rewrites every wallet and resets the
+    /// peak/daily-start baselines to the new total.
+    void seedOpeningBalances(double spot_usdt, double futures_usdt,
+                             double cfd_usdt);
+
     /// Current snapshot. Unrealized PnL is supplied per leg by the venue (it
     /// owns the marks); the ledger never computes it.
     [[nodiscard]] PaperAccountSnapshot snapshot(double spot_unrealized = 0.0,

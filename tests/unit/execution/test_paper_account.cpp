@@ -35,6 +35,28 @@ TEST(PaperAccountTest, SeedsEveryLegIndependently)
     EXPECT_DOUBLE_EQ(30'000.0, s.peak_equity_usdt);
 }
 
+TEST(PaperAccountTest, SeedOpeningBalancesMirrorsLiveLegs)
+{
+    PaperAccount account(makePaperConfig());
+
+    // A first-run sim ledger replacing the uniform 10,000/leg seed with the
+    // live wallet balances: spot dust, no futures, ~71 USD of CFD.
+    account.seedOpeningBalances(12.5, 0.0, 71.18);
+
+    const auto s = account.snapshot(0.0);
+    EXPECT_DOUBLE_EQ(12.5, s.spot.cash_usdt);
+    EXPECT_DOUBLE_EQ(0.0, s.futures.cash_usdt);
+    EXPECT_DOUBLE_EQ(71.18, s.cfd.cash_usdt);
+    EXPECT_NEAR(83.68, s.equity_usdt, 1e-9);
+    // Baselines must follow the mirrored total, not the configured 3x seed.
+    EXPECT_NEAR(83.68, s.peak_equity_usdt, 1e-9);
+    EXPECT_NEAR(83.68, s.daily_start_equity_usdt, 1e-9);
+    // The identity check uses deposits: each leg starts fully funded.
+    EXPECT_DOUBLE_EQ(12.5, account.netDeposits(PaperLeg::Spot));
+    EXPECT_DOUBLE_EQ(0.0, account.netDeposits(PaperLeg::Futures));
+    EXPECT_DOUBLE_EQ(71.18, account.netDeposits(PaperLeg::Cfd));
+}
+
 TEST(PaperAccountTest, LockMarginMovesCashToLocked)
 {
     PaperAccount account(makePaperConfig());

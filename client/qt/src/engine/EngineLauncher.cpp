@@ -368,6 +368,7 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
             << tomlString(simData + QStringLiteral("/engine.paper.lock"))
             << "\"\n"
             << "initial_balance_usdt = 10000.0\n"
+            << "seed_from_live = true\n"
             << "maker_fee_rate = 0.0002\n"
             << "taker_fee_rate = 0.0005\n"
             << "spot_fee_rate = 0.001\n"

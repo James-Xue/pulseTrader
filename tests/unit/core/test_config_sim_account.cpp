@@ -222,6 +222,7 @@ TEST(ConfigSimAccountTest, ParserFillsTheVenueEconomics)
             << "symbols = [\"XAUUSD\"]\n"
             << "state_file = \"data/paper-state.json\"\n"
             << "initial_balance_usdt = 500.0\n"
+            << "seed_from_live = true\n"
             << "[sim_account.control]\n"
             << "port = 8082\n"
             << "[sim_account.contract_volume]\n"
@@ -243,6 +244,7 @@ TEST(ConfigSimAccountTest, ParserFillsTheVenueEconomics)
     EXPECT_EQ("XAUUSD", cfg.sim_account.symbols.at(0));
     EXPECT_EQ("data/history-test.db", cfg.sim_account.history_db);
     EXPECT_DOUBLE_EQ(500.0, cfg.sim_account.paper.initial_balance_usdt);
+    EXPECT_TRUE(cfg.sim_account.seed_from_live);
     EXPECT_FALSE(cfg.sim_account.paper.enabled);
     EXPECT_DOUBLE_EQ(100.0, cfg.sim_account.paper.contract_volume.at("XAUUSD"));
     EXPECT_EQ("sim-1", cfg.sim_account.paper.account_id);

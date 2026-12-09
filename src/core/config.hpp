@@ -706,6 +706,15 @@ struct SimAccountConfig
     /// disables the preload and the feed falls back to its REST backfill.
     std::string history_db = "data/trades.db";
 
+    /// First-run seeding source. When true and no simulated state file exists
+    /// yet, the live stack's real per-leg balances seed the three sim wallets
+    /// instead of the uniform initial_balance_usdt below. The simulated
+    /// account then starts where the operator's real account actually stands.
+    /// A failed or unauthenticated live lookup falls back to
+    /// initial_balance_usdt, so startup never depends on the exchange being
+    /// reachable. Off by default; the single-process client turns it on.
+    bool seed_from_live = false;
+
     /// Venue economics, state file and lock; loaded from the same keys as
     /// [paper]. `paper.enabled` stays false — it is not a process mode.
     PaperConfig paper;

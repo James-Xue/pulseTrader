@@ -1199,6 +1199,7 @@ PulseError parseSimAccount(const toml::value &root, SimAccountConfig &out)
         "account_id",
         "db_path",
         "history_db",
+        "seed_from_live",
         "symbols",
         "control",
         "initial_balance_usdt",
@@ -1255,6 +1256,13 @@ PulseError parseSimAccount(const toml::value &root, SimAccountConfig &out)
     }
 
     err = readSimScalar(sec, "history_db", out.history_db);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = readSimScalar(sec, "seed_from_live", out.seed_from_live);
 
     if (ErrorCode::Ok != err.code)
     {

@@ -29,6 +29,7 @@
 #endif
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <utility>
 
@@ -47,9 +48,11 @@ std::int64_t nowMs()
 
 } // namespace
 
-SimAccountRuntime::SimAccountRuntime(const PulseConfig &live_cfg)
+SimAccountRuntime::SimAccountRuntime(const PulseConfig &live_cfg,
+                                     SimSeedProvider seed_provider)
     : m_sim(live_cfg.sim_account)
     , m_paper(live_cfg.sim_account.paper)
+    , m_seedProvider(std::move(seed_provider))
     , m_cfg(live_cfg)
 {
     // 1. Build the sim-scoped config handed to EngineServices. The live
@@ -367,8 +370,48 @@ bool SimAccountRuntime::start(std::string &error)
 
     if (pulse::execution::PaperStoreLoad::FirstRun == loaded)
     {
-        log->warn("[sim] ledger seeded with {:.2f} USDT per leg",
-                  m_paper.initial_balance_usdt);
+        // First-run seeding policy:
+        // 1. With seed_from_live set and a live provider available, open the
+        //    wallets with the real per-leg balances. The simulated account
+        //    should start where the operator's account actually stands, not
+        //    at the synthetic initial_balance_usdt.
+        // 2. A provider failure (offline, unauthenticated, REST error) returns
+        //    nullopt. Startup must never depend on the exchange being
+        //    reachable, so fall back to the deterministic configured seed.
+        bool seeded_from_live = false;
+
+        if (m_sim.seed_from_live && m_seedProvider)
+        {
+            const auto live = m_seedProvider();
+
+            if (live.has_value() && std::isfinite(live->spot_usdt)
+                && std::isfinite(live->futures_usdt)
+                && std::isfinite(live->cfd_usdt) && 0.0 <= live->spot_usdt
+                && 0.0 <= live->futures_usdt && 0.0 <= live->cfd_usdt)
+            {
+                m_account->seedOpeningBalances(live->spot_usdt,
+                                               live->futures_usdt,
+                                               live->cfd_usdt);
+                seeded_from_live = true;
+                log->warn("[sim] first run: ledger seeded from the live "
+                          "account (spot={:.2f}, futures={:.2f}, "
+                          "cfd={:.2f} USDT)",
+                          live->spot_usdt, live->futures_usdt,
+                          live->cfd_usdt);
+            }
+            else
+            {
+                log->warn("[sim] first run: live balances unavailable; "
+                          "falling back to {:.2f} USDT per leg",
+                          m_paper.initial_balance_usdt);
+            }
+        }
+
+        if (!seeded_from_live)
+        {
+            log->warn("[sim] ledger seeded with {:.2f} USDT per leg",
+                      m_paper.initial_balance_usdt);
+        }
     }
 
     const auto &venue_state = m_store->loadedVenue();

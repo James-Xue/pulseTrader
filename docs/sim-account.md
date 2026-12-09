@@ -111,6 +111,7 @@ state_file = "data/paper-state.json"      # continues the existing paper wallet
 lock_file = "data/engine.paper.lock"
 history_db = "data/trades.db"             # read-only 1m warmup history
 initial_balance_usdt = 10000.0
+seed_from_live = true                     # first-run seed = live balances
 maker_fee_rate = 0.0002
 taker_fee_rate = 0.0005
 spot_fee_rate = 0.001
@@ -134,6 +135,11 @@ XAUUSD = 0.01
 bind_address = "127.0.0.1"
 port = 8082
 ```
+
+`seed_from_live = true` seeds a **first-run** ledger from the live account's
+real per-leg balances (spot USDT / futures USDT / CFD USD) instead of
+`initial_balance_usdt`. Once the state file exists the option is inert; a
+failed or unauthenticated live lookup falls back to `initial_balance_usdt`.
 
 Rules enforced by the validator:
 
