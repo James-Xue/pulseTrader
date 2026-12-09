@@ -945,6 +945,26 @@ class Ledger:
 
     # -- reporting ---------------------------------------------------------
 
+    @staticmethod
+    def _trip_from_row(row: sqlite3.Row) -> RoundTrip:
+        """Map one round_trips row to the dataclass (single place)."""
+        return RoundTrip(
+            strategy_id=row["strategy_id"],
+            symbol=row["symbol"],
+            market_type=row["market_type"],
+            side=row["side"],
+            quantity=row["quantity"],
+            entry_price=row["entry_price"],
+            exit_price=row["exit_price"],
+            gross_pnl=row["gross_pnl"],
+            fees=row["fees"],
+            net_pnl=row["net_pnl"],
+            opened_at_ns=row["opened_at_ns"],
+            closed_at_ns=row["closed_at_ns"],
+            exit_order_id=row["exit_order_id"],
+            repaired=bool(row["repaired"]),
+        )
+
     def round_trips(
         self, strategy_id: str | None = None, *, include_repaired: bool = True
     ) -> list[RoundTrip]:
@@ -965,24 +985,54 @@ class Ledger:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY id ASC"
         return [
-            RoundTrip(
-                strategy_id=row["strategy_id"],
-                symbol=row["symbol"],
-                market_type=row["market_type"],
-                side=row["side"],
-                quantity=row["quantity"],
-                entry_price=row["entry_price"],
-                exit_price=row["exit_price"],
-                gross_pnl=row["gross_pnl"],
-                fees=row["fees"],
-                net_pnl=row["net_pnl"],
-                opened_at_ns=row["opened_at_ns"],
-                closed_at_ns=row["closed_at_ns"],
-                exit_order_id=row["exit_order_id"],
-                repaired=bool(row["repaired"]),
-            )
+            self._trip_from_row(row)
             for row in self._db.execute(sql, tuple(params))
         ]
+
+    def recent_round_trips(self, limit: int = 20) -> list[RoundTrip]:
+        """Newest-first closed trips, capped for 1 Hz status publication.
+
+        The UI should not pull the whole history through JSON every second;
+        the SQL LIMIT keeps this O(limit) regardless of ledger size.
+        """
+        capped = max(0, int(limit))
+        if capped == 0:
+            return []
+        rows = self._db.execute(
+            "SELECT * FROM round_trips ORDER BY id DESC LIMIT ?", (capped,)
+        )
+        return [self._trip_from_row(row) for row in rows]
+
+    def summary_for(self, strategy_id: str) -> dict[str, float]:
+        """Aggregate trips for one strategy OR its ``<id>:<member>`` members.
+
+        SQL aggregation (not ``round_trips()``) so the runner can publish a
+        state snapshot at 1 Hz without loading a long history on every tick.
+        The returned keys match ``Runner._session_summary``.
+        """
+        row = self._db.execute(
+            "SELECT COUNT(*) AS trades, "
+            "COALESCE(SUM(gross_pnl), 0) AS gross, "
+            "COALESCE(SUM(fees), 0) AS fees, "
+            "COALESCE(SUM(net_pnl), 0) AS net, "
+            "COALESCE(SUM(CASE WHEN net_pnl > 0 THEN 1 ELSE 0 END), 0) AS wins "
+            "FROM round_trips WHERE strategy_id = ? OR strategy_id LIKE ?",
+            (strategy_id, f"{strategy_id}:%"),
+        ).fetchone()
+
+        trades = int(row["trades"] or 0)
+        gross = float(row["gross"] or 0.0)
+        fees = float(row["fees"] or 0.0)
+        net = float(row["net"] or 0.0)
+        wins = int(row["wins"] or 0)
+        return {
+            "trades": float(trades),
+            "gross_pnl": gross,
+            "fees": fees,
+            "net_pnl": net,
+            "win_rate": (wins / trades) if trades else 0.0,
+            "fee_ratio": (fees / abs(gross)) if gross else 0.0,
+        }
 
     def summary(
         self, strategy_id: str | None = None, *, include_repaired: bool = True

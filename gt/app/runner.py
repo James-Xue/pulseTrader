@@ -35,7 +35,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from .ledger import Ledger
@@ -228,6 +228,12 @@ class Runner:
         self._next_fill_poll = 0.0
         self._next_position_poll = 0.0
         self._next_tick = 0.0
+        #: Optional state publisher (the embedded GT runtime). Called on THIS
+        #: runner thread at most once per second; it must only copy/assign,
+        #: never block or call back into the runner.
+        self._state_cb: Callable[[dict[str, Any]], None] | None = None
+        self._last_state_publish = 0.0
+        self._last_error = ""
         self.ctx = RunContext(self)
 
     @property
@@ -252,15 +258,28 @@ class Runner:
                     self._maybe_tick()
                 except (PtError, TimeoutError, OSError) as exc:
                     log.warning("connection problem: %s", exc)
+                    self._last_error = str(exc)
                     self._drop_client()
                     self._stop.wait(self.config.reconnect_sec)
                 else:
+                    self._last_error = ""
+                    self._publish_state()
                     self._stop.wait(0.2)
         finally:
             self._shutdown()
 
     def stop(self) -> None:
         self._stop.set()
+
+    def set_state_callback(
+        self, callback: Callable[[dict[str, Any]], None] | None
+    ) -> None:
+        """Attach the 1 Hz status publisher (embedded GT runtime).
+
+        The callback runs on the runner thread, so it sees a consistent
+        snapshot of positions and the SQLite ledger without extra locking.
+        """
+        self._state_cb = callback
 
     # -- connection --------------------------------------------------------
 
@@ -778,36 +797,46 @@ class Runner:
             except (ValueError, OSError):  # pragma: no cover - platform edge
                 pass
 
-    def _session_summary(self) -> dict[str, float]:
-        """Aggregate this strategy's trips, including per-member team keys."""
-        prefix = f"{self.strategy.name}:"
-        trips = [
-            trip
-            for trip in self.ledger.round_trips()
-            if str(trip.strategy_id) == self.strategy.name
-            or str(trip.strategy_id).startswith(prefix)
-        ]
-        if not trips:
-            return {
-                "trades": 0.0,
-                "gross_pnl": 0.0,
-                "fees": 0.0,
-                "net_pnl": 0.0,
-                "win_rate": 0.0,
-                "fee_ratio": 0.0,
-            }
-        gross = sum(trip.gross_pnl for trip in trips)
-        fees = sum(trip.fees for trip in trips)
-        net = sum(trip.net_pnl for trip in trips)
-        wins = sum(1 for trip in trips if trip.net_pnl > 0.0)
+    # -- status publication -------------------------------------------------
+
+    def _publish_state(self) -> None:
+        """Copy the UI-facing state to the host at most once per second."""
+        callback = self._state_cb
+        if callback is None:
+            return
+        now = time.monotonic()
+        if now - self._last_state_publish < 1.0:
+            return
+        self._last_state_publish = now
+        try:
+            callback(self._state_snapshot())
+        except Exception:  # noqa: BLE001 - status must never stop trading
+            log.exception("state publisher failed")
+
+    def _state_snapshot(self) -> dict[str, Any]:
+        """A plain dict the host can cache; bounded to the newest 20 trips."""
         return {
-            "trades": float(len(trips)),
-            "gross_pnl": gross,
-            "fees": fees,
-            "net_pnl": net,
-            "win_rate": wins / float(len(trips)),
-            "fee_ratio": fees / abs(gross) if gross else 0.0,
+            "connected": bool(
+                self._client is not None and self._client.connected
+            ),
+            "last_error": self._last_error,
+            "positions": list(self._positions),
+            "ledger": {
+                "summary": self._session_summary(),
+                "trips": [
+                    asdict(trip)
+                    for trip in self.ledger.recent_round_trips(20)
+                ],
+            },
         }
+
+    def _session_summary(self) -> dict[str, float]:
+        """Aggregate this strategy's trips, including per-member team keys.
+
+        SQL aggregation, so the 1 Hz status publisher does not load the whole
+        ledger on every tick.
+        """
+        return self.ledger.summary_for(self.strategy.name)
 
     def _shutdown(self) -> None:
         try:

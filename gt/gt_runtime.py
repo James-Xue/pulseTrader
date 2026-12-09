@@ -80,6 +80,12 @@ def start(config_json: str) -> None:
     stop_event = threading.Event()
     components: list[tuple[str, threading.Thread]] = []
 
+    #: Latest runner snapshot (positions + ledger summary/trips). The runner
+    #: thread replaces the dict at ~1 Hz; the publisher only copies the
+    #: reference under this lock, so no large object is ever mutated in place.
+    team_state: dict[str, Any] = {}
+    team_state_lock = threading.Lock()
+
     runner = None
     executor = None
     sim_client = None
@@ -127,6 +133,13 @@ def start(config_json: str) -> None:
             return PtControlClient(transport=EmbeddedTransport(stack))
 
         runner = Runner(runner_config, leader, client_factory=client_factory)
+
+        def on_team_state(snapshot: dict[str, Any]) -> None:
+            nonlocal team_state
+            with team_state_lock:
+                team_state = snapshot
+
+        runner.set_state_callback(on_team_state)
         components.append(
             ("gt-team", threading.Thread(
                 target=runner.run, name="gt-team", daemon=False
@@ -215,6 +228,10 @@ def start(config_json: str) -> None:
                 for name, thread in components
             ],
         }
+        with team_state_lock:
+            team_payload = team_state
+        if team_payload:
+            payload["team"] = team_payload
         try:
             publisher(json.dumps(payload))
         except Exception:  # noqa: BLE001 - status must never stop trading

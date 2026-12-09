@@ -1058,6 +1058,84 @@
     </message>
 </context>
 <context>
+    <name>GtHistoryDialog</name>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="38"/>
+        <source>No closed GT trades yet</source>
+        <translation>暂无已平仓的 GT 交易</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="41"/>
+        <source>%1 closed · %2% win · net %3 USDT · fees %4 USDT</source>
+        <translation>已平 %1 笔 · 胜率 %2% · 净额 %3 USDT · 手续费 %4 USDT</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="75"/>
+        <source>GT ledger history</source>
+        <translation>GT 账本历史</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="89"/>
+        <source>Close</source>
+        <translation>关闭</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="104"/>
+        <source>Member</source>
+        <translation>成员</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="104"/>
+        <source>Symbol</source>
+        <translation>标的</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="104"/>
+        <source>Side</source>
+        <translation>方向</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="105"/>
+        <source>Qty</source>
+        <translation>数量</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="105"/>
+        <source>Entry</source>
+        <translation>开仓价</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="105"/>
+        <source>Exit</source>
+        <translation>平仓价</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="106"/>
+        <source>Opened</source>
+        <translation>开仓时间</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="106"/>
+        <source>Closed</source>
+        <translation>平仓时间</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="106"/>
+        <source>Fees</source>
+        <translation>手续费</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="107"/>
+        <source>Net PnL</source>
+        <translation>净盈亏</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="247"/>
+        <source>Read-only · closed trips from the GT ledger, net of fees · newest 20</source>
+        <translation>只读 · 来自 GT 账本的已平仓交易,已扣手续费 · 最新 20 条</translation>
+    </message>
+</context>
+<context>
     <name>LoginPage</name>
     <message>
         <location filename="../qml/pages/LoginPage.qml" line="95"/>
@@ -3178,12 +3256,12 @@
         <translation type="vanished">总名义</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="741"/>
+        <location filename="../qml/pages/TeamPage.qml" line="752"/>
         <source>uPnL</source>
         <translation>浮动盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="698"/>
+        <location filename="../qml/pages/TeamPage.qml" line="709"/>
         <source>Member</source>
         <translation>成员</translation>
     </message>
@@ -3241,13 +3319,13 @@
         <translation>历史</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="467"/>
+        <location filename="../qml/pages/TeamPage.qml" line="478"/>
         <source>Team ledger &amp; exposure</source>
         <translation>团队账本与敞口</translation>
     </message>
     <message>
         <location filename="../qml/pages/TeamPage.qml" line="305"/>
-        <location filename="../qml/pages/TeamPage.qml" line="469"/>
+        <location filename="../qml/pages/TeamPage.qml" line="480"/>
         <source>Waiting for the engine status</source>
         <translation>正在等待引擎状态</translation>
     </message>
@@ -3367,67 +3445,72 @@
         <translation>已停止</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="471"/>
+        <location filename="../qml/pages/TeamPage.qml" line="464"/>
+        <source>GT history</source>
+        <translation>GT 历史</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/TeamPage.qml" line="482"/>
         <source>Paper ledger</source>
         <translation>模拟账本</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="472"/>
+        <location filename="../qml/pages/TeamPage.qml" line="483"/>
         <source>Paper ledger not reported by this engine</source>
         <translation>此引擎未上报模拟账本</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="487"/>
+        <location filename="../qml/pages/TeamPage.qml" line="498"/>
         <source>Paper equity</source>
         <translation>模拟权益</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="505"/>
+        <location filename="../qml/pages/TeamPage.qml" line="516"/>
         <source>Paper cash</source>
         <translation>模拟现金</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="523"/>
+        <location filename="../qml/pages/TeamPage.qml" line="534"/>
         <source>Fees paid</source>
         <translation>已付手续费</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="541"/>
+        <location filename="../qml/pages/TeamPage.qml" line="552"/>
         <source>Team notional</source>
         <translation>团队名义价值</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="559"/>
+        <location filename="../qml/pages/TeamPage.qml" line="570"/>
         <source>Team uPnL</source>
         <translation>团队未实现盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="582"/>
+        <location filename="../qml/pages/TeamPage.qml" line="593"/>
         <source>Open positions</source>
         <translation>未平仓持仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="601"/>
+        <location filename="../qml/pages/TeamPage.qml" line="612"/>
         <source>Margin used</source>
         <translation>已用保证金</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="619"/>
+        <location filename="../qml/pages/TeamPage.qml" line="630"/>
         <source>Team capital</source>
         <translation>团队资金</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="638"/>
+        <location filename="../qml/pages/TeamPage.qml" line="649"/>
         <source>Risk envelope</source>
         <translation>风险包络</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="645"/>
+        <location filename="../qml/pages/TeamPage.qml" line="656"/>
         <source>DL %1 · DD %2 · Kill %3</source>
         <translation>日亏 %1 · 回撤 %2 · 熔断 %3</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="664"/>
+        <location filename="../qml/pages/TeamPage.qml" line="675"/>
         <source>Amounts in USDT. Used compares open notional with the member budget; Free = budget − used. The risk envelope is the leader&apos;s daily-loss / peak-drawdown / kill brakes.</source>
         <translation>金额单位 USDT。已用 = 持仓名义价值对成员预算;可用 = 预算 − 已用。风险包络是组长的日亏 / 峰值回撤 / 熔断闸门。</translation>
     </message>
@@ -3436,62 +3519,62 @@
         <translation type="vanished">金额单位为 USDT。“已用”比较未平仓名义与成员预算。选择成员名称查看详情。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="706"/>
+        <location filename="../qml/pages/TeamPage.qml" line="717"/>
         <source>Budget / risk</source>
         <translation>预算 / 风险</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="714"/>
+        <location filename="../qml/pages/TeamPage.qml" line="725"/>
         <source>Open</source>
         <translation>持仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="723"/>
+        <location filename="../qml/pages/TeamPage.qml" line="734"/>
         <source>Entries</source>
         <translation>入场次数</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="732"/>
+        <location filename="../qml/pages/TeamPage.qml" line="743"/>
         <source>Notional</source>
         <translation>名义价值</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="750"/>
+        <location filename="../qml/pages/TeamPage.qml" line="761"/>
         <source>Last entry</source>
         <translation>最近入场</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="897"/>
+        <location filename="../qml/pages/TeamPage.qml" line="908"/>
         <source>Loading team rows…</source>
         <translation>正在加载团队数据…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="900"/>
+        <location filename="../qml/pages/TeamPage.qml" line="911"/>
         <source>Team data is unavailable</source>
         <translation>团队数据不可用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="902"/>
+        <location filename="../qml/pages/TeamPage.qml" line="913"/>
         <source>No attributed team entries</source>
         <translation>没有可归因的团队入场</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="906"/>
+        <location filename="../qml/pages/TeamPage.qml" line="917"/>
         <source>Waiting for the first positions reply from the engine.</source>
         <translation>正在等待引擎返回首次持仓数据。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="911"/>
+        <location filename="../qml/pages/TeamPage.qml" line="922"/>
         <source>The control socket is disconnected.</source>
         <translation>控制连接已断开。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="913"/>
+        <location filename="../qml/pages/TeamPage.qml" line="924"/>
         <source>Orders tagged xau_team:&lt;member&gt;:&lt;seq&gt; appear here once the GT runtime trades.</source>
         <translation>GT 运行时交易后，带有 xau_team:&lt;member&gt;:&lt;seq&gt; 标记的订单会显示在这里。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="915"/>
+        <location filename="../qml/pages/TeamPage.qml" line="926"/>
         <source>Retry</source>
         <translation>重试</translation>
     </message>

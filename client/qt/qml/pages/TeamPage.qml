@@ -458,6 +458,17 @@ ColumnLayout {
             font.pixelSize: Style.fontSizeSmall
             wrapMode: TextEdit.Wrap
         }
+
+        MacButton {
+            Layout.topMargin: Style.gap
+            text: qsTr("GT history")
+            enabled: root.gt.snapshot && root.gt.snapshot.team
+                     && root.gt.snapshot.team.ledger !== undefined
+            onClicked: {
+                gtHistory.status = root.gt
+                gtHistory.open()
+            }
+        }
     }
 
     SectionCard {
@@ -926,5 +937,10 @@ ColumnLayout {
     // Skill-card details: click a member name to open it.
     TeamMemberDialog {
         id: memberDialog
+    }
+
+    // Closed-trip history from the embedded GT ledger.
+    GtHistoryDialog {
+        id: gtHistory
     }
 }

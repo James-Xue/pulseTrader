@@ -346,14 +346,14 @@ Landed slice — the operator status surface and Team page parity:
   leader description is translated instead of hard-coded English.
 - The new strings went through the `.ts` → `lrelease` → committed `.qm`
   pipeline; `tst_translator` covers both languages.
+- GT ledger history: `Ledger.recent_round_trips()` (SQL LIMIT) and
+  `summary_for()` (SQL aggregate) feed a bounded `team.ledger` section in the
+  runner's 1 Hz state snapshot. `GtHistoryDialog` renders the newest 20 closed
+  trips (net of fees) plus the team summary (trades / win rate / net / fees).
+  The runner thread owns the SQLite connection; no control thread opens it.
 
 Still to do:
 
-- GT-ledger history parity (the PySide `TeamHistoryDialog` reads
-  `pt_ledger-paper.db`; the Qt client still shows engine `get_trade_history`).
-  The next slice should publish a bounded trips/reports summary from the
-  runner's ledger in the status snapshot rather than opening the SQLite file
-  from a control thread.
 - Member attribution on the Orders/Positions pages (Active/Recent payloads
   already carry strategy/client_order_id).
 - Embedded paper mode: `ProfilePage` paper selection still waits for a socket

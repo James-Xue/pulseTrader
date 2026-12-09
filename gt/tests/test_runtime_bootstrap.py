@@ -30,6 +30,8 @@ class FakeBridge:
     def __init__(self, run_seconds: float) -> None:
         self.deadline = time.monotonic() + run_seconds
         self.calls: list[str] = []
+        #: Every gt.runtime/1 document the bootstrap published.
+        self.published: list[dict] = []
 
     def call(self, method: str, params_json: str, stack: str) -> str:
         self.calls.append(method)
@@ -59,6 +61,10 @@ class FakeBridge:
     def wait_push(self, stack: str, timeout_ms: int) -> str | None:
         time.sleep(timeout_ms / 1000.0)
         return None
+
+    def publish_status(self, payload: str) -> bool:
+        self.published.append(json.loads(payload))
+        return True
 
     def should_stop(self) -> bool:
         return time.monotonic() >= self.deadline
@@ -113,6 +119,18 @@ class RuntimeBootstrapTests(unittest.TestCase):
 
             self.assertIn("get_market", fake.calls)
             self.assertIn("get_positions", fake.calls)
+
+            # The runner publishes a bounded ledger snapshot into the same
+            # gt.runtime/1 document the C++ host caches for get_gt_status.
+            with_team = [
+                payload for payload in fake.published if "team" in payload
+            ]
+            self.assertTrue(with_team)
+            ledger = with_team[-1]["team"]["ledger"]
+            self.assertEqual(0.0, ledger["summary"]["trades"])
+            self.assertEqual([], ledger["trips"])
+            self.assertIn("net_pnl", ledger["summary"])
+            self.assertIn("win_rate", ledger["summary"])
 
         sys.modules.pop("_ptbridge", None)
 

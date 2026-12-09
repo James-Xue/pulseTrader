@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
   runtime's process-global state (config, run state, uptime, last error and
   the Python liveness snapshot). The Team page also shows the team envelope,
   used/free budget, margin and per-member max-open/strategy details.
+- The GT runner publishes a bounded ledger snapshot (newest 20 closed trips
+  plus an SQL summary) through `get_gt_status`; the Qt Team page opens a
+  read-only GT ledger history dialog with the net-of-fees round trips.
 - Qt client local account: the password derives an AES-256-GCM vault key
   (PBKDF2-HMAC-SHA256), and the unlocked profile screen selects the Gate.io
   network/market and stores the API credentials encrypted on disk.
