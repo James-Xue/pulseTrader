@@ -126,7 +126,13 @@ TEST(WarmupSeeder, SeedsClosedCandlesIntoBuffer)
     }
 
     WarmupSeeder seeder(&local, api);
-    const auto seeded = seeder.seed(harness.feed, { "ETH_USDT" }, MarketType::Futures);
+    // Ask for a 501-minute window so the 500 candles sit STRICTLY inside it.
+    // The seeder samples its own "now" a few instructions after this test
+    // built its candles; an exact 500-minute window loses the oldest candle
+    // whenever a millisecond ticks between the two reads (observed flake,
+    // 2026-12-09). The extra minute is deterministic slack, not extra data.
+    const auto seeded = seeder.seed(harness.feed, { "ETH_USDT" }, MarketType::Futures,
+                                    501);
 
     EXPECT_EQ(500u, seeded);
     auto snapshot = harness.feed.getKlineBuffer("ETH_USDT").snapshot(500);
