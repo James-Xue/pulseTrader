@@ -181,6 +181,17 @@ void TestSecretStore::configMainnet()
     QVERIFY(config.contains(QStringLiteral("proxyUrl = \"http://127.0.0.1:7897\"")));
     QVERIFY(config.contains(QStringLiteral("port = 8081")));
     QVERIFY(config.contains(dir + QStringLiteral("/trades.db")));
+
+    // With a repository root the live journal is the persistent
+    // data/trades.db (continuing the external engine's history), not the
+    // tmpfs runtime directory.
+    const QString rooted = EngineLauncher::buildConfig(
+        QStringLiteral("KEY"), QStringLiteral("SECRET"),
+        QStringLiteral("mainnet"), QStringLiteral("cfd"), QString(),
+        QStringLiteral("XAUUSD"), 8081, QStringLiteral("/tmp/rt"),
+        QStringLiteral("/repo"));
+    QVERIFY(rooted.contains(
+        QStringLiteral("dbPath = \"/repo/data/trades.db\"")));
 }
 
 void TestSecretStore::configTestnetForcesFutures()

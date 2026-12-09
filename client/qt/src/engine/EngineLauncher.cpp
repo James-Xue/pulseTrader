@@ -325,10 +325,18 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
         << "bindAddress = \"127.0.0.1\"\n"
         << "port = " << port << "\n";
 
-    // 6. Trade/signal journal inside the runtime directory.
+    // 6. Trade/signal journal. Prefer the repository's data/ tree: that is
+    //    the live account's persistent history (the external engine's
+    //    data/trades.db) and survives reboots, unlike /run/user/<uid>
+    //    (tmpfs). Without a repository root, fall back to the runtime
+    //    directory so a relocated build still records something.
+    const QString liveDb = simRepoRoot.isEmpty()
+        ? runtimeDir + QStringLiteral("/trades.db")
+        : QDir(simRepoRoot).filePath(QStringLiteral("data/trades.db"));
+
     out << "\n[sqlite]\n"
         << "enabled = true\n"
-        << "dbPath = \"" << tomlString(runtimeDir) << "/trades.db\"\n"
+        << "dbPath = \"" << tomlString(liveDb) << "\"\n"
         << "record_signals = true\n";
 
     // 7. Co-hosted simulated account (docs/sim-account.md). The live engine
