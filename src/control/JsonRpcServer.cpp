@@ -685,6 +685,22 @@ void JsonRpcServer::unregisterSession(const Session *session)
                   { return candidate.get() == session; });
 }
 
+std::uint64_t JsonRpcServer::addPushObserver(PushObserver observer)
+{
+    std::lock_guard lock(m_observerMutex);
+    const std::uint64_t id = m_nextObserverId++;
+    m_observers.push_back({ id, std::move(observer) });
+    return id;
+}
+
+void JsonRpcServer::removePushObserver(std::uint64_t id)
+{
+    std::lock_guard lock(m_observerMutex);
+    std::erase_if(m_observers,
+                  [id](const ObserverEntry &entry)
+                  { return entry.id == id; });
+}
+
 void JsonRpcServer::publish(const Topic &topic, const std::string &method,
                             const nlohmann::json &params)
 {
@@ -698,10 +714,45 @@ void JsonRpcServer::publish(const Topic &topic, const std::string &method,
     notification["params"] = params;
     const std::string line = notification.dump() + "\n";
 
-    // 2. Snapshot the subscriber list under the registry lock, then enqueue
-    //    per session under that session's own lock. Never hold both locks in
-    //    the opposite order anywhere — that would deadlock against
-    //    unregisterSession().
+    // 2a. Deliver to in-process observers first. They receive the exact line
+    //     the socket sessions get. publish() runs on the market-data I/O
+    //     thread (market.kline) or the order path, so each callback is
+    //     wrapped: a throwing observer must never break socket delivery or
+    //     the feed. The observer list is snapshotted under its leaf lock and
+    //     invoked with no lock held, so registration/removal never waits on
+    //     a callback.
+    std::vector<PushObserver> observers;
+    {
+        std::lock_guard lock(m_observerMutex);
+        observers.reserve(m_observers.size());
+        for (const auto &entry : m_observers)
+        {
+            observers.push_back(entry.fn);
+        }
+    }
+    for (const auto &observer : observers)
+    {
+        try
+        {
+            observer(line);
+        }
+        catch (const std::exception &exception)
+        {
+            PULSE_LOG_WARN("control",
+                           "in-process push observer threw: {}",
+                           exception.what());
+        }
+        catch (...)
+        {
+            PULSE_LOG_WARN("control",
+                           "in-process push observer threw an unknown error");
+        }
+    }
+
+    // 2b. Snapshot the subscriber list under the registry lock, then enqueue
+    //     per session under that session's own lock. Never hold both locks in
+    //     the opposite order anywhere — that would deadlock against
+    //     unregisterSession().
     std::vector<std::shared_ptr<Session>> targets;
     {
         std::lock_guard lock(m_subscriberMutex);

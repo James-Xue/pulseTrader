@@ -70,6 +70,11 @@ class SimAccountRuntime
     /// can talk to the sim book without the 8082 socket.
     [[nodiscard]] EngineServices *services() noexcept { return m_services.get(); }
 
+    /// The sim stack's JSON-RPC server. It receives the sim feed's closed
+    /// bars and can hand out in-process push observers (embedded GT runtime).
+    /// Valid only after a successful start() and for the runtime's lifetime.
+    [[nodiscard]] JsonRpcServer *server() noexcept { return m_server.get(); }
+
   private:
     /// Construct the components in dependency order. Called from the ctor;
     /// failures here are programming errors, not operator errors.

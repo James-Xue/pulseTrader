@@ -34,6 +34,11 @@ struct EmbeddedStack
     const control::MethodRegistry *registry{ nullptr };
     /// true for the co-hosted [sim_account] stack, false for the live book.
     bool simulated{ false };
+    /// The stack's JSON-RPC server, or null when [control] is disabled. It
+    /// outlives the engine and is the registration point for in-process push
+    /// observers (the embedded GT runtime). Appended last so existing
+    /// positional aggregate initializers keep their meaning.
+    control::JsonRpcServer *server{ nullptr };
 };
 
 /// Invoked on the engine thread as soon as a stack is ready: the live stack

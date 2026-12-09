@@ -115,6 +115,26 @@ class JsonRpcServer
     void publish(const Topic &topic, const std::string &method,
                  const nlohmann::json &params);
 
+    /// In-process push observer used by the embedded GT runtime.
+    ///
+    /// Receives the exact notification line the socket sessions receive
+    /// (JSON-RPC notification + trailing '\n', no id). It is invoked
+    /// synchronously on the publishing thread — the market-data I/O thread for
+    /// `market.kline`, whichever thread drives the order flow for
+    /// `order.update` — so an observer MUST NOT block, MUST NOT call back into
+    /// the engine or the server, and MUST be thread-safe (several feeds and
+    /// the order path publish concurrently). Enqueue and return.
+    using PushObserver = std::function<void(const std::string &notificationLine)>;
+
+    /// Register an observer that receives every published notification.
+    ///
+    /// Registration is independent of start()/stop() and survives both; it
+    /// ends when the server is destroyed. removePushObserver() prevents FUTURE
+    /// snapshots but is not a quiescence barrier: a callback already copied by
+    /// a concurrent publish() may still be running after removal returns.
+    [[nodiscard]] std::uint64_t addPushObserver(PushObserver observer);
+    void removePushObserver(std::uint64_t id);
+
     /// Pure dispatch of one JSON-RPC line → response line ("" for
     /// notifications). Exposed for unit tests.
     [[nodiscard]] static std::string dispatchLine(const std::string &line,
@@ -204,6 +224,19 @@ class JsonRpcServer
     /// Sessions with an active subscription (guarded by m_subscriberMutex).
     std::mutex m_subscriberMutex;
     std::vector<std::shared_ptr<Session>> m_subscribers;
+
+    /// In-process push observers (guarded by m_observerMutex). m_observerMutex
+    /// is a LEAF lock: never take m_subscriberMutex, m_sessionMutex or a
+    /// session mutex while holding it, and never hold it while invoking a
+    /// callback — publish() snapshots the vector first.
+    struct ObserverEntry
+    {
+        std::uint64_t id{ 0 };
+        PushObserver fn;
+    };
+    std::mutex m_observerMutex;
+    std::uint64_t m_nextObserverId{ 1 };
+    std::vector<ObserverEntry> m_observers;
 
     std::mutex m_sessionMutex;
     std::vector<std::thread> m_sessions;

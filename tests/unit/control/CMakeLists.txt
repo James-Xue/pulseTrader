@@ -123,6 +123,20 @@ target_link_libraries(test_control_auth
 include(GoogleTest)
 gtest_discover_tests(test_control_auth)
 
+# P4: in-process push observers used by the embedded GT runtime.
+add_executable(test_control_push_observer
+    test_push_observer.cpp
+)
+target_link_libraries(test_control_push_observer
+    PRIVATE
+        pulse::control
+        pulse::core
+        pulse::logging
+        GTest::gtest_main
+)
+include(GoogleTest)
+gtest_discover_tests(test_control_push_observer)
+
 # P0 of the 2026-11-27 paper-team reconciliation audit: the frozen epoch contract and
 # the read-only evidence fixtures. These are canary tests (they assert the committed
 # fixtures, not live behaviour), so they intentionally do not link a pulse layer.
