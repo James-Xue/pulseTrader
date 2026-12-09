@@ -37,6 +37,7 @@ private slots:
     void mergedHistoryPairsLegs();
     void historyPaginationAppendsOlderRows();
     void freshnessAndPerKindErrors();
+    void closePositionSendsFullClose();
     void autoConnectCanBeDisabled();
 
 private:
@@ -1013,6 +1014,143 @@ void TestEngineController::freshnessAndPerKindErrors()
     failHistory = false;
     controller.fetchTradeHistory();
     QTRY_VERIFY_WITH_TIMEOUT(controller.lastError().isEmpty(), 5000);
+
+    controller.disconnectFromEngine();
+}
+
+void TestEngineController::closePositionSendsFullClose()
+{
+    // 1. Scripted control socket. It answers the polls the controller issues
+    //    and records every close_position request so the test can inspect the
+    //    exact wire params.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    QList<QJsonObject> closeRequests;
+    QHash<QTcpSocket*, QByteArray> buffers;
+    // The same fixture flips this to cover the engine-rejection path.
+    bool failClose = false;
+    QObject context;
+    connect(&server, &QTcpServer::newConnection, &context,
+            [&server, &buffers, &context, &closeRequests, &failClose]()
+    {
+        while (server.hasPendingConnections())
+        {
+            QTcpSocket* peer = server.nextPendingConnection();
+            buffers.insert(peer, QByteArray{});
+            connect(peer, &QTcpSocket::readyRead, &context,
+                    [peer, &buffers, &closeRequests, &failClose]()
+            {
+                QByteArray& buffer = buffers[peer];
+                buffer.append(peer->readAll());
+
+                int newline = buffer.indexOf('\n');
+                while (newline >= 0)
+                {
+                    const QByteArray line = buffer.left(newline);
+                    buffer.remove(0, newline + 1);
+                    newline = buffer.indexOf('\n');
+                    if (line.trimmed().isEmpty())
+                    {
+                        continue;
+                    }
+
+                    const QJsonObject request =
+                        QJsonDocument::fromJson(line).object();
+                    const QString method =
+                        request.value(QStringLiteral("method")).toString();
+                    QJsonObject reply;
+                    reply[QStringLiteral("jsonrpc")] = QStringLiteral("2.0");
+                    reply[QStringLiteral("id")] =
+                        request.value(QStringLiteral("id"));
+
+                    if (QStringLiteral("close_position") == method)
+                    {
+                        closeRequests.append(request);
+                        if (failClose)
+                        {
+                            reply[QStringLiteral("error")] = QJsonObject{
+                                { QStringLiteral("code"), -32000 },
+                                { QStringLiteral("message"),
+                                  QStringLiteral(
+                                      "close_position: position not found") },
+                            };
+                        }
+                        else
+                        {
+                            reply[QStringLiteral("result")] = QJsonObject{
+                                { QStringLiteral("order_id"),
+                                  QStringLiteral("XAUUSD_Buy_1") },
+                                { QStringLiteral("status"), 3 },
+                                { QStringLiteral("submit_time"), 1 },
+                            };
+                        }
+                    }
+                    else
+                    {
+                        QJsonValue result;
+                        if (resultFor(request, result))
+                        {
+                            reply[QStringLiteral("result")] = result;
+                        }
+                        else
+                        {
+                            reply[QStringLiteral("error")] = QJsonObject{
+                                { QStringLiteral("code"), -32601 },
+                                { QStringLiteral("message"),
+                                  QStringLiteral("method not found: ")
+                                      + method },
+                            };
+                        }
+                    }
+                    peer->write(QJsonDocument(reply).toJson(
+                                    QJsonDocument::Compact) + '\n');
+                    peer->flush();
+                }
+            });
+        }
+    });
+
+    EngineController controller;
+    controller.connectToEngine(QStringLiteral("127.0.0.1"), server.serverPort(),
+                               false, QString());
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastPositionsMs() > 0, 5000);
+
+    // 2. Full close: the request carries position_id and omits quantity,
+    //    which is the engine's "close the whole position" contract.
+    QSignalSpy spy(&controller, &EngineController::closePositionFinished);
+    controller.closePosition(QStringLiteral("XAUUSD_Buy_1"));
+    QVERIFY(controller.closePositionInFlight());
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 5000);
+    QCOMPARE(spy.first().at(0).toBool(), true);
+    QVERIFY(!controller.closePositionInFlight());
+    QCOMPARE(closeRequests.size(), 1);
+    {
+        const QJsonObject params =
+            closeRequests.first().value(QStringLiteral("params")).toObject();
+        QCOMPARE(params.value(QStringLiteral("position_id")).toString(),
+                 QStringLiteral("XAUUSD_Buy_1"));
+        QVERIFY(!params.contains(QStringLiteral("quantity")));
+    }
+
+    // 3. Partial close: a positive quantity is forwarded verbatim.
+    controller.closePosition(QStringLiteral("XAUUSD_Buy_1"), 0.01);
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 2, 5000);
+    QCOMPARE(closeRequests.size(), 2);
+    QCOMPARE(closeRequests.last()
+                 .value(QStringLiteral("params")).toObject()
+                 .value(QStringLiteral("quantity")).toDouble(),
+             0.01);
+
+    // 4. Engine rejection: the error reaches the one-shot signal and the
+    //    in-flight flag clears so the Close button re-enables.
+    failClose = true;
+    controller.closePosition(QStringLiteral("XAUUSD_Buy_1"));
+    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 3, 5000);
+    QCOMPARE(spy.last().at(0).toBool(), false);
+    QVERIFY(spy.last().at(1).toString().contains(
+        QStringLiteral("position not found")));
+    QVERIFY(!controller.closePositionInFlight());
 
     controller.disconnectFromEngine();
 }

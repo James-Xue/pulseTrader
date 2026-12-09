@@ -99,6 +99,11 @@ class EngineController : public QObject
                NOTIFY positionsSummaryChanged)
     Q_PROPERTY(double positionsUnrealised READ positionsUnrealised
                NOTIFY positionsSummaryChanged)
+    /// True while a `close_position` request is outstanding. The dashboard
+    /// disables every Close button during that window, so one position cannot
+    /// be submitted twice while the engine is still closing it.
+    Q_PROPERTY(bool closePositionInFlight READ closePositionInFlight
+               NOTIFY closePositionInFlightChanged)
     Q_PROPERTY(int strategiesRunning READ strategiesRunning NOTIFY statusChanged)
     Q_PROPERTY(int strategiesTotal READ strategiesTotal NOTIFY statusChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
@@ -195,6 +200,19 @@ public:
                                      const QString& token);
     Q_INVOKABLE void disconnectFromEngine();
     Q_INVOKABLE void refreshAll();
+
+    /// Close one open position by its engine `position_id` (the id shown in
+    /// PositionDetailDialog). `quantity` <= 0 closes the whole position; a
+    /// positive value performs a partial close. The request goes out on the
+    /// REST socket; the outcome arrives through closePositionFinished(), and a
+    /// success immediately re-polls positions and orders so the row and the
+    /// fill report do not wait for the next timer tick.
+    ///
+    /// Risk note: this is a real write. The dashboard confirms every call and
+    /// names the account (LIVE = real money, SIM = paper ledger).
+    Q_INVOKABLE void closePosition(const QString& positionId,
+                                   double quantity = 0.0);
+
     Q_INVOKABLE void setPollingEnabled(bool enabled);
     Q_INVOKABLE void fetchMarket(const QString& symbol);
 
@@ -265,6 +283,10 @@ public:
     [[nodiscard]] double positionsUnrealised() const
     {
         return m_positionsUnrealised;
+    }
+    [[nodiscard]] bool closePositionInFlight() const
+    {
+        return isInFlight(PollKind::ClosePosition);
     }
     [[nodiscard]] int strategiesRunning() const { return m_strategiesRunning; }
     [[nodiscard]] int strategiesTotal() const { return m_strategiesTotal; }
@@ -358,6 +380,11 @@ signals:
     void statusChanged();
     /// Fires after each positions poll that changes the aggregate totals.
     void positionsSummaryChanged();
+    /// Outcome of the most recent close_position call. `message` is the
+    /// engine's error text on failure, or the submitted order id on success.
+    void closePositionFinished(bool ok, const QString& message);
+    /// Fires when a close_position request starts or stops being in flight.
+    void closePositionInFlightChanged();
     void lastErrorChanged();
     void endpointChanged();
     void signalAggregateChanged();
@@ -394,6 +421,9 @@ private:
         TradeHistory,
         /// Older history page (appended, never replaces the current one).
         HistoryOlder,
+        /// One-shot write: close_position. Not a poll, but the reply uses the
+        /// same id -> kind routing table.
+        ClosePosition,
     };
 
     void startPolling();

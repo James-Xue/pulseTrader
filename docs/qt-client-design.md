@@ -47,6 +47,17 @@ Contents: [1 Goals](#1-goals--non-goals) · [2 Wire contract](#2-wire-contract-s
 - `client/qt/` is a standalone CMake project, not built by the top level by default.
 - First release scope is the read-only methods above; the Gold Traders page adds three more read-only queries (Section 3.7).
 
+### 1.4 SPC branch exception (2026-12-09)
+
+`refactor/single-process-client` is a separate product line (see
+[single-process-client.md](single-process-client.md)). On that branch the
+dashboard exposes exactly one write action: a per-row **Close** button for CFD
+positions in both the LIVE (8081) and SIM (8082) cards. It calls
+`close_position` with the engine `position_id` and no quantity (full close),
+behind a destructive confirmation dialog that names the account. Open orders,
+cancellation, parameter writes, grid and trigger control remain out of scope;
+G-3 and N-1 above still describe the `main`-branch standalone client.
+
 ---
 
 ## 2. Wire contract summary

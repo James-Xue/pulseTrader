@@ -49,7 +49,10 @@ medium, 43 low. The recurring themes were:
 6. **Read-only boundary stays.** This redesign adds no order placement,
    position closing or parameter writes. Those remain in the CLI/MCP, where
    confirmation and authority live. The UI instead makes read-only status
-   actionable and copyable.
+   actionable and copyable. **SPC exception (2026-12-09):** the
+   `refactor/single-process-client` dashboard adds one confirmed, per-row
+   **Close** button for CFD positions on both the LIVE and SIM cards; every
+   other mutation still belongs to the CLI/MCP.
 
 ## 3. Design system changes
 

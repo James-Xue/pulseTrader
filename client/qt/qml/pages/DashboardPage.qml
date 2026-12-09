@@ -6,9 +6,11 @@ import Pulse.Client
 ///
 /// The operator is trading gold CFD exclusively for now, so this page
 /// deliberately drops the per-market tab bar and the spot/futures legs.
-/// Both cards are read-only snapshots of one engine each; dashes mean the
-/// engine is not running or did not report that leg, never "a flat account".
-/// Positions, orders and engine telemetry keep their dedicated pages.
+/// Both cards are snapshots of one engine each; dashes mean the engine is not
+/// running or did not report that leg, never "a flat account". The position
+/// tables carry one write action — a confirmed full close per row — and are
+/// otherwise read-only. Positions, orders and engine telemetry keep their
+/// dedicated pages.
 Flickable {
     id: root
 
@@ -17,6 +19,13 @@ Flickable {
     /// dashboard never switches between them, it renders both.
     property var liveController
     property var paperController
+    /// Pending close request while the confirmation dialog is open. Stored as
+    /// a plain object so the dialog still describes the row if the positions
+    /// model refreshes underneath it.
+    property var pendingClose: null
+    /// One-line outcome of the most recent close (engine error or order id).
+    property string closeStatus: ""
+    property bool closeStatusOk: false
 
     contentWidth: width
     contentHeight: content.implicitHeight + 2 * Style.pad
@@ -31,6 +40,24 @@ Flickable {
         historyDialog.tone = tone
         historyDialog.endpoint = endpoint
         historyDialog.open()
+    }
+
+    /// Stage a full close and ask first. The engine treats a missing quantity
+    /// as "close everything", which is the only mode this dashboard offers;
+    /// partial closes stay in the CLI/MCP. The controller that owns the card
+    /// also owns the endpoint, so LIVE and SIM can never cross.
+    function requestClose(controller, position, accountTitle, accountTone) {
+        if (!controller || !position) {
+            return
+        }
+        root.closeStatus = ""
+        root.pendingClose = {
+            controller: controller,
+            position: position,
+            accountTitle: accountTitle,
+            accountTone: accountTone
+        }
+        closeConfirm.open()
     }
 
     /// The real-account switch must never flip on a single click: revert the
@@ -182,11 +209,13 @@ Flickable {
         // -- CFD positions per engine ----------------------------------------
         //
         // The cards above answer "how much money"; these tables answer "what
-        // is open". Each engine gets its own read-only table because the two
-        // accounts are deliberately compared side by side. The rows come from
-        // the controller's CFD-filtered positions model, so they cost no extra
-        // request, and the count is only shown once get_positions has replied
-        // (a dash means "not known yet", never "flat").
+        // is open". Each engine gets its own table because the two accounts
+        // are deliberately compared side by side. The only write action is the
+        // per-row Close button, which closes the whole position on the card's
+        // own engine after confirmation. The rows come from the controller's
+        // CFD-filtered positions model, so they cost no extra request, and the
+        // count is only shown once get_positions has replied (a dash means
+        // "not known yet", never "flat").
         GridLayout {
             Layout.fillWidth: true
             columns: root.width < 900 ? 1 : 2
@@ -211,6 +240,11 @@ Flickable {
                     border.color: Style.separator
 
                     readonly property var controller: modelData.controller
+                    /// Account label/tone for the close confirmation. Kept on
+                    /// the card because the inner position repeater's
+                    /// modelData is the position row, not the account entry.
+                    readonly property string accountTitle: modelData.title
+                    readonly property string accountTone: modelData.tone
                     readonly property var positions:
                         positionsCard.controller
                         ? positionsCard.controller.cfdPositions : null
@@ -298,6 +332,16 @@ Flickable {
                                 font.pixelSize: Style.fontSizeSmall
                                 horizontalAlignment: Text.AlignRight
                             }
+                            // Action column: one full-close button per row.
+                            // The header is right-aligned so the label sits
+                            // above the buttons rather than above the table gap.
+                            SelectableText {
+                                Layout.preferredWidth: 64
+                                text: qsTr("Action")
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                                horizontalAlignment: Text.AlignRight
+                            }
                         }
 
                         Repeater {
@@ -347,6 +391,25 @@ Flickable {
                                     font.pixelSize: Style.fontSizeSmall
                                     horizontalAlignment: Text.AlignRight
                                 }
+                                // Manual close. The whole position is closed
+                                // with a market order after the confirmation
+                                // dialog; the owning controller decides which
+                                // account (LIVE 8081 or SIM 8082) receives it.
+                                MacButton {
+                                    Layout.preferredWidth: 64
+                                    implicitHeight: 22
+                                    text: positionsCard.controller
+                                          && positionsCard.controller.closePositionInFlight
+                                          ? qsTr("Closing…") : qsTr("Close")
+                                    enabled: positionsCard.ready
+                                             && String(model.position_id || "").length > 0
+                                             && !positionsCard.controller.closePositionInFlight
+                                    onClicked: root.requestClose(
+                                                   positionsCard.controller,
+                                                   model,
+                                                   positionsCard.accountTitle,
+                                                   positionsCard.accountTone)
+                                }
                             }
                         }
 
@@ -362,11 +425,92 @@ Flickable {
             }
         }
 
+        // Outcome of the last close. Engine errors are shown verbatim so an
+        // operator can tell "position not found" from a transport failure.
+        SelectableText {
+            Layout.fillWidth: true
+            visible: root.closeStatus.length > 0
+            text: root.closeStatus
+            color: root.closeStatusOk ? Style.success : Style.warning
+            font.pixelSize: Style.fontSizeSmall
+            wrapMode: TextEdit.Wrap
+        }
+
         Item { Layout.fillHeight: true }
     }
 
     TradeHistoryDialog {
         id: historyDialog
+    }
+
+    /// Close confirmation. The message follows the staged request, so a LIVE
+    /// close always says "real money" and a SIM close names the paper ledger.
+    /// Cancel is the default action; only the red button sends the order.
+    ConfirmDialog {
+        id: closeConfirm
+
+        title: qsTr("Close position?")
+        message: {
+            if (!root.pendingClose) {
+                return ""
+            }
+            const p = root.pendingClose.position
+            const side = String(p.side || "").toUpperCase()
+            const symbol = String(p.symbol || "")
+            const qty = Format.qty(p.quantity)
+            const pnl = Format.signed(p.unrealized_pnl)
+            if ("live" === root.pendingClose.accountTone) {
+                return qsTr("Send a market close for %1 %2 (qty %3, uPnL %4) on the LIVE account. Real money: the position closes immediately and cannot be restored.")
+                        .arg(side).arg(symbol).arg(qty).arg(pnl)
+            }
+            return qsTr("Close %1 %2 (qty %3, uPnL %4) on the SIM account? Only the simulated ledger is affected.")
+                    .arg(side).arg(symbol).arg(qty).arg(pnl)
+        }
+        confirmText: qsTr("Close position")
+        destructive: true
+
+        onConfirmed: {
+            if (!root.pendingClose) {
+                return
+            }
+            const request = root.pendingClose
+            root.pendingClose = null
+            root.closeStatus = ""
+            // 0 = full close: the controller omits `quantity` and the engine
+            // closes the position's whole remaining size.
+            request.controller.closePosition(
+                String(request.position.position_id || ""), 0)
+        }
+    }
+
+    /// Replies land on the controller that owns the account; both cards share
+    /// the one status line because only one close can be in flight at a time.
+    Connections {
+        target: root.liveController
+
+        function onClosePositionFinished(ok, message) {
+            root.closeStatusOk = ok
+            root.closeStatus = message
+            closeStatusTimer.restart()
+        }
+    }
+
+    Connections {
+        target: root.paperController
+
+        function onClosePositionFinished(ok, message) {
+            root.closeStatusOk = ok
+            root.closeStatus = message
+            closeStatusTimer.restart()
+        }
+    }
+
+    Timer {
+        id: closeStatusTimer
+
+        interval: 10000
+        repeat: false
+        onTriggered: root.closeStatus = ""
     }
 
     /// File bridge for the two pack switches; see src/pack/PackControl.hpp.

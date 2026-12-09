@@ -59,6 +59,9 @@ constexpr int kGtStatusIntervalMs = 2000;
 constexpr int kStatusTimeoutMs = 8000;
 constexpr int kPositionsTimeoutMs = 15000;
 constexpr int kOrdersTimeoutMs = 30000;
+/// A CFD close is a synchronous exchange POST; 30 s matches the orders poll
+/// and leaves room for the REST socket's queue behind a slow account call.
+constexpr int kClosePositionTimeoutMs = 30000;
 constexpr int kSignalsTimeoutMs = 10000;
 constexpr int kAccountTimeoutMs = 120000;
 constexpr int kMarketTimeoutMs = 15000;
@@ -320,8 +323,19 @@ void EngineController::disconnectFromEngine()
     {
         client->disconnectFromEngine();
     }
+    // A close that was in flight never produces a callFailed here. Report it
+    // explicitly, otherwise the dashboard's Close buttons would stay disabled
+    // forever while the controller believes a request is still outstanding.
+    const bool closing = isInFlight(PollKind::ClosePosition);
     m_inFlight.clear();
     m_paramsRequests.clear();
+    if (closing)
+    {
+        emit closePositionFinished(
+            false,
+            QStringLiteral("Disconnected before the close was confirmed."));
+        emit closePositionInFlightChanged();
+    }
 }
 
 void EngineController::setPollingEnabled(bool enabled)
@@ -472,6 +486,52 @@ void EngineController::pollOrders()
     }
     const qint64 id = m_rest->call(methods::kGetOrders, QJsonObject{}, kOrdersTimeoutMs);
     m_inFlight.insert(id, PollKind::Orders);
+}
+
+void EngineController::closePosition(const QString& positionId, double quantity)
+{
+    // 1. Validate before touching the transport. An empty id would make the
+    //    engine reject the call anyway, but failing here keeps the dashboard's
+    //    status line specific and avoids a needless request.
+    const QString trimmed = positionId.trimmed();
+    if (trimmed.isEmpty())
+    {
+        emit closePositionFinished(false,
+                                   QStringLiteral("Close failed: empty position id."));
+        return;
+    }
+
+    // 2. One close at a time. The QML buttons disable themselves while this is
+    //    true; the guard here also covers programmatic callers.
+    if (isInFlight(PollKind::ClosePosition))
+    {
+        return;
+    }
+
+    // 3. The REST socket carries the write, same as get_positions/get_orders:
+    //    the engine serialises REST calls on that path, so routing the close
+    //    there cannot overtake the position snapshot the operator is looking at.
+    if (RpcClient::State::Ready != m_rest->state())
+    {
+        emit closePositionFinished(
+            false, QStringLiteral("Close failed: the control socket is not connected."));
+        return;
+    }
+
+    // 4. A missing quantity means "close the whole position" on the engine
+    //    side. Sending 0.0 would request a zero-volume partial close, so only
+    //    a positive quantity is forwarded.
+    QJsonObject params;
+    params[QStringLiteral("position_id")] = trimmed;
+    if (quantity > 0.0)
+    {
+        params[QStringLiteral("quantity")] = quantity;
+    }
+
+    const qint64 id =
+        m_rest->call(methods::kClosePosition, params, kClosePositionTimeoutMs);
+    m_inFlight.insert(id, PollKind::ClosePosition);
+    emit closePositionInFlightChanged();
 }
 
 void EngineController::pollSignals()
@@ -1069,6 +1129,23 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         rebuildTeam();
         break;
     }
+    case PollKind::ClosePosition:
+    {
+        // The engine answers with the OrderResponse it synthesized for the
+        // close; its order_id is the engine position id on the CFD path. The
+        // request entry is already erased above, so the in-flight flag is
+        // false by the time these signals reach QML.
+        const QString orderId =
+            result.value(QStringLiteral("order_id")).toString();
+        emit closePositionInFlightChanged();
+        emit closePositionFinished(
+            true, QStringLiteral("Close submitted: ") + orderId);
+        // Do not wait for the next timer tick: the operator must see the row
+        // disappear and the close fill appear immediately.
+        pollPositions();
+        pollOrders();
+        break;
+    }
     case PollKind::Orders:
         m_ordersModel->setRows(result.value(QStringLiteral("activeOrders")).toArray());
         m_reportsModel->setRows(result.value(QStringLiteral("recentReports")).toArray());
@@ -1640,6 +1717,15 @@ void EngineController::handleFailure(PollKind kind, const RpcError& error)
     m_kindErrorMs[static_cast<int>(kind)] = now;
     recomputeLastError();
     emit errorOccurred(error.toString());
+
+    // A failed close also has a one-shot consumer: the dashboard's status
+    // line. The banner keeps the error after that line ages out, so the
+    // operator can still see why the position did not close.
+    if (PollKind::ClosePosition == kind)
+    {
+        emit closePositionInFlightChanged();
+        emit closePositionFinished(false, error.toString());
+    }
 }
 
 void EngineController::markFresh(PollKind kind)
@@ -1791,8 +1877,19 @@ void EngineController::onConnectionStateChanged()
         // A transport drop may leave a request id in the map forever (no
         // callFailed arrives). Every poll refuses to stack while its kind is
         // in flight, so a stale entry would freeze that panel until restart.
+        // A pending close is reported to the dashboard for the same reason:
+        // without it the Close buttons would never leave their disabled state.
+        const bool closing = isInFlight(PollKind::ClosePosition);
         m_inFlight.clear();
         m_paramsRequests.clear();
+        if (closing)
+        {
+            emit closePositionFinished(
+                false,
+                QStringLiteral(
+                    "The control socket disconnected before the close was confirmed."));
+            emit closePositionInFlightChanged();
+        }
     }
 }
 
