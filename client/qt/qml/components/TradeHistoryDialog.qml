@@ -138,6 +138,17 @@ Dialog {
             if (!cfd) {
                 continue
             }
+            // Legacy venue exits (`paper_exit_*`) with no paired entry leg
+            // are audit artifacts, not strategies. They used to surface as
+            // dozens of synthetic strategy names in the selector; drop them
+            // from the CFD history view. The rows stay in trades.db so the
+            // account ledger still reconciles.
+            const strategy = String(order.strategy || "")
+            const clientId = String(order.client_order_id || "")
+            if (strategy.indexOf("paper_exit") === 0
+                || clientId.indexOf("paper_exit") === 0) {
+                continue
+            }
             const when = Number(order.exit_time_ms)
                          || Number(order.entry_time_ms) || 0
             const copy = Object.assign({}, order)
