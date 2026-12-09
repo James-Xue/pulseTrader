@@ -515,6 +515,13 @@ Dialog {
                     boundsBehavior: Flickable.StopAtBounds
                     model: root.rows
                     spacing: 0
+                    // A row carries ten SelectableText cells. Without reuse a
+                    // wheel step destroyed and rebuilt a screen edge worth of
+                    // TextEdits (and, before the lazy menu, their popups),
+                    // which is what made scrolling stutter. Keep a screen of
+                    // rows cached and recycle the delegates instead.
+                    reuseItems: true
+                    cacheBuffer: 800
 
                     // One section per local calendar day. The row's own
                     // "MM-dd HH:mm" stays explicit because a round trip can

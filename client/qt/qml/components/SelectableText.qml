@@ -70,27 +70,45 @@ TextEdit {
         }
     }
 
+    /// The right-click menu is created on first use, not eagerly. Tables can
+    /// contain hundreds of SelectableText cells; an eagerly built Menu (a
+    /// popup plus two items) per cell was the dominant cost when a ListView
+    /// created delegates during a scroll. `Component.createObject` keeps the
+    /// menu parented to this item, so it is destroyed with the cell.
+    property var contextMenu: null
+
+    Component {
+        id: contextMenuComponent
+
+        Menu {
+            MenuItem {
+                text: qsTr("Copy")
+                enabled: root.selectedText.length > 0
+                onTriggered: root.copyAndNotify()
+            }
+            MenuItem {
+                text: qsTr("Select All")
+                onTriggered: root.selectAll()
+            }
+        }
+    }
+
+    function openContextMenu(x, y) {
+        if (null === root.contextMenu) {
+            root.contextMenu = contextMenuComponent.createObject(root)
+        }
+        if (root.contextMenu) {
+            root.contextMenu.popup(root, x, y)
+        }
+    }
+
     // Right-click opens the copy menu. The MouseArea accepts only the right
     // button, so left-button drags fall through to TextEdit for selection.
     MouseArea {
         anchors.fill: parent
         acceptedButtons: Qt.RightButton
         onClicked: function (mouse) {
-            contextMenu.popup(root, mouse.x, mouse.y)
-        }
-    }
-
-    Menu {
-        id: contextMenu
-
-        MenuItem {
-            text: qsTr("Copy")
-            enabled: root.selectedText.length > 0
-            onTriggered: root.copyAndNotify()
-        }
-        MenuItem {
-            text: qsTr("Select All")
-            onTriggered: root.selectAll()
+            root.openContextMenu(mouse.x, mouse.y)
         }
     }
 }

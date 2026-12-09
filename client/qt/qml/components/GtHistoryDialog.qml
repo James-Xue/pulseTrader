@@ -256,8 +256,15 @@ Dialog {
             clip: true
             spacing: 4
             model: root.trips
+            // Ten SelectableText cells per trip; recycle delegates so the
+            // embedded GT ledger scrolls without rebuilding them.
+            reuseItems: true
+            cacheBuffer: 600
 
             delegate: Rectangle {
+                required property var modelData
+                required property int index
+
                 width: ListView.view.width
                 height: 34
                 radius: Style.radiusSmall

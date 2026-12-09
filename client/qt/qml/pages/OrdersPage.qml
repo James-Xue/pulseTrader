@@ -1153,6 +1153,12 @@ ColumnLayout {
                     anchors.fill: parent
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
+                    // Same ten-SelectableText row as the CFD history dialog;
+                    // recycle delegates and keep a screen of rows cached so a
+                    // wheel step reuses existing TextEdits instead of building
+                    // a new set at the viewport edge.
+                    reuseItems: true
+                    cacheBuffer: 800
 
                     // Group by local calendar day. Section headers make the
                     // per-day blocks obvious without leaving the table view,
@@ -1277,6 +1283,9 @@ ColumnLayout {
                     // in C++ by exchange_position_id, so a buy and its sell
                     // are one order; clicking expands the entry and exit legs.
                     delegate: Rectangle {
+                        required property var modelData
+                        required property int index
+
                         width: historyList.width
                         height: orderExpanded
                             ? 30 + order.legs.length * 24
