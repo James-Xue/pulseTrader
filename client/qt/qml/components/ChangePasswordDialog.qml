@@ -14,6 +14,11 @@ Dialog {
     property var account
     property string errorText: ""
 
+    /// Center in the window overlay, not in the declaring page. SettingsPage
+    /// is a Flickable whose content is much taller than the viewport, so
+    /// parent-height centering put this dialog off-screen.
+    parent: Overlay.overlay
+
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape

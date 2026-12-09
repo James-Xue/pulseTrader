@@ -21,6 +21,11 @@ Dialog {
 
     signal confirmed()
 
+    /// Center in the window overlay, not in the declaring page. Several
+    /// callers live inside a Flickable whose content is taller than the
+    /// viewport; parent-height centering then placed the dialog off-screen.
+    parent: Overlay.overlay
+
     modal: true
     focus: true
     closePolicy: Popup.CloseOnEscape
