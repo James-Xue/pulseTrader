@@ -51,9 +51,18 @@ Flickable {
             return
         }
         root.closeStatus = ""
+        // Snapshot only the fields the dialog and the request need: the
+        // positions model replaces its row objects on every poll, and the
+        // confirmation must not depend on the delegate's model wrapper.
         root.pendingClose = {
             controller: controller,
-            position: position,
+            position: {
+                position_id: position.position_id,
+                symbol: position.symbol,
+                side: position.side,
+                quantity: position.quantity,
+                unrealized_pnl: position.unrealized_pnl
+            },
             accountTitle: accountTitle,
             accountTone: accountTone
         }
