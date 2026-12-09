@@ -229,24 +229,19 @@ bool Runtime::start(const Options &options, ControlCaller caller)
 void Runtime::stop()
 {
     std::thread *thread = nullptr;
+    bool wasRunning = false;
     {
         std::lock_guard lock(m_impl->mutex);
 
-        if (!m_impl->running.load(std::memory_order_acquire))
-        {
-            // A start() that failed before the thread existed still needs its
-            // active-pointer claim released.
-            if (g_activeRuntime.load(std::memory_order_acquire) == this && !m_impl->thread.joinable())
-            {
-                g_activeRuntime.store(nullptr, std::memory_order_release);
-            }
-            return;
-        }
-
         m_impl->stopRequested.store(true, std::memory_order_release);
         thread = &m_impl->thread;
+        wasRunning = m_impl->running.load(std::memory_order_acquire);
     }
 
+    // Join whenever a thread exists, even if it has already finished: a
+    // joinable std::thread destroyed without join() terminates the process.
+    // This is the self-exit path (a Python error ends the bootstrap before
+    // anyone calls stop()).
     if (thread->joinable())
     {
         if (thread->get_id() == std::this_thread::get_id())
@@ -254,6 +249,10 @@ void Runtime::stop()
             // stop() from inside the interpreter thread (should not happen):
             // detaching is the only safe option.
             thread->detach();
+        }
+        else if (!wasRunning)
+        {
+            thread->join();
         }
         else
         {
