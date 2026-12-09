@@ -711,6 +711,44 @@ struct SimAccountConfig
     PaperConfig paper;
 };
 
+/// [gt] — embedded GT Python runtime (single-process client, P4).
+///
+/// One isolated CPython 3.14 interpreter hosts the team runner and the XAU
+/// pack executor on their own threads. They reach the engine through the
+/// in-process MethodRegistry, never a socket, and the P4 safety rule pins
+/// them to the simulated account: `stack` must be "sim" and [sim_account]
+/// must be enabled.
+struct GtConfig
+{
+    /// Master switch. A build without PULSE_ENABLE_GT logs a warning and
+    /// continues without the runtime.
+    bool enabled = false;
+
+    /// Vendored runtime directory (contains gt_runtime.py and app/).
+    std::string root;
+
+    /// Python installation prefix; empty uses the CMake-detected default.
+    std::string python_home;
+
+    /// Account book the runtime targets. P4 only accepts "sim".
+    std::string stack = "sim";
+
+    /// Team runner (app.team.leader.TeamLeader hosted by app.runner.Runner).
+    bool team_enabled = true;
+    std::string team_config;    ///< config/team.paper.json
+    std::string ledger_path;    ///< data/pt_ledger-paper.db
+    std::string risk_state_path;///< data/team-risk-state.json
+    double team_fee_bp = 3.85;  ///< estimated fee when the engine reports none
+
+    /// XAU pack executor (consumes the pack's JSON signal files).
+    bool xau_pack_enabled = true;
+    std::string xau_pack_config;///< config/xau_pack.json
+    std::string control_file;   ///< data/xau_pack/control.json
+    std::string state_file;     ///< data/xau_pack/state.json
+    std::string sim_data_dir;   ///< data/xau_pack/sim_data
+    std::string log_dir;        ///< <runtime>/logs/gt
+};
+
 struct PulseConfig
 {
     ExchangeConfig exchange;
@@ -729,6 +767,7 @@ struct PulseConfig
     ExecutionConfig execution;          ///< [execution] markets wired without a strategy.
     PaperConfig paper;                  ///< [paper] in-process simulated venue (2026-11-25).
     SimAccountConfig sim_account;       ///< [sim_account] co-hosted simulated account (2026-12-07).
+    GtConfig gt;                        ///< [gt] embedded GT Python runtime (2026-12-09 P4).
     std::vector<std::string> symbols; ///< Symbols to trade, e.g. {"BTC_USDT"}.
     /// Extra symbols to stream in the ACTIVE market only (watchlist). They are
     /// unioned into that market's feed subscriptions but create no strategy

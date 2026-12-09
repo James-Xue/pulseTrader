@@ -33,6 +33,9 @@ option(PULSE_BUILD_QT_CLIENT "Build the Qt 6 client under client/qt" OFF)
 # packages. Intended for Windows machines with CMake + MSVC + Qt only; CURL and
 # OpenSSL still need prebuilt binaries (see cmake/DependenciesFetch.cmake).
 option(PULSE_USE_FETCHCONTENT "Fetch dependencies instead of using system packages" OFF)
+# P4: embed CPython 3.14 and the vendored GT runtime in the engine/client
+# process. OFF keeps the engine Python-free and the configure path unchanged.
+option(PULSE_ENABLE_GT "Embed the GT CPython runtime (requires python3-embed)" OFF)
 
 # ---------------------------------------------------------------------------
 # Compiler flags
@@ -70,6 +73,24 @@ endif()
 
 find_package(CURL          REQUIRED)
 find_package(OpenSSL       REQUIRED)
+
+# P4: embedded GT runtime. Python3::Python is a shared library target; link it
+# PUBLIC from pulse::gt so the final executable records the runtime dependency.
+# The interpreter's base prefix is baked in as the default PyConfig home; the
+# engine may override it through [gt].python_home.
+if(PULSE_ENABLE_GT)
+    find_package(Python3 3.14 REQUIRED COMPONENTS Interpreter Development.Embed)
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" -c "import sys; print(sys.base_prefix)"
+        OUTPUT_VARIABLE PULSE_GT_PYTHON_HOME
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _pulse_python_prefix_result)
+    if(NOT _pulse_python_prefix_result EQUAL 0 OR PULSE_GT_PYTHON_HOME STREQUAL "")
+        message(FATAL_ERROR
+            "Could not determine the Python base prefix from ${Python3_EXECUTABLE}")
+    endif()
+    message(STATUS "GT runtime: Python ${Python3_VERSION} at ${PULSE_GT_PYTHON_HOME}")
+endif()
 
 if(PULSE_BUILD_TESTS)
     if(NOT PULSE_USE_FETCHCONTENT)

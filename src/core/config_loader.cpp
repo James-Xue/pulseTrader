@@ -1498,6 +1498,161 @@ PulseError parseSimAccount(const toml::value &root, SimAccountConfig &out)
     return {};
 }
 
+// ---------------------------------------------------------------------------
+// parseGt — [gt] embedded GT Python runtime (P4, 2026-12-09)
+//
+// Same fail-closed rule as [sim_account]: a typo must not silently disable
+// the runtime the operator believes is trading. An ABSENT key keeps the
+// default; a PRESENT key of the wrong TOML type is a hard error.
+// ---------------------------------------------------------------------------
+template <typename T>
+PulseError readGtScalar(const toml::value &table, const char *key, T &out)
+{
+    if (!table.contains(key))
+    {
+        return {};
+    }
+
+    try
+    {
+        out = toml::get<T>(table.at(key));
+    }
+    catch (const toml::type_error &)
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           std::string("[gt] ") + key
+                               + " has the wrong TOML type" };
+    }
+
+    return {};
+}
+
+PulseError readGtNumber(const toml::value &table, const char *key, double &out)
+{
+    if (!table.contains(key))
+    {
+        return {};
+    }
+
+    const auto &value = table.at(key);
+
+    try
+    {
+        out = toml::get<double>(value);
+        return {};
+    }
+    catch (const toml::type_error &)
+    {
+    }
+
+    try
+    {
+        out = static_cast<double>(toml::get<std::int64_t>(value));
+        return {};
+    }
+    catch (const toml::type_error &)
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           std::string("[gt] ") + key + " must be a number" };
+    }
+}
+
+PulseError parseGt(const toml::value &root, GtConfig &out)
+{
+    if (!root.contains("gt"))
+    {
+        return {};
+    }
+
+    const auto &sec = root.at("gt");
+
+    if (!sec.is_table())
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           "[gt] must be a table" };
+    }
+
+    // Unknown keys are refused: "team_enabeld = false" silently leaving the
+    // team armed is exactly the failure mode this section must not allow.
+    static const std::set<std::string> kAllowed{
+        "enabled",
+        "root",
+        "python_home",
+        "stack",
+        "team_enabled",
+        "team_config",
+        "ledger_path",
+        "risk_state_path",
+        "team_fee_bp",
+        "xau_pack_enabled",
+        "xau_pack_config",
+        "control_file",
+        "state_file",
+        "sim_data_dir",
+        "log_dir",
+    };
+
+    for (const auto &entry : sec.as_table())
+    {
+        if (0 == kAllowed.count(entry.first))
+        {
+            return PulseError{ ErrorCode::ConfigInvalidValue,
+                               "[gt] unknown key '" + entry.first
+                                   + "' (a typo here must not silently "
+                                     "disable the embedded runtime)" };
+        }
+    }
+
+    PulseError err;
+
+    err = readGtScalar(sec, "enabled", out.enabled);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "root", out.root);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "python_home", out.python_home);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "stack", out.stack);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "team_enabled", out.team_enabled);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "team_config", out.team_config);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "ledger_path", out.ledger_path);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "risk_state_path", out.risk_state_path);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtNumber(sec, "team_fee_bp", out.team_fee_bp);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "xau_pack_enabled", out.xau_pack_enabled);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "xau_pack_config", out.xau_pack_config);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "control_file", out.control_file);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "state_file", out.state_file);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "sim_data_dir", out.sim_data_dir);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    err = readGtScalar(sec, "log_dir", out.log_dir);
+    if (ErrorCode::Ok != err.code) { return err; }
+
+    return {};
+}
+
 PulseError parseSqlite(const toml::value &root, SqliteConfig &out)
 {
     if (!root.contains("sqlite"))
@@ -1849,6 +2004,13 @@ Result<PulseConfig> loadConfigFile(const std::filesystem::path &path)
     }
 
     err = parseSimAccount(root, cfg.sim_account);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = parseGt(root, cfg.gt);
 
     if (ErrorCode::Ok != err.code)
     {

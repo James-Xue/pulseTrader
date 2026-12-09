@@ -354,6 +354,68 @@ PulseError validateSimAccountConfig(const PulseConfig &cfg)
     return {};
 }
 
+// ---------------------------------------------------------------------------
+// validateGtConfig — [gt] embedded GT Python runtime (P4)
+//
+// P4 is deliberately SIM-ONLY: the runtime hosts strategies that place
+// orders on their own, so a live target would turn every client launch into
+// an unattended live strategy host. The validator refuses "live" here; a
+// future phase that wants live embedding must make that an explicit,
+// reviewed change rather than a config typo.
+// ---------------------------------------------------------------------------
+PulseError validateGtConfig(const PulseConfig &cfg)
+{
+    const auto &gt = cfg.gt;
+
+    if (!gt.enabled)
+    {
+        return {};
+    }
+
+    if (gt.root.empty())
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[gt].root must not be empty when [gt] is enabled" };
+    }
+
+    if ("sim" != gt.stack)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[gt].stack must be \"sim\" (P4 embeds the runtime "
+                           "against the simulated account only)" };
+    }
+
+    if (!cfg.sim_account.enabled)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[gt] requires [sim_account] to be enabled" };
+    }
+
+    if (gt.team_enabled && gt.team_config.empty())
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[gt].team_config must not be empty when "
+                           "team_enabled is true" };
+    }
+
+    if (gt.xau_pack_enabled && gt.xau_pack_config.empty())
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[gt].xau_pack_config must not be empty when "
+                           "xau_pack_enabled is true" };
+    }
+
+    if (gt.team_enabled && gt.ledger_path.empty())
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[gt].ledger_path must not be empty when "
+                           "team_enabled is true (the team ledger must be "
+                           "explicit, never relative to the client CWD)" };
+    }
+
+    return {};
+}
+
 } // namespace
 
 PulseError validateConfig(const PulseConfig &cfg)
@@ -429,6 +491,19 @@ PulseError validateConfig(const PulseConfig &cfg)
         if (ErrorCode::Ok != sim_err.code)
         {
             return sim_err;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2c. Embedded GT runtime ([gt])
+    // -----------------------------------------------------------------------
+    if (cfg.gt.enabled)
+    {
+        const PulseError gt_err = validateGtConfig(cfg);
+
+        if (ErrorCode::Ok != gt_err.code)
+        {
+            return gt_err;
         }
     }
 

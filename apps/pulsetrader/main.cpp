@@ -70,6 +70,10 @@
 #include "embedded_api.hpp"
 #endif
 
+#ifdef PULSE_ENABLE_GT
+#include "gt/GtRuntime.hpp"
+#endif
+
 #include <fmt/ranges.h>
 
 
@@ -102,6 +106,7 @@ class SignalRecorder;
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Console I/O split: POSIX uses poll()/read()/isatty(); Windows waits on the
@@ -1837,11 +1842,9 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // and the live engine keeps running — availability of the real account
     // outranks the simulation.
     std::unique_ptr<pulse::control::SimAccountRuntime> sim_runtime;
-#ifdef PULSE_EMBEDDED
-    // Must outlive the callback: the client stores this pointer for the whole
-    // engine lifetime, so it cannot be a block-local in the branch below.
-    std::optional<pulse::control::MethodRegistry> embedded_sim_registry;
-#endif
+    // Built whenever the sim stack is up: the embedded client dispatches UI
+    // calls through it, and the embedded GT runtime (P4) targets it too.
+    std::optional<pulse::control::MethodRegistry> sim_control_registry;
     if (cfg.sim_account.enabled)
     {
         sim_runtime =
@@ -1856,19 +1859,23 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                           "unaffected");
             sim_runtime.reset();
         }
-#ifdef PULSE_EMBEDDED
-        else if (embedded && g_embedded_stack_ready)
+        else
         {
             // The sim stack has its own EngineServices; build the same
             // MethodRegistry the 8082 socket would serve. The registry lives
             // in runTrade() scope, i.e. exactly as long as the engine.
-            embedded_sim_registry =
+            sim_control_registry =
                 pulse::control::makeMethodRegistry(*sim_runtime->services());
-            g_embedded_stack_ready(
-                { static_cast<std::uint16_t>(sim_runtime->port()),
-                  sim_runtime->services(), &*embedded_sim_registry, true });
-        }
+#ifdef PULSE_EMBEDDED
+            if (embedded && g_embedded_stack_ready)
+            {
+                g_embedded_stack_ready(
+                    { static_cast<std::uint16_t>(sim_runtime->port()),
+                      sim_runtime->services(), &*sim_control_registry, true,
+                      sim_runtime->server() });
+            }
 #endif
+        }
     }
 
     // L7 protective exits (audit B1): engine-side stop-loss / take-profit
@@ -2154,17 +2161,6 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // The registry is copied into the server; the local copy is used by
     // the embedded REPL (both dispatch to the same EngineServices).
     auto control_registry = pulse::control::makeMethodRegistry(services);
-#ifdef PULSE_EMBEDDED
-    if (embedded && g_embedded_stack_ready)
-    {
-        // The client keeps a pointer to these two objects for the engine's
-        // whole lifetime and dispatches control methods into the registry
-        // from a worker thread. Both outlive every request by construction.
-        g_embedded_stack_ready(
-            { static_cast<std::uint16_t>(cfg.control.port), &services,
-              &control_registry, false });
-    }
-#endif
     std::unique_ptr<pulse::control::JsonRpcServer> control_server;
     if (cfg.control.enabled)
     {
@@ -2209,6 +2205,20 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                            "process can still drive the engine");
         }
     }
+
+#ifdef PULSE_EMBEDDED
+    if (embedded && g_embedded_stack_ready)
+    {
+        // Published AFTER the server exists: the client keeps pointers to
+        // services, registry and server for the engine's whole lifetime and
+        // dispatches control methods from a worker thread. All three outlive
+        // every request by construction; the server pointer is the
+        // registration point for in-process push observers (P4 GT runtime).
+        g_embedded_stack_ready(
+            { static_cast<std::uint16_t>(cfg.control.port), &services,
+              &control_registry, false, control_server.get() });
+    }
+#endif
 
     // Push CLOSED klines to external strategy runtimes subscribed over the
     // control socket (subscribe_market). The listener runs on the feed I/O
@@ -2298,6 +2308,141 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                     "order.update", event);
             });
     }
+
+#ifdef PULSE_ENABLE_GT
+    // ------------------------------------------------------------------
+    // 11c. Embedded GT runtime ([gt], P4)
+    // ------------------------------------------------------------------
+    // One isolated CPython interpreter on its own thread hosts the team
+    // runner and the XAU pack executor. They call the MethodRegistry through
+    // the _ptbridge builtin module instead of a socket; closed bars and order
+    // events reach them through push observers registered on each stack's
+    // control server. The interpreter thread is started before the feeds so
+    // its warm-up get_market() calls race the feed start exactly like an
+    // external client's would.
+    //
+    // P4 is SIM-ONLY by validation: [gt].stack must be "sim" and
+    // [sim_account] must be enabled.
+    std::unique_ptr<pulse::gt::Runtime> gt_runtime;
+    std::vector<std::pair<pulse::control::JsonRpcServer *, std::uint64_t>>
+        gt_observers;
+
+    if (cfg.gt.enabled)
+    {
+        if (!sim_control_registry || !sim_runtime)
+        {
+            log->error("[GT] [gt] is enabled but the simulated account is "
+                       "not running; embedded GT runtime skipped");
+        }
+        else
+        {
+            gt_runtime = std::make_unique<pulse::gt::Runtime>();
+
+            nlohmann::json gt_config;
+            gt_config["stack"] = cfg.gt.stack;
+            gt_config["log_dir"] = cfg.gt.log_dir;
+            gt_config["team"] = {
+                { "enabled", cfg.gt.team_enabled },
+                { "config_path", cfg.gt.team_config },
+                { "ledger_path", cfg.gt.ledger_path },
+                { "risk_state_path", cfg.gt.risk_state_path },
+                { "fee_bp", cfg.gt.team_fee_bp },
+            };
+            gt_config["xau_pack"] = {
+                { "enabled", cfg.gt.xau_pack_enabled },
+                { "config_path", cfg.gt.xau_pack_config },
+                { "control_file", cfg.gt.control_file },
+                { "state_file", cfg.gt.state_file },
+                { "sim_data_dir", cfg.gt.sim_data_dir },
+            };
+
+            // The caller passes the JSON params through unchanged: the GT
+            // transport is a drop-in replacement for the socket client, not a
+            // new method surface.
+            pulse::gt::Runtime::ControlCaller gt_caller =
+                [&control_registry, &sim_control_registry](
+                    const std::string &stack, const std::string &method,
+                    const nlohmann::json &params) -> pulse::control::RpcResult
+            {
+                const pulse::control::MethodRegistry *registry =
+                    ("sim" == stack) ? &*sim_control_registry
+                                     : &control_registry;
+                const auto handler = registry->find(method);
+
+                if (registry->end() == handler)
+                {
+                    return pulse::PulseError{
+                        pulse::ErrorCode::ControlMethodNotFound,
+                        "method not found: " + method };
+                }
+
+                try
+                {
+                    return handler->second(params);
+                }
+                catch (const std::exception &exception)
+                {
+                    return pulse::PulseError{
+                        pulse::ErrorCode::ControlProtocolError,
+                        exception.what() };
+                }
+            };
+
+            // Push observers receive the exact notification lines socket
+            // subscribers get. postPushLine() only enqueues into a bounded
+            // queue, so the market-data/order threads never wait on Python.
+            if (control_server)
+            {
+                gt_observers.emplace_back(
+                    control_server.get(),
+                    control_server->addPushObserver(
+                        [runtime = gt_runtime.get()](const std::string &line)
+                        { runtime->postPushLine("live", line); }));
+            }
+
+            if (sim_runtime->server())
+            {
+                gt_observers.emplace_back(
+                    sim_runtime->server(),
+                    sim_runtime->server()->addPushObserver(
+                        [runtime = gt_runtime.get()](const std::string &line)
+                        { runtime->postPushLine("sim", line); }));
+            }
+
+            pulse::gt::Options gt_options;
+            gt_options.pythonRoot = cfg.gt.root;
+            gt_options.pythonHome = cfg.gt.python_home;
+            gt_options.configJson = gt_config.dump();
+
+            if (!gt_runtime->start(gt_options, std::move(gt_caller)))
+            {
+                log->error("[GT] embedded runtime failed to start: {}",
+                           gt_runtime->lastError());
+
+                // Drop the observers before the runtime object dies: they
+                // capture its address and a publish could otherwise race the
+                // reset.
+                for (auto &[server, id] : gt_observers)
+                {
+                    server->removePushObserver(id);
+                }
+                gt_observers.clear();
+                gt_runtime.reset();
+            }
+            else
+            {
+                log->info("[GT] embedded runtime starting (stack={}, root={})",
+                          cfg.gt.stack, cfg.gt.root);
+            }
+        }
+    }
+#else
+    if (cfg.gt.enabled)
+    {
+        log->warn("[GT] [gt] enabled but this build was configured with "
+                  "PULSE_ENABLE_GT=OFF; the runtime is not embedded");
+    }
+#endif
 
     // ------------------------------------------------------------------
     // 12. Signal handler — SIGINT / SIGTERM
@@ -2728,6 +2873,25 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // ------------------------------------------------------------------
     log->info("──────────────────────────────────────────────────");
     log->info("Shutdown signal received. Stopping trading engine...");
+
+#ifdef PULSE_ENABLE_GT
+    // The GT runtime stops FIRST. stop() joins the interpreter thread
+    // (bounded); the bootstrap joins its Python threads before returning, so
+    // no Python code can touch a service that is about to die. Observers are
+    // removed while both control servers are still alive.
+    if (gt_runtime)
+    {
+        gt_runtime->stop();
+
+        for (auto &[server, id] : gt_observers)
+        {
+            server->removePushObserver(id);
+        }
+        gt_observers.clear();
+        gt_runtime.reset();
+        log->info("[GT] embedded runtime stopped");
+    }
+#endif
 
     // The sim stack shuts down FIRST: its tick/feed/RPC threads join and its
     // final ledger snapshot is written while the logger is still alive.

@@ -2,6 +2,8 @@
 
 #include "pack/PackControl.hpp"
 
+#include "pack/PackPaths.hpp"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -18,22 +20,12 @@ namespace pulse::client
 namespace
 {
 
-/// Default location of the gold-trader-mind workspace. The two repositories
-/// are siblings under ~/1_Code; the environment variable wins for a relocated
-/// checkout.
+/// Default location of the gold-trader-mind workspace. The resolver lives in
+/// PackPaths.hpp so EngineLauncher's generated [gt] section points at the
+/// same control file.
 QString defaultControlPath()
 {
-    const QString override =
-        qEnvironmentVariable("PULSE_XAU_PACK_CONTROL").trimmed();
-
-    if (!override.isEmpty())
-    {
-        return override;
-    }
-
-    return QDir::home().filePath(
-        QStringLiteral("1_Code/11_gold-trader-mind/data/xau_pack/"
-                       "control.json"));
+    return pulse::client::pack_paths::controlPath();
 }
 
 } // namespace

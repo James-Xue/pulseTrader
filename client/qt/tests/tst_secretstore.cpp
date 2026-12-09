@@ -24,6 +24,7 @@ private slots:
     void configMainnet();
     void configTestnetForcesFutures();
     void configEscapesSecret();
+    void configEmbedsGtRuntime();
 
 private:
     static QJsonObject samplePayload();
@@ -205,6 +206,50 @@ void TestSecretStore::configEscapesSecret()
         QString(), QString(), 8081, QStringLiteral("/tmp/rt"));
 
     QVERIFY(config.contains(QStringLiteral("apiSecret = \"sec\\\"ret\\\\x\"")));
+}
+
+void TestSecretStore::configEmbedsGtRuntime()
+{
+#ifdef PULSE_EMBEDDED_GT
+    // A profile with a repository root carries the embedded GT runtime. It is
+    // emitted next to [sim_account] and pinned to the SIM stack.
+    const QString config = EngineLauncher::buildConfig(
+        QStringLiteral("KEY"), QStringLiteral("SECRET"),
+        QStringLiteral("mainnet"), QStringLiteral("cfd"), QString(),
+        QStringLiteral("XAUUSD"), 8081, QStringLiteral("/tmp/rt"),
+        QStringLiteral("/repo"));
+
+    QVERIFY(config.contains(QStringLiteral("[gt]")));
+    QVERIFY(config.contains(QStringLiteral("enabled = true")));
+    QVERIFY(config.contains(QStringLiteral("stack = \"sim\"")));
+    QVERIFY(config.contains(QStringLiteral("root = \"/repo/gt\"")));
+    QVERIFY(config.contains(QStringLiteral("team_config = ")));
+    QVERIFY(config.contains(QStringLiteral("xau_pack_config = ")));
+    QVERIFY(config.contains(QStringLiteral("control_file = ")));
+
+    // Without a repository root there is no [sim_account] block, so GT must
+    // not be emitted either (the validator requires the sim stack).
+    const QString noRoot = EngineLauncher::buildConfig(
+        QStringLiteral("KEY"), QStringLiteral("SECRET"),
+        QStringLiteral("mainnet"), QStringLiteral("cfd"), QString(),
+        QStringLiteral("XAUUSD"), 8081, QStringLiteral("/tmp/rt"));
+
+    QVERIFY(!noRoot.contains(QStringLiteral("[gt]")));
+
+    // The migration kill-switch keeps the section but disables the runtime.
+    qputenv("PULSE_GT_DISABLE", "1");
+    const QString disabled = EngineLauncher::buildConfig(
+        QStringLiteral("KEY"), QStringLiteral("SECRET"),
+        QStringLiteral("mainnet"), QStringLiteral("cfd"), QString(),
+        QStringLiteral("XAUUSD"), 8081, QStringLiteral("/tmp/rt"),
+        QStringLiteral("/repo"));
+    qunsetenv("PULSE_GT_DISABLE");
+
+    QVERIFY(disabled.contains(QStringLiteral("[gt]")));
+    QVERIFY(disabled.contains(QStringLiteral("enabled = false")));
+#else
+    QSKIP("This build does not link the embedded GT runtime");
+#endif
 }
 
 QTEST_MAIN(TestSecretStore)

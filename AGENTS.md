@@ -38,7 +38,17 @@ ctest --test-dir build --output-on-failure
 
 # Optional features
 cmake -B build -S . -DPULSE_ENABLE_SQLITE=ON
+
+# Embedded GT Python runtime (P4): hosts the team runner + XAU pack executor
+# inside the engine process. Requires python3-embed >= 3.14.
+cmake -B build_gt -S . -DPULSE_ENABLE_GT=ON -DPULSE_ENABLE_SQLITE=ON
 ```
+
+The embedded GT runtime is configured by the `[gt]` TOML section and is
+SIM-ONLY (`[gt].stack = "sim"` plus `[sim_account] enabled`); see
+[docs/single-process-client.md](docs/single-process-client.md) P4. Its Python
+sources are vendored under `gt/` and refreshed with `gt/sync-gt-runtime.sh`;
+the strategy research tree stays in `11_gold-trader-mind`.
 
 Dependencies are managed by **vcpkg** (preferred) or **apt + vendored `third_party/`** (Linux alternative). On Linux, websocketpp is vendored in `third_party/`; do NOT add it to `vcpkg.json` if building without vcpkg.
 

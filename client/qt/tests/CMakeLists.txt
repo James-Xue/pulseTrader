@@ -21,6 +21,9 @@ qt_add_executable(tst_secretstore
     tst_secretstore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/security/SecretStore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/engine/EngineLauncher.cpp
+    # EngineLauncher::stop() references EmbeddedEngine; without the standalone
+    # client definition this file compiles the stub branch (available=false).
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/engine/EmbeddedEngine.cpp
 )
 
 set_target_properties(tst_secretstore PROPERTIES AUTOMOC ON)
@@ -30,6 +33,12 @@ target_include_directories(tst_secretstore PRIVATE
 
 target_link_libraries(tst_secretstore PRIVATE
     Qt6::Test Qt6::Core Qt6::Qml OpenSSL::Crypto)
+
+# P4: EngineLauncher emits the [gt] section only when the client links the
+# embedded GT runtime. Mirror that definition so the config test sees it.
+if(TARGET pulse::gt)
+    target_compile_definitions(tst_secretstore PRIVATE PULSE_EMBEDDED_GT=1)
+endif()
 
 add_test(NAME secretstore COMMAND tst_secretstore)
 

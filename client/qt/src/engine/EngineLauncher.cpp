@@ -1,6 +1,7 @@
 #include "engine/EngineLauncher.hpp"
 
 #include "engine/EmbeddedEngine.hpp"
+#include "pack/PackPaths.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -367,6 +368,62 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
             << "\n[sim_account.price_tick]\n"
             << "XAUUSD = 0.01\n";
     }
+
+#ifdef PULSE_EMBEDDED_GT
+    // 8. Embedded GT runtime (P4). Emitted only when this client links
+    //    pulse::gt; a plain client build leaves the engine Python-free. All
+    //    paths are absolute: the engine's working directory must never decide
+    //    where the team ledger, the pack state or the signal directory live.
+    if (!simRepoRoot.isEmpty())
+    {
+        const QString gtMind = pack_paths::gtMindRoot();
+        const QString gtRuntime = pack_paths::gtRuntimeRoot(simRepoRoot);
+        const QString gtData = QDir(gtMind).filePath(QStringLiteral("data"));
+        const QString packData =
+            QDir(gtData).filePath(QStringLiteral("xau_pack"));
+
+        // Emergency switch for the migration period: an externally started
+        // GT runner must not trade beside the embedded one. PULSE_GT_DISABLE=1
+        // leaves the section present but disabled so the engine logs the
+        // decision instead of silently inferring it.
+        const bool gtEnabled = qEnvironmentVariableIsEmpty("PULSE_GT_DISABLE");
+
+        out << "\n[gt]\n"
+            << "enabled = " << (gtEnabled ? "true" : "false") << "\n"
+            << "root = \"" << tomlString(gtRuntime) << "\"\n"
+            << "stack = \"sim\"\n"
+            << "team_config = \""
+            << tomlString(QDir(gtMind).filePath(
+                   QStringLiteral("config/team.paper.json")))
+            << "\"\n"
+            << "ledger_path = \""
+            << tomlString(QDir(gtData).filePath(
+                   QStringLiteral("pt_ledger-paper.db")))
+            << "\"\n"
+            << "risk_state_path = \""
+            << tomlString(QDir(gtData).filePath(
+                   QStringLiteral("team-risk-state.json")))
+            << "\"\n"
+            << "team_fee_bp = 3.85\n"
+            << "xau_pack_config = \""
+            << tomlString(QDir(gtMind).filePath(
+                   QStringLiteral("config/xau_pack.json")))
+            << "\"\n"
+            << "control_file = \""
+            << tomlString(pack_paths::controlPath()) << "\"\n"
+            << "state_file = \""
+            << tomlString(QDir(packData).filePath(
+                   QStringLiteral("state.json")))
+            << "\"\n"
+            << "sim_data_dir = \""
+            << tomlString(QDir(packData).filePath(
+                   QStringLiteral("sim_data")))
+            << "\"\n"
+            << "log_dir = \""
+            << tomlString(runtimeDir + QStringLiteral("/logs/gt"))
+            << "\"\n";
+    }
+#endif
 
     out.flush();
     return config;

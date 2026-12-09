@@ -1,0 +1,55 @@
+{
+  "schema": "gt.xau_pack/1",
+  "symbol": "XAUUSD",
+  "lots": 0.01,
+  "leverage": 1000,
+  "sim": {"host": "127.0.0.1", "port": 8082},
+  "real": {"host": "127.0.0.1", "port": 8081},
+  "toggles": {"reverse": false, "sync_real": false},
+  "control_file": "data/xau_pack/control.json",
+  "state_file": "data/xau_pack/state.json",
+  "sim_data_dir": "data/xau_pack/sim_data",
+  "xau_data_dir": "data/xau_pack/xau_data",
+  "log_dir": "data/xau_pack/logs",
+  "work_dir": "vendor/xau_strategy_pack_v1/code",
+  "poll_interval_ms": 500,
+  "max_mark_age_ms": 5000,
+  "http_proxy": "http://127.0.0.1:7897",
+  "queue_router": {
+    "script": "xau_signal_queue.py",
+    "args": ["--loop"],
+    "enabled": true
+  },
+  "strategies": {
+    "v10_1m": {
+      "script": "xau_model_fast.py",
+      "args": ["--loop", "--strategy-id", "v10_1m", "--signal-queue"],
+      "enabled": true
+    },
+    "v10_5m": {
+      "script": "xau_model_runner.py",
+      "args": ["--loop", "--strategy-id", "v10_5m"],
+      "enabled": true
+    },
+    "struct_st": {
+      "script": "xau_fp_struct.py",
+      "args": ["--loop"],
+      "enabled": true
+    },
+    "struct_st_v2": {
+      "script": "xau_fp_struct_v2.py",
+      "args": ["--loop"],
+      "enabled": false
+    },
+    "trail20": {
+      "script": "xau_fp_trail20.py",
+      "args": ["--loop"],
+      "enabled": false
+    },
+    "breakout": {
+      "script": "xau_breakout_hunter.py",
+      "args": ["--loop"],
+      "enabled": false
+    }
+  }
+}

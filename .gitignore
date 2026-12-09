@@ -118,3 +118,6 @@ __pycache__/
 
 # Combined single-process build tree
 build_single/
+
+# P4: build tree with the embedded GT runtime enabled
+build_gt/

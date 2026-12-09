@@ -148,6 +148,13 @@ if(TARGET pulse::engine_embedded)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../apps/pulsetrader)
 endif()
 
+# P4: the engine itself hosts the embedded GT runtime when [gt] is enabled.
+# The client only needs to know whether the generated profile should include
+# the [gt] section; Python stays entirely on the engine thread.
+if(TARGET pulse::gt)
+    target_compile_definitions(pulseTraderQt PRIVATE PULSE_EMBEDDED_GT=1)
+endif()
+
 set_target_properties(pulseTraderQt PROPERTIES
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE TRUE

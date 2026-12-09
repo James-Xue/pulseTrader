@@ -1,0 +1,914 @@
+"""TeamLeader — the orchestrator that owns capital, arbitration and risk.
+
+The runner loads this object as its single :class:`StrategyBase`; the leader
+then hosts every member. See ``docs/trader-team.md``.
+
+Hard rules encoded here:
+
+1. Members never place orders — they return :class:`Intent`.
+2. The leader approves in a fixed order (geometry → risk → concurrency →
+   budget → net exposure) so a rejection reason is always unambiguous.
+3. The engine's account-level gates remain authoritative: an engine veto is
+   recorded and the budget reservation is released, never retried blindly.
+4. Fills and positions are reconciled from the engine snapshot, not from
+   assumptions about the order response.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import logging
+import os
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+from ..indicators import SuperTrend
+from ..pt_control import Kline
+from ..strategies.base import StrategyBase
+from .budget import RESERVATION_TTL_MS, BudgetLedger
+from .guard import TeamPositionGuard
+from .member import MemberContext, MemberTrader
+from .model import Intent, MemberConfig, TeamConfig, TeamConfigError
+
+log = logging.getLogger("gt.runner")
+
+DEFAULT_CONFIG_PATH = "config/team.paper.json"
+
+#: XAUUSD CFD: 0.01 lot minimum, 100 oz per lot.
+LOT_STEP = 0.01
+
+#: Bars kept per symbol for the guard's 1m SuperTrend — the same window the
+#: engine itself retains (500 closed 1m bars).
+GUARD_HISTORY_BARS = 500
+
+
+def load_member_class(spec: str) -> type[MemberTrader]:
+    """Load ``module:Class`` (same convention as the runner's ``--strategy``)."""
+    module_name, _, attr = spec.partition(":")
+    module = importlib.import_module(module_name)
+    target = getattr(module, attr or "MEMBER")
+    if not isinstance(target, type):
+        raise TeamConfigError(f"{spec} does not resolve to a class")
+    return target
+
+
+class TeamLeader(StrategyBase):
+    """A StrategyBase that hosts independent member traders."""
+
+    def __init__(self, config_path: str | Path | None = None) -> None:
+        path = config_path or os.environ.get(
+            "GT_TEAM_CONFIG", DEFAULT_CONFIG_PATH
+        )
+        self.config = TeamConfig.from_file(path)
+        self._risk_state_path = (
+            Path(self.config.risk_state_file)
+            if self.config.risk_state_file
+            else None
+        )
+
+        self._members: dict[str, MemberTrader] = {}
+        self._configs: dict[str, MemberConfig] = {}
+        for member_cfg in self.config.enabled_members():
+            cls = load_member_class(member_cfg.strategy)
+            instance = cls(member_cfg.params)
+            if not isinstance(instance, MemberTrader):
+                raise TeamConfigError(
+                    f"{member_cfg.strategy} must subclass MemberTrader"
+                )
+            self._members[member_cfg.name] = instance
+            self._configs[member_cfg.name] = member_cfg
+
+        # StrategyBase contract with the runner.
+        self.name = self.config.name
+        self.symbols = sorted({m.symbol for m in self._members.values()})
+        markets = {m.market_type for m in self._members.values()}
+        if len(markets) != 1:
+            raise TeamConfigError(
+                f"members must share one market type, got {sorted(markets)}"
+            )
+        self.market_type = markets.pop()
+
+        # Contract multiplier for the runner's ledger math. XAUUSD CFD is 100
+        # ounces per 0.01 lot -> 100 per 1.0 lot; leaving this at the
+        # StrategyBase default (1.0) under-reported every round trip by 100x
+        # (engine -2.40 USD, ledger -0.024 USD; 2026-11-27). Fail loudly when
+        # the config has no volume for a member's symbol instead of silently
+        # falling back to 1.0.
+        for symbol in self.symbols:
+            if float(self.config.contract_volume.get(symbol, 0.0)) <= 0.0:
+                raise TeamConfigError(
+                    f"contract_volume[{symbol}] must be > 0"
+                )
+        self.quanto_multiplier = (
+            float(self.config.contract_volume[self.symbols[0]])
+            if self.symbols
+            else 1.0
+        )
+
+        self._budget = BudgetLedger(self.config)
+        self._seq = 0
+        self._paused = False
+        self._pause_reason = ""
+        self._member_pnl: dict[str, float] = {}
+        self._kill_done = False
+        self._pause_day: int = -1
+        #: Peak cumulative team PnL for the peak-drawdown brake.
+        self._peak_pnl: float = 0.0
+        self._last_bar_ms: dict[tuple[str, int], bool] = {}
+        #: Last close per symbol for the K-line spike gate.
+        self._last_close: dict[str, float] = {}
+        # Orders submitted on this bar whose position the runner's cached
+        # snapshot cannot show yet (it is polled every ~5 s). Each marker is
+        # (created_ms, notional, is_buy, symbol) so both the position caps and
+        # the net-exposure cap can count same-bar entries.
+        self._pending_opens: dict[str, tuple[int, float, bool, str]] = {}
+
+        # Leader-level dynamic stop (M2). Built only when the config enables
+        # it, so config/team.paper.json keeps the guard dormant by default.
+        # The leader owns the 1m bar history and the SuperTrend instance; the
+        # guard only ever sees the derived marks/readings and returns actions.
+        self._guard: TeamPositionGuard | None = None
+        self._guard_supertrend: SuperTrend | None = None
+        self._guard_bars: dict[str, deque[Any]] = {}
+        if self.config.guard.enabled:
+            self._guard_supertrend = SuperTrend(10, 3.0)
+            self._guard = TeamPositionGuard(
+                self.config.guard,
+                self.config.contract_volume,
+                supertrend=self._guard_supertrend,
+            )
+            self._guard_bars = {
+                symbol: deque(maxlen=GUARD_HISTORY_BARS)
+                for symbol in self.symbols
+            }
+
+        # Restore the persisted brake state last, after every default exists.
+        self._load_risk_state()
+
+    # ------------------------------------------------------------------
+    # StrategyBase hooks
+    # ------------------------------------------------------------------
+
+    def on_start(self, ctx: Any) -> None:
+        ctx.log(
+            "team %s started: %d member(s), capital %.2f USDT, mode=%s, "
+            "leverage=%.0fx",
+            self.name,
+            len(self._members),
+            self.config.capital_usdt,
+            self.config.net_exposure_mode,
+            self.config.leverage,
+        )
+        for name, member in self._members.items():
+            cfg = self._configs[name]
+            ctx.log(
+                "  member %-16s %s/%s budget=%.2f risk/trade=%.2f max_pos=%d "
+                "priority=%d",
+                name,
+                member.symbol,
+                member.market_type,
+                self._budget.budget(name),
+                cfg.risk_per_trade_usdt,
+                cfg.max_open_positions,
+                cfg.priority,
+            )
+        if self._guard is not None:
+            ctx.log(
+                "  guard: enabled hard_stop=%.2f breakeven=%.2f "
+                "st_buffer=%.2f peak_drawdown=%.2f (USD)",
+                self.config.guard.hard_stop_usd,
+                self.config.guard.breakeven_trigger_usd,
+                self.config.guard.supertrend_buffer_usd,
+                self.config.guard.peak_drawdown_usd,
+            )
+        empty = MemberContext(now_ms=0, positions=[], log=ctx.log)
+        for member in self._members.values():
+            try:
+                member.on_start(empty)
+            except Exception:  # pragma: no cover - defensive
+                ctx.log("member %s on_start failed", member.name, exc_info=True)
+
+        self._warmup(ctx)
+
+    def on_reconnect(self, ctx: Any) -> None:
+        """Rebuild stream-derived state after the socket was down.
+
+        Bars delivered while disconnected are lost, so member indicators and
+        candle aggregation are stale. Recreate every member from its config
+        and replay the engine buffer. The budget ledger deliberately survives:
+        it tracks money, and the venue — not this process — was authoritative
+        for the account while the link was down.
+        """
+        ctx.log(
+            "team %s reconnected: rebuilding %d member state(s) from the "
+            "engine buffer",
+            self.name,
+            len(self._members),
+        )
+        self._rebuild_members()
+        if self.config.guard.enabled:
+            self._guard_supertrend = SuperTrend(10, 3.0)
+            self._guard = TeamPositionGuard(
+                self.config.guard,
+                self.config.contract_volume,
+                supertrend=self._guard_supertrend,
+            )
+            self._guard_bars = {
+                symbol: deque(maxlen=GUARD_HISTORY_BARS)
+                for symbol in self.symbols
+            }
+        self._warmup(ctx)
+
+    def _rebuild_members(self) -> None:
+        """Replace every member instance with a freshly constructed one."""
+        rebuilt: dict[str, MemberTrader] = {}
+        for member_cfg in self.config.enabled_members():
+            cls = load_member_class(member_cfg.strategy)
+            instance = cls(member_cfg.params)
+            if not isinstance(instance, MemberTrader):
+                raise TeamConfigError(
+                    f"{member_cfg.strategy} must subclass MemberTrader"
+                )
+            rebuilt[member_cfg.name] = instance
+        self._members = rebuilt
+
+    def _warmup(self, ctx: Any) -> None:
+        """Seed every member from the engine's kline buffer.
+
+        The engine keeps the last 500 closed 1m bars per symbol, so a fresh
+        process does not have to wait ~11 minutes (M1) or ~15 hours (M3,
+        which needs 60 15m buckets) before it can evaluate. Warm-up only
+        updates indicators — members must not trade the history.
+        """
+        for symbol in self.symbols:
+            try:
+                snapshot = ctx.get_market(symbol, self.market_type, klines=500)
+            except Exception as exc:
+                ctx.log("warmup: get_market(%s) failed: %s", symbol, exc)
+                continue
+
+            rows = snapshot.get("klines") or []
+            bars: list[Kline] = []
+            for row in rows:
+                try:
+                    bars.append(
+                        Kline.from_params(
+                            {
+                                **row,
+                                "symbol": symbol,
+                                "market_type": self.market_type,
+                            }
+                        )
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
+            if not bars:
+                ctx.log("warmup: %s returned no klines", symbol)
+                continue
+
+            closed = sum(1 for b in bars if b.closed)
+            ctx.log(
+                "warmup: %s %d bar(s), %d closed (engine buffer)",
+                symbol,
+                len(bars),
+                closed,
+            )
+            # The guard's SuperTrend needs the same 1m history the members
+            # get; replay it here so the first live bar can already tighten.
+            self._seed_guard(symbol, bars)
+            for name, member in self._members.items():
+                if member.symbol != symbol:
+                    continue
+                try:
+                    member.warmup(bars)
+                except Exception:  # pragma: no cover - member isolation
+                    ctx.log("member %s warmup failed", name, exc_info=True)
+                    continue
+                ctx.log("  %s state: %s", name, member.state())
+
+    def on_bar(self, bar: Any, ctx: Any) -> None:
+        if not getattr(bar, "closed", False):
+            return
+
+        key = (bar.symbol, int(bar.open_time))
+        if self._last_bar_ms.get(key):
+            return  # the runner can redeliver; act once per bar
+        self._last_bar_ms[key] = True
+        if len(self._last_bar_ms) > 4096:
+            self._last_bar_ms.clear()
+            self._last_bar_ms[key] = True
+
+        # Feed and run the leader-level guard first: its marks and SuperTrend
+        # reading must reflect this closed bar before any exit decision. A
+        # close here is a position-level stop, not a new entry, so it is safe
+        # to act before the members see the bar.
+        self._feed_guard(bar)
+        self._run_guard(ctx, int(bar.close_time))
+
+        self._refresh_risk(ctx, int(bar.close_time))
+
+        positions = list(ctx.positions())
+        by_member = self._group_positions(positions)
+        self._reconcile(positions, ctx, now_ms=int(bar.close_time))
+
+        # A one-minute jump beyond the configured threshold is treated as bad
+        # data for ENTRY purposes only: the guard already ran, positions keep
+        # their exchange stops, and reconciliation above still happened.
+        if self._is_spike(bar):
+            ctx.log(
+                "SPIKE %s close=%.2f: member entries skipped this bar",
+                bar.symbol,
+                float(bar.close),
+            )
+            return
+
+        for name, member in self._members.items():
+            if member.symbol != bar.symbol:
+                continue
+            member_positions = by_member.get(name, [])
+            mctx = MemberContext(
+                now_ms=int(bar.close_time),
+                positions=member_positions,
+                log=ctx.log,
+                net_pnl_usdt=self._member_pnl.get(name, 0.0),
+                close_position=ctx.close_position,
+                modify_sl_tp=getattr(ctx, "modify_sl_tp", None),
+            )
+            try:
+                intent = member.on_bar(bar, mctx)
+            except Exception:  # pragma: no cover - member isolation
+                ctx.log("member %s on_bar failed", name, exc_info=True)
+                continue
+            if intent is not None:
+                self._approve(intent, name, bar, ctx)
+
+    def on_timer(self, ctx: Any) -> None:
+        positions = list(ctx.positions())
+        self._reconcile(positions, ctx, now_ms=self._now_ms())
+        # Between bars the guard still evaluates: the last mark (or the
+        # engine's own position mark) is enough to catch a hard stop / peak
+        # retrace without waiting for the next 1m close.
+        self._run_guard(ctx, self._now_ms())
+        self._refresh_risk(ctx)
+
+    def on_position(self, position: dict[str, Any], ctx: Any) -> None:
+        name = self._member_of(str(position.get("strategy_id") or ""))
+        member = self._members.get(name)
+        if member is None:
+            return
+        mctx = MemberContext(
+            now_ms=self._now_ms(),
+            positions=[position],
+            log=ctx.log,
+            net_pnl_usdt=self._member_pnl.get(name, 0.0),
+            close_position=ctx.close_position,
+            modify_sl_tp=getattr(ctx, "modify_sl_tp", None),
+        )
+        try:
+            member.on_position(position, mctx)
+        except Exception:  # pragma: no cover - member isolation
+            ctx.log("member %s on_position failed", name, exc_info=True)
+
+    def on_stop(self, ctx: Any) -> None:
+        for name, member in self._members.items():
+            try:
+                member.on_stop(
+                    MemberContext(now_ms=self._now_ms(), positions=[], log=ctx.log)
+                )
+            except Exception:  # pragma: no cover - defensive
+                ctx.log("member %s on_stop failed", name, exc_info=True)
+        ctx.log("team %s stopped", self.name)
+
+    # ------------------------------------------------------------------
+    # Approval chain
+    # ------------------------------------------------------------------
+
+    def _approve(self, intent: Intent, member: str, bar: Any, ctx: Any) -> None:
+        cfg = self._configs[member]
+
+        if self._paused:
+            self._reject(member, ctx, f"team_paused:{self._pause_reason}")
+            return
+
+        bar_ms = int(getattr(bar, "close_time", 0) or 0)
+        if self.config.max_mark_age_ms > 0 and bar_ms > 0:
+            # Replay/backtest contexts expose bar time as now_ms(); the live
+            # runner returns the wall clock. One clock source keeps the gate
+            # meaningful in both.
+            clock = getattr(ctx, "now_ms", None)
+            stale_now_ms = int(clock()) if callable(clock) else self._now_ms()
+            age_ms = stale_now_ms - bar_ms
+            if age_ms > self.config.max_mark_age_ms:
+                self._reject(member, ctx, f"stale_data:{age_ms}ms")
+                return
+
+        problem = intent.geometry_error()
+        if problem:
+            self._reject(member, ctx, f"geometry:{problem}")
+            return
+
+        quantity = round(intent.quantity / LOT_STEP) * LOT_STEP
+        if abs(quantity - intent.quantity) > 1e-12 or quantity < LOT_STEP:
+            self._reject(member, ctx, f"lot_step:{intent.quantity}")
+            return
+
+        price = float(bar.close)
+        quanto = float(self.config.contract_volume.get(intent.symbol, 1.0))
+        notional = quantity * quanto * price
+        risk = quantity * quanto * abs(price - intent.sl_price)
+
+        if risk > cfg.risk_per_trade_usdt + 1e-9:
+            self._reject(
+                member,
+                ctx,
+                f"risk_per_trade:{risk:.2f}>{cfg.risk_per_trade_usdt:.2f}",
+            )
+            return
+
+        # Wall clock for the pending markers and their expiry; the bar's
+        # close_time can be minutes old after a reconnect and would expire a
+        # fresh marker immediately.
+        now_ms = self._now_ms()
+        positions = list(ctx.positions())
+        by_member = self._group_positions(positions)
+        member_open = len(by_member.get(member, [])) + self._pending_open_count(
+            now_ms, member
+        )
+        if member_open >= cfg.max_open_positions:
+            self._reject(member, ctx, "member_max_positions")
+            return
+        team_open = len(positions) + self._pending_open_count(now_ms)
+        if team_open >= self.config.max_open_positions:
+            self._reject(member, ctx, "team_max_positions")
+            return
+
+        if not self._budget.can_reserve(member, notional):
+            self._reject(
+                member,
+                ctx,
+                f"budget_exhausted:need={notional:.2f}free={self._budget.free(member):.2f}",
+            )
+            return
+
+        if self.config.net_exposure_mode == "net":
+            net = self._net_notional(positions, intent.symbol) + self._pending_net(
+                intent.symbol, now_ms
+            )
+            net_after = net + (notional if intent.is_buy else -notional)
+            if abs(net_after) > self.config.max_net_notional_per_symbol + 1e-9:
+                self._reject(
+                    member,
+                    ctx,
+                    f"net_exposure:{net_after:.2f}"
+                    f">{self.config.max_net_notional_per_symbol:.2f}",
+                )
+                return
+
+        self._seq += 1
+        client_order_id = f"{self.name}:{member}:{self._seq:06d}"
+
+        try:
+            response = ctx.open_order(
+                intent.symbol,
+                intent.side,
+                quantity,
+                # CFD has no order book: every entry is a market order. The
+                # engine's OrderRequest defaults to a LIMIT at price 0, which
+                # the venue (and Gate) rejects.
+                order_type="market",
+                # Paper CFD locks margin = notional / leverage; the team
+                # config carries the operator-chosen value (default 1.0).
+                leverage=float(self.config.leverage),
+                sl_price=float(intent.sl_price),
+                tp_price=float(intent.tp_price),
+                client_order_id=client_order_id,
+            )
+        except Exception as exc:  # engine veto or transport failure
+            self._reject(member, ctx, f"engine_veto:{exc}")
+            return
+
+        if isinstance(response, dict) and response.get("error"):
+            self._reject(member, ctx, f"engine_veto:{response['error']}")
+            return
+
+        self._budget.reserve(member, notional, client_order_id, now_ms)
+        self._pending_opens[client_order_id] = (
+            now_ms,
+            notional,
+            intent.is_buy,
+            intent.symbol,
+        )
+        ctx.log(
+            "OPEN %s %s %s qty=%.2f entry~%.2f sl=%.2f tp=%.2f "
+            "notional=%.2f risk=%.2f cid=%s reason=%s",
+            self.name,
+            member,
+            intent.side,
+            quantity,
+            price,
+            intent.sl_price,
+            intent.tp_price,
+            notional,
+            risk,
+            client_order_id,
+            intent.reason,
+        )
+
+    def _reject(self, member: str, ctx: Any, reason: str) -> None:
+        self._budget.note_rejection(member, reason)
+        ctx.log("REJECT %s %s: %s", self.name, member, reason)
+
+    def _pending_open_count(
+        self, now_ms: int, member: str | None = None
+    ) -> int:
+        """Count submitted orders not yet visible in the position snapshot.
+
+        Without this, every member signalling on the same bar sees the same
+        stale snapshot and the position caps can be exceeded by N-1 orders.
+        Entries expire after the budget reservation TTL so a rejected or lost
+        order cannot block a slot forever.
+        """
+        for client_order_id, (created_ms, _notional, _is_buy, _symbol) in list(
+            self._pending_opens.items()
+        ):
+            if now_ms - created_ms > RESERVATION_TTL_MS:
+                self._pending_opens.pop(client_order_id, None)
+        if member is None:
+            return len(self._pending_opens)
+        return sum(
+            1
+            for client_order_id in self._pending_opens
+            if self._member_of(client_order_id) == member
+        )
+
+    def _pending_net(self, symbol: str, now_ms: int) -> float:
+        """Signed notional of same-symbol orders not yet visible."""
+        return sum(
+            notional if is_buy else -notional
+            for created_ms, notional, is_buy, pending_symbol in (
+                self._pending_opens.values()
+            )
+            if pending_symbol == symbol
+            and now_ms - created_ms <= RESERVATION_TTL_MS
+        )
+
+    # ------------------------------------------------------------------
+    # Position guard (M2)
+    # ------------------------------------------------------------------
+
+    def _feed_guard(self, bar: Any) -> None:
+        """Update the guard's mark and 1m SuperTrend from one closed bar.
+
+        The leader keeps its own per-symbol history (independent of every
+        member's) because the guard's trail must be computable even when a
+        member of that symbol is disabled or has diverged.
+        """
+        if self._guard is None or self._guard_supertrend is None:
+            return
+        symbol = str(bar.symbol)
+        history = self._guard_bars.get(symbol)
+        if history is None:
+            history = deque(maxlen=GUARD_HISTORY_BARS)
+            self._guard_bars[symbol] = history
+        history.append(bar)
+        reading = self._guard_supertrend.update(history)
+        if reading is not None:
+            self._guard.update_supertrend(
+                symbol, reading.bullish, reading.value
+            )
+        self._guard.update_mark(symbol, float(bar.close))
+
+    def _seed_guard(self, symbol: str, bars: list[Any]) -> None:
+        """Replay startup history into the guard's SuperTrend (no actions).
+
+        Warm-up only makes the indicator ready; the guard is not evaluated
+        here, so a fresh process never "acts" on the history it downloaded.
+        """
+        if self._guard is None or self._guard_supertrend is None:
+            return
+        history = self._guard_bars.get(symbol)
+        if history is None:
+            history = deque(maxlen=GUARD_HISTORY_BARS)
+            self._guard_bars[symbol] = history
+        reading = None
+        for bar in bars:
+            if getattr(bar, "closed", False) is not True:
+                continue
+            history.append(bar)
+            reading = self._guard_supertrend.update(history)
+        if reading is not None:
+            self._guard.update_supertrend(
+                symbol, reading.bullish, reading.value
+            )
+        if history:
+            self._guard.update_mark(symbol, float(history[-1].close))
+
+    def _run_guard(self, ctx: Any, now_ms: int) -> None:
+        """Evaluate the guard over team positions and execute its actions.
+
+        Only positions attributed to this team (``<team>:<member>:<seq>``)
+        are passed, so a manual or foreign position is never tightened or
+        closed here. Each engine call is isolated: one failure must not stop
+        the remaining actions, and the guard must not break the bar loop.
+        """
+        guard = self._guard
+        if guard is None:
+            return
+
+        try:
+            actions = guard.evaluate(self._team_positions(ctx), now_ms)
+        except Exception as exc:  # noqa: BLE001 - never kill the bar loop
+            ctx.log("GUARD evaluate failed: %s", exc)
+            return
+
+        for action in actions:
+            try:
+                if action.kind == "close":
+                    ctx.close_position(action.position_id)
+                elif action.kind == "modify" and action.sl_price is not None:
+                    ctx.modify_sl_tp(
+                        action.position_id, sl_price=action.sl_price
+                    )
+                else:
+                    continue
+            except Exception as exc:  # noqa: BLE001 - retry on the next tick
+                # Re-arm the guard: a failed stop move must be retried, not
+                # silently suppressed until the position disappears.
+                guard.note_action_failed(action.position_id)
+                ctx.log(
+                    "GUARD %s failed for %s: %s",
+                    action.reason,
+                    action.position_id,
+                    exc,
+                )
+                continue
+            ctx.log(
+                "GUARD %s %s sl=%s reason=%s",
+                action.kind,
+                action.position_id,
+                action.sl_price,
+                action.reason,
+            )
+
+    def _team_positions(self, ctx: Any) -> list[dict[str, Any]]:
+        """Current positions whose attribution belongs to this team."""
+        prefix = f"{self.name}:"
+        return [
+            position
+            for position in ctx.positions()
+            if str(position.get("strategy_id") or "").startswith(prefix)
+        ]
+
+    # ------------------------------------------------------------------
+    # State helpers
+    # ------------------------------------------------------------------
+
+    def _member_of(self, strategy_id: str) -> str:
+        parts = strategy_id.split(":")
+        if len(parts) >= 2 and parts[0] == self.name:
+            return parts[1]
+        return ""
+
+    def _position_key(self, position: dict[str, Any]) -> str:
+        """Ledger key (``<team>:<member>``) for one position snapshot row."""
+        strategy_id = str(position.get("strategy_id") or "")
+        parts = strategy_id.split(":")
+        if len(parts) >= 3 and parts[0] == self.name and parts[1]:
+            return f"{parts[0]}:{parts[1]}"
+        return parts[0] if parts else self.name
+
+    def _is_spike(self, bar: Any) -> bool:
+        """True when this bar's move exceeds ``spike_pct`` vs the last close.
+
+        Always stores the close, so the comparison survives a skipped bar.
+        """
+        symbol = str(getattr(bar, "symbol", ""))
+        close = float(getattr(bar, "close", 0.0) or 0.0)
+        previous = self._last_close.get(symbol)
+        self._last_close[symbol] = close
+        if previous is None or previous <= 0.0:
+            return False
+        return abs(close / previous - 1.0) > self.config.spike_pct
+
+    def _group_positions(
+        self, positions: list[dict[str, Any]]
+    ) -> dict[str, list[dict[str, Any]]]:
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for position in positions:
+            member = self._member_of(str(position.get("strategy_id") or ""))
+            if member:
+                grouped.setdefault(member, []).append(position)
+        return grouped
+
+    def _reconcile(
+        self, positions: list[dict[str, Any]], ctx: Any, now_ms: int
+    ) -> None:
+        actual: dict[str, float] = {}
+        live_ids: set[str] = set()
+        for position in positions:
+            strategy_id = str(position.get("strategy_id") or "")
+            member = self._member_of(strategy_id)
+            if not member:
+                continue
+            actual[member] = actual.get(member, 0.0) + float(
+                position.get("notional_value") or 0.0
+            )
+            live_ids.add(strategy_id)
+        self._budget.reconcile(actual, live_ids, now_ms)
+        # A visible position supersedes its pending marker; anything older than
+        # the reservation TTL is treated as a dead order.
+        for strategy_id in live_ids:
+            self._pending_opens.pop(strategy_id, None)
+        self._pending_open_count(self._now_ms())
+
+    @staticmethod
+    def _net_notional(
+        positions: list[dict[str, Any]], symbol: str
+    ) -> float:
+        net = 0.0
+        for position in positions:
+            if str(position.get("symbol") or "") != symbol:
+                continue
+            notional = float(position.get("notional_value") or 0.0)
+            net += notional if position.get("side") == "buy" else -notional
+        return net
+
+    def _team_pnl_parts(
+        self, ctx: Any, *, day_start_ms: int | None
+    ) -> tuple[float, dict[str, float]]:
+        """Sum team trips (optionally today only) plus open unrealized PnL.
+
+        The runner keys team fills as ``xau_team:<member>``; legacy rows use
+        the bare ``xau_team``. Both count toward the team total, and the
+        prefixed ones are also attributed per member for the member-level
+        session-loss rules.
+        """
+        prefix = f"{self.name}:"
+        per_member: dict[str, float] = {}
+        total = 0.0
+        try:
+            trips = ctx.ledger.round_trips(include_repaired=False)
+        except Exception:  # ledger unavailable must not read as "no loss"
+            ctx.log("team pnl: ledger unavailable", exc_info=True)
+            trips = []
+        for trip in trips:
+            strategy_id = str(getattr(trip, "strategy_id", ""))
+            if strategy_id != self.name and not strategy_id.startswith(prefix):
+                continue
+            if day_start_ms is not None:
+                closed_ns = getattr(trip, "closed_at_ns", None)
+                if (
+                    closed_ns is None
+                    or int(closed_ns) // 1_000_000 < day_start_ms
+                ):
+                    continue
+            value = float(trip.net_pnl)
+            total += value
+            member = self._member_of(strategy_id)
+            if member:
+                per_member[member] = per_member.get(member, 0.0) + value
+        # A position closed by a venue exit can linger in the cached snapshot
+        # for up to one poll interval. If the ledger already netted it out
+        # (no open row), counting its unrealized PnL again would double-count
+        # the same loss and can trip a brake.
+        try:
+            open_index = ctx.ledger.open_positions_index()
+        except Exception:
+            open_index = None
+        for position in self._team_positions(ctx):
+            if open_index is not None:
+                key = self._position_key(position)
+                symbol = str(position.get("symbol") or "")
+                market_type = str(position.get("market_type") or "")
+                if (key, symbol, market_type) not in open_index:
+                    continue
+            total += float(position.get("unrealized_pnl") or 0.0)
+        return total, per_member
+
+    def _collect_pnl(
+        self, ctx: Any, now_ms: int | None = None
+    ) -> float:
+        """Today's team PnL (realized since UTC midnight + unrealized)."""
+        now_ms = self._now_ms() if now_ms is None else int(now_ms)
+        day_start_ms = now_ms - (now_ms % 86_400_000)
+        total, per_member = self._team_pnl_parts(
+            ctx, day_start_ms=day_start_ms
+        )
+        self._member_pnl = per_member
+        return total
+
+    def _collect_total_pnl(self, ctx: Any) -> float:
+        """Cumulative team PnL since the ledger was created (kill input)."""
+        total, _ = self._team_pnl_parts(ctx, day_start_ms=None)
+        return total
+
+    def _refresh_risk(self, ctx: Any, now_ms: int | None = None) -> None:
+        now_ms = self._now_ms() if now_ms is None else int(now_ms)
+        daily_pnl = self._collect_pnl(ctx, now_ms)
+        total_pnl = self._collect_total_pnl(ctx)
+        day = now_ms // 86_400_000
+        if total_pnl > self._peak_pnl:
+            self._peak_pnl = total_pnl
+            self._save_risk_state()
+        drawdown = self._peak_pnl - total_pnl
+        # A daily-loss pause is scoped to its UTC day; the kill and the
+        # peak-drawdown pause stay latched (and are persisted).
+        if (
+            self._paused
+            and self._pause_reason.startswith("daily_loss")
+            and self._pause_day != day
+        ):
+            self._paused = False
+            self._pause_reason = ""
+            self._save_risk_state()
+            ctx.log("TEAM RESUMED: new UTC day")
+        if daily_pnl <= -self.config.daily_loss_usdt and not self._paused:
+            self._paused = True
+            self._pause_day = day
+            self._pause_reason = f"daily_loss:{daily_pnl:.2f}"
+            self._save_risk_state()
+            ctx.log(
+                "TEAM PAUSED: %s (entries blocked, exits allowed)",
+                self._pause_reason,
+            )
+        if drawdown >= self.config.max_drawdown_usdt and not self._paused:
+            self._paused = True
+            self._pause_reason = f"max_drawdown:{drawdown:.2f}"
+            self._save_risk_state()
+            ctx.log(
+                "TEAM PAUSED: %s (entries blocked, exits allowed)",
+                self._pause_reason,
+            )
+        if drawdown >= self.config.kill_usdt and not self._kill_done:
+            self._kill_done = True
+            self._paused = True
+            self._pause_reason = f"kill:drawdown={drawdown:.2f}"
+            self._save_risk_state()
+            ctx.log(
+                "TEAM KILL: flattening %d position(s)",
+                len(ctx.positions()),
+            )
+            for position in list(ctx.positions()):
+                if self._member_of(str(position.get("strategy_id") or "")):
+                    try:
+                        ctx.close_position(
+                            str(position.get("position_id") or "")
+                        )
+                    except Exception as exc:  # pragma: no cover - defensive
+                        ctx.log("TEAM KILL close failed: %s", exc)
+
+    def _load_risk_state(self) -> None:
+        """Restore pause/kill/peak after a restart (docs require it)."""
+        path = self._risk_state_path
+        if path is None or not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            log.warning("team risk state unreadable (%s): %s", path, exc)
+            return
+        self._paused = bool(data.get("paused", False))
+        self._pause_reason = str(data.get("pause_reason", ""))
+        self._pause_day = int(data.get("pause_day", -1))
+        self._kill_done = bool(data.get("kill_done", False))
+        self._peak_pnl = float(data.get("peak_pnl", 0.0))
+        log.info(
+            "team risk state restored: paused=%s kill=%s peak=%.2f",
+            self._paused,
+            self._kill_done,
+            self._peak_pnl,
+        )
+
+    def _save_risk_state(self) -> None:
+        """Atomically persist the brake state (no-op when unconfigured)."""
+        path = self._risk_state_path
+        if path is None:
+            return
+        payload = {
+            "paused": self._paused,
+            "pause_reason": self._pause_reason,
+            "pause_day": self._pause_day,
+            "kill_done": self._kill_done,
+            "peak_pnl": self._peak_pnl,
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(
+                json.dumps(payload, indent=1) + "\n", encoding="utf-8"
+            )
+            tmp.replace(path)
+        except OSError as exc:
+            log.warning("team risk state write failed (%s): %s", path, exc)
+
+    @staticmethod
+    def _now_ms() -> int:
+        import time
+
+        return int(time.time() * 1000)
+
+
+#: Runner entry point: ``--strategy app.team.leader:TEAM``
+TEAM = TeamLeader

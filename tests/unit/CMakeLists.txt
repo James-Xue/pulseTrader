@@ -17,3 +17,8 @@ add_subdirectory(backtest)
 if(PULSE_ENABLE_SQLITE)
     add_subdirectory(trade_recorder)
 endif()
+
+# P4: embedded CPython host tests (only when the GT runtime is built).
+if(PULSE_ENABLE_GT)
+    add_subdirectory(gt)
+endif()

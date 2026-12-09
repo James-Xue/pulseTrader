@@ -1,0 +1,12 @@
+add_executable(test_gt_runtime
+    test_gt_runtime.cpp
+)
+target_link_libraries(test_gt_runtime
+    PRIVATE
+        pulse::gt
+        pulse::core
+        pulse::logging
+        GTest::gtest_main
+)
+include(GoogleTest)
+gtest_discover_tests(test_gt_runtime)

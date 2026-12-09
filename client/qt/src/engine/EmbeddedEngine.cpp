@@ -270,6 +270,13 @@ void EmbeddedEngine::stop()
 {
 }
 
+void EmbeddedEngine::setExitHandler(ExitHandler /*handler*/)
+{
+    // A standalone client build never runs an in-process engine, so there is
+    // no exit to report. The definition exists so EngineLauncher links in
+    // both builds.
+}
+
 } // namespace pulse::client
 
 #endif // PULSE_EMBEDDED_CLIENT

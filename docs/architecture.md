@@ -390,6 +390,10 @@ The Order Execution layer is responsible for the reliable placement and lifecycl
 
 ### Layer 9 — WebUI (cross-cutting, read-only)
 
+> **Historical.** The WebUI was removed on the `headless` branch (2026-11);
+> Layer 9 is now the JSON-RPC control plane (`src/control/`), the embedded
+> HTTP MCP server, and the Qt 6 client. See §8 for the current shape.
+
 | Property | Value                  |
 | -------- | ---------------------- |
 | Headers  | `include/pulse/webui/` |
@@ -590,3 +594,29 @@ The WebUI is strictly read-only by design. It reads data from all layers using t
 | **uWebSockets**       | ≥ 20.0 *(optional)* | Embedded HTTP + WebSocket server for WebUI dashboard             |
 
 All dependencies are managed via **vcpkg** and declared in `vcpkg.json`. The optional dependencies (`toml11`, `SQLiteCpp`, `uWebSockets`) are gated behind CMake feature flags (`-DPULSE_ENABLE_TOML=ON`, `-DPULSE_ENABLE_SQLITE=ON`, `-DPULSE_ENABLE_WEBUI=ON`).
+
+---
+
+## 8. Single-Process Client (2026-12)
+
+The current Layer 9 is a **single process** owned by the Qt client:
+
+- `pulse::control::JsonRpcServer` still serves the newline-delimited JSON-RPC
+  2.0 socket for headless/CI use, but the client no longer connects to it:
+  `RpcClient` dispatches into the same `MethodRegistry` in-process.
+- `EmbeddedEngine` runs `runTrade()` on a worker thread of the client process;
+  the live stack and the co-hosted `[sim_account]` stack are both published as
+  `MethodRegistry` pointers.
+- `McpHttpServer` serves Streamable HTTP MCP on loopback, with a `stack`
+  parameter selecting live or sim.
+- **P4 (2026-12-09):** `pulse::gt` embeds an isolated CPython 3.14 interpreter
+  on its own thread and runs the vendored GT runtime (team runner + XAU pack
+  executor) against the SIM stack. Python reaches the engine through the
+  `_ptbridge` builtin module; `JsonRpcServer` push observers forward
+  `market.kline` / `order.update` notifications into bounded queues drained by
+  `wait_push`. The build is gated by `-DPULSE_ENABLE_GT=ON`, the runtime is
+  SIM-only, and the Python sources are vendored under `gt/` (see
+  `gt/PROVENANCE.md`).
+
+The full plan and phase status live in
+[docs/single-process-client.md](single-process-client.md).

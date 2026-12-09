@@ -67,3 +67,15 @@ if(PULSE_ENABLE_SQLITE)
 endif()
 
 add_library(pulse::engine_embedded ALIAS pulse_engine_embedded)
+
+# P4: embedded GT runtime. The engine starts it in runTrade() when [gt] is
+# enabled, for both the headless binary and the in-process client build.
+if(PULSE_ENABLE_GT)
+    target_link_libraries(pulsetrader PRIVATE pulse::gt)
+    target_compile_definitions(pulsetrader PRIVATE PULSE_ENABLE_GT=1)
+
+    # PUBLIC: the client compiles the same runTrade() with the same
+    # definition, so the preprocessor view must agree.
+    target_link_libraries(pulse_engine_embedded PUBLIC pulse::gt)
+    target_compile_definitions(pulse_engine_embedded PUBLIC PULSE_ENABLE_GT=1)
+endif()

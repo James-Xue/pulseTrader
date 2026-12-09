@@ -14,6 +14,12 @@ add_subdirectory(grid)
 add_subdirectory(funding)
 add_subdirectory(backtest)
 
+# P4: embedded CPython host for the GT runtime. Off by default; see the
+# PULSE_ENABLE_GT option in the top-level CMakeLists.txt.
+if(PULSE_ENABLE_GT)
+    add_subdirectory(gt)
+endif()
+
 if(PULSE_ENABLE_SQLITE)
     add_subdirectory(trade_recorder)
 endif()

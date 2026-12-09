@@ -1,7 +1,7 @@
 # Single-Process Client — Target Architecture and Migration Plan
 
-> Status: P1–P3 implemented on `refactor/single-process-client` (2026-12-08);
-> P4–P6 pending. This document is the source of truth for the refactor;
+> Status: P1–P4 implemented on `refactor/single-process-client` (2026-12-09);
+> P5–P6 pending. This document is the source of truth for the refactor;
 > update it as phases land.
 
 ## 1. Goal
@@ -56,10 +56,40 @@ Verified with the live client unlocked (2026-12-08 15:47):
   0 positions); `get_account` returns CFD 40.0009 USD; `get_status` with
   `"stack":"sim"` returns paper mode with 85.33 USDT equity.
 
-Still open: P4 (embedded CPython + GT runner/team/xau_pack), P5 (GT PySide
-UI ported to QML), P6 (offline tools and the socket/DataServer/binary
-cleanup). The 8081/8082 control sockets and the 8090 DataServer stay until
-those phases retire them.
+- **P4** (`src/gt/`, vendored `gt/`): one isolated CPython 3.14 interpreter
+  runs on a dedicated thread inside the engine process. It hosts the team
+  runner (`app.runner.Runner` + `app.team.leader.TeamLeader`) and the XAU pack
+  executor (`app.xau_pack.executor.XauPackExecutor`) against the co-hosted
+  simulated account. Python reaches the engine through the `_ptbridge` builtin
+  module (`call`, `wait_push`, `should_stop`), which dispatches into the same
+  `MethodRegistry` the 8082 socket serves; closed bars and order events are
+  forwarded by `JsonRpcServer::addPushObserver` into per-stack bounded queues.
+  The build is gated by `-DPULSE_ENABLE_GT=ON`; the generated profile carries a
+  `[gt]` section. P4 is SIM-ONLY by validation: `[gt].stack` must be `"sim"`
+  and `[sim_account]` must be enabled. The vendored tree is refreshed with
+  `gt/sync-gt-runtime.sh` and records its source commit in `gt/PROVENANCE.md`;
+  the XAU pack's strategy *producer* processes stay outside the client (they
+  are the signal producers; only the executor moved in).
+
+Verified in P4 (all automated):
+
+- `test_control_push_observer` — exact notification bytes, removal, throwing
+  observer isolation, concurrent publishers.
+- `test_gt_runtime` — interpreter init on its thread, `_ptbridge.call`,
+  `wait_push` from an engine thread, stop flag, clean `Py_FinalizeEx`.
+- `gt/tests/test_embedded_transport.py` — transport contract, local
+  subscription handling, push filtering and callbacks.
+- `gt/tests/test_runtime_bootstrap.py` — the real vendored team + pack start
+  and stop against a fake bridge.
+- `test_integration_embedded_gt_sim` — the real vendored team + pack run
+  against a real `SimAccountRuntime` (its own `EngineServices` and
+  `JsonRpcServer`), with a push delivered through the observer queue.
+
+Still open: P5 (GT PySide UI ported to QML) and P6 (offline tools and the
+socket/DataServer/binary cleanup). The 8081/8082 control sockets and the 8090
+DataServer stay until those phases retire them. **During the migration, stop
+the external GT runner and XAU pack executor before launching a GT-enabled
+client**: both would trade the same SIM book and write the same ledger.
 
 ## 2. Why
 
@@ -222,22 +252,71 @@ Each phase is independently shippable and must keep the full test suite green.
   `get_positions`, `set_strategy_param`, `open_order` (subject to the existing
   gates); results match the UI immediately.
 
-### P4 — Embed the GT runtime
+### P4 — Embed the GT runtime ✅
 
-- Build with `PULSE_ENABLE_GT=ON`: link `python3.14-embed`, initialize an
-  isolated interpreter on a dedicated thread.
-- Vendor the live runtime subset into `gt/` (runner, team, xau_pack,
-  strategies, ledger, config) with a provenance note and a sync script; the
-  research tree stays in `11_gold-trader-mind`.
-- Bridge: expose `pt_call(method, params) -> dict` and a push queue; refactor
-  `app/pt_control.py` to accept a transport (socket vs. embedded) without
-  changing its call sites.
-- The XAU pack executor calls the bridge directly; `control.json` remains a
-  compatibility file until the GT CLI is retired, then becomes internal state.
-- Shutdown order: stop GT threads, finalize the interpreter, stop feeds.
-- Acceptance: the team leader and XAU pack run inside the client against the
-  SIM stack with no Python subprocess; direct calls produce the same orders as
-  the socket path; a parity test replays one session's actions.
+Landed as a library + vendored tree, started by the engine's `runTrade()`:
+
+- `PULSE_ENABLE_GT=ON` finds Python 3.14 (`Development.Embed`) and links
+  `Python3::Python` through the new static library `pulse::gt`
+  (`src/gt/GtRuntime.{hpp,cpp}`, `src/gt/PtBridge.cpp`). The engine and the Qt
+  client inherit the dependency; `PULSE_ENABLE_GT=OFF` keeps the configure
+  path byte-identical.
+- `GtRuntime::start()` launches one `std::thread` that owns the interpreter for
+  its whole life: `PyImport_AppendInittab("_ptbridge")`, an isolated
+  `PyConfig` (`site_import=0`, no environment, no bytecode), the vendored root
+  at `sys.path[0]`, then `gt_runtime.start(config_json)`. `stop()` sets the
+  flag and joins with a 35 s bound; `Py_FinalizeEx` runs only after the
+  bootstrap has joined its Python threads.
+- `_ptbridge` exposes `call(method, params_json, stack)`,
+  `wait_push(stack, timeout_ms)` and `should_stop()`. Both blocking functions
+  release the GIL; the engine never calls into Python.
+- `JsonRpcServer::addPushObserver` / `removePushObserver` deliver the exact
+  socket notification bytes to in-process consumers on the publishing thread.
+  The engine registers one observer per stack; the observer only enqueues into
+  `GtRuntime`'s bounded per-stack queue (drop-oldest).
+- The vendored tree is `gt/app` (runner, team, xau_pack executor, strategies,
+  ledger, indicators, pt_control), `gt/config`, and the two local modules
+  `gt/gt_runtime.py` (bootstrap) and `gt/embedded_transport.py`
+  (`PtControlClient` transport). `gt/sync-gt-runtime.sh` refreshes the copied
+  files and `gt/PROVENANCE.md` records the source commit; the research tree
+  stays in `11_gold-trader-mind`.
+- `app/pt_control.py` gained an optional `transport=` keyword; the six existing
+  construction sites are unchanged. The embedded transport answers the four
+  connection-scoped subscription methods locally (the registry does not have
+  them) and applies the same channel/market/symbol filters to pushed events.
+- `[gt]` configuration is parsed by `PulseConfig` and validated by the engine.
+  The client's generated profile emits absolute paths for the team config,
+  ledger, risk state, pack config, control/state files, signal directory and
+  log directory, so the process CWD never decides where state lives.
+
+Example `[gt]` section (all paths absolute in the generated profile):
+
+```toml
+[gt]
+enabled = true
+root = "/home/joey/1_Code/09_pulseTrader/gt"
+stack = "sim"
+team_config = "/home/joey/1_Code/11_gold-trader-mind/config/team.paper.json"
+ledger_path = "/home/joey/1_Code/11_gold-trader-mind/data/pt_ledger-paper.db"
+risk_state_path = "/home/joey/1_Code/11_gold-trader-mind/data/team-risk-state.json"
+team_fee_bp = 3.85
+xau_pack_config = "/home/joey/1_Code/11_gold-trader-mind/config/xau_pack.json"
+control_file = "/home/joey/1_Code/11_gold-trader-mind/data/xau_pack/control.json"
+state_file = "/home/joey/1_Code/11_gold-trader-mind/data/xau_pack/state.json"
+sim_data_dir = "/home/joey/1_Code/11_gold-trader-mind/data/xau_pack/sim_data"
+log_dir = "/run/user/1000/pulseTrader/logs/gt"
+```
+
+Known P4 boundary: the XAU pack strategy producer processes remain external
+(they write the JSON signal files the executor consumes). The PySide6 viewer
+still talks to the 8090 DataServer; P5 retires it.
+
+During the migration the client emits `[gt] enabled = true`; set
+`PULSE_GT_DISABLE=1` in the client's environment to keep the section but turn
+the runtime off (`enabled = false`) when an external GT runner is still
+running. `PULSE_GT_ROOT` / `PULSE_GT_MIND_ROOT` / `PULSE_XAU_PACK_CONTROL`
+override the vendored root, the research checkout and the executor's control
+file respectively.
 
 ### P5 — Port the GT UI
 
@@ -288,6 +367,9 @@ these separately:
 | GT UI port scope creep | Define the operator-critical checklist in P5; research views stay out |
 | Socket-removal breaks external tools | Keep the headless mode and its socket until P6; document the MCP replacement |
 | Build/deploy grows a Python dependency | Gate behind `PULSE_ENABLE_GT`; package `libpython3.14` and the vendored `gt/` tree with the client |
+| CPython cannot be re-initialized after finalization | `GtRuntime` refuses a second `start()` in the same process (lastError says restart the process). A future stop/start of the engine inside one client process must either keep the interpreter alive or move GT to a restartable helper. |
+| External and embedded GT trade the same SIM book | Stop the external runner/executor before launching a GT-enabled client: both write the same ledger and would send duplicate orders. |
+| XAU pack producers remain external in P4 | The executor only consumes signal files; the vendored strategy processes are not embedded (they are the trusted data producers). P5/P6 can revisit if the pack moves fully in-process. |
 
 ## 8. P1 task list (first implementation slice)
 

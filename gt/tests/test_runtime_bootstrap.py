@@ -1,0 +1,121 @@
+"""Bootstrap test for the vendored GT runtime (P4).
+
+Runs ``gt_runtime.start`` in a plain Python process with a fake ``_ptbridge``
+module. This does not exercise the embedded interpreter (that is the C++
+``GtRuntime`` test), but it DOES exercise the real vendored team leader,
+member strategies, runner and XAU pack executor: imports, config paths,
+thread startup and the shutdown order.
+
+Run:
+    python3 gt/tests/test_runtime_bootstrap.py
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+class FakeBridge:
+    """Minimal engine stand-in with a wall-clock stop deadline."""
+
+    def __init__(self, run_seconds: float) -> None:
+        self.deadline = time.monotonic() + run_seconds
+        self.calls: list[str] = []
+
+    def call(self, method: str, params_json: str, stack: str) -> str:
+        self.calls.append(method)
+        params = json.loads(params_json)
+
+        if method == "get_market":
+            now_ms = int(time.time() * 1000)
+            return json.dumps(
+                {
+                    "result": {
+                        "ticker": {"last": 4000.0, "timestamp": now_ms},
+                        "klines": [],
+                    }
+                }
+            )
+
+        if method in {"get_positions", "get_orders"}:
+            key = "positions" if method == "get_positions" else "activeOrders"
+            payload: dict = {key: []}
+            if method == "get_orders":
+                payload["recentReports"] = []
+            return json.dumps({"result": payload})
+
+        # Ledger/status calls only need a well-formed object.
+        return json.dumps({"result": {}})
+
+    def wait_push(self, stack: str, timeout_ms: int) -> str | None:
+        time.sleep(timeout_ms / 1000.0)
+        return None
+
+    def should_stop(self) -> bool:
+        return time.monotonic() >= self.deadline
+
+
+class RuntimeBootstrapTests(unittest.TestCase):
+    def test_team_and_pack_start_and_stop(self) -> None:
+        # The bootstrap imports _ptbridge directly; install the fake before
+        # gt_runtime.start() reaches that import.
+        fake = FakeBridge(run_seconds=3.0)
+        sys.modules["_ptbridge"] = fake  # type: ignore[assignment]
+
+        with tempfile.TemporaryDirectory(prefix="pulse_gt_boot_") as temp:
+            tmp = Path(temp)
+            (tmp / "sim_data").mkdir()
+
+            config = {
+                "stack": "sim",
+                "log_dir": str(tmp / "logs"),
+                "team": {
+                    "enabled": True,
+                    "config_path": str(ROOT / "config/team.paper.json"),
+                    "ledger_path": str(tmp / "ledger.db"),
+                    "risk_state_path": str(tmp / "team-risk.json"),
+                    "fee_bp": 0.0,
+                    "tick_interval_sec": 0.5,
+                },
+                "xau_pack": {
+                    "enabled": True,
+                    "config_path": str(ROOT / "config/xau_pack.json"),
+                    "control_file": str(tmp / "control.json"),
+                    "state_file": str(tmp / "state.json"),
+                    "sim_data_dir": str(tmp / "sim_data"),
+                },
+            }
+
+            import gt_runtime
+
+            started = time.monotonic()
+            gt_runtime.start(json.dumps(config))
+            elapsed = time.monotonic() - started
+
+            # The bootstrap blocks until the fake stop deadline, then joins
+            # both component threads.
+            self.assertGreaterEqual(elapsed, 2.0)
+            self.assertLess(elapsed, 30.0)
+
+            # Both components touched their state files before shutdown.
+            self.assertTrue((tmp / "ledger.db").exists())
+            self.assertTrue((tmp / "control.json").exists())
+            self.assertTrue((tmp / "sim_data/external_state.json").exists())
+
+            self.assertIn("get_market", fake.calls)
+            self.assertIn("get_positions", fake.calls)
+
+        sys.modules.pop("_ptbridge", None)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
