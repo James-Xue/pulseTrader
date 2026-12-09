@@ -634,7 +634,10 @@ void TestEngineController::mergedHistoryPairsLegs()
                        QStringLiteral("paper_exit") },
                      { QStringLiteral("market_type"), QStringLiteral("cfd") },
                      { QStringLiteral("exchange_position_id"),
-                       QStringLiteral("pp-9") } },
+                       QStringLiteral("pp-9") },
+                     // Close-only excursions persist on the exit fill.
+                     { QStringLiteral("mfe_usd"), 12.5 },
+                     { QStringLiteral("mae_usd"), -3.0 } },
         QJsonObject{ { QStringLiteral("order_id"),
                        QStringLiteral("close_XAUUSD_Buy_1") },
                      { QStringLiteral("client_order_id"),
@@ -736,6 +739,9 @@ void TestEngineController::mergedHistoryPairsLegs()
     QCOMPARE(paired.value(QStringLiteral("exit_price")).toDouble(), 3610.0);
     QCOMPARE(paired.value(QStringLiteral("pnl")).toDouble(), 10.0);
     QCOMPARE(paired.value(QStringLiteral("fees")).toDouble(), 0.06);
+    // The round trip carries the exit row's peak/trough excursions.
+    QCOMPARE(paired.value(QStringLiteral("mfe_usd")).toDouble(), 12.5);
+    QCOMPARE(paired.value(QStringLiteral("mae_usd")).toDouble(), -3.0);
     const QVariantList legs = paired.value(QStringLiteral("legs")).toList();
     QCOMPARE(legs.size(), 2);
     QCOMPARE(legs.at(0).toMap().value(QStringLiteral("side")).toString(),

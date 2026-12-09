@@ -146,6 +146,8 @@ void PositionManager::syncPositionFromExchange(
         pos.unrealized_pnl = calculateUnrealizedPnl(
             side, entry_price, mark_price, synced_qty, leverage,
             quanto_multiplier);
+        pos.mfe_usd = std::max(pos.mfe_usd, pos.unrealized_pnl);
+        pos.mae_usd = std::min(pos.mae_usd, pos.unrealized_pnl);
         pos.sl_price = sl_price;
         pos.tp_price = tp_price;
         if (!exchange_position_id.empty())
@@ -190,6 +192,8 @@ void PositionManager::syncPositionFromExchange(
     pos.liquidation_price = liquidation_price;
     pos.unrealized_pnl = calculateUnrealizedPnl(
         side, entry_price, mark_price, synced_qty, leverage, quanto_multiplier);
+    pos.mfe_usd = std::max(pos.mfe_usd, pos.unrealized_pnl);
+    pos.mae_usd = std::min(pos.mae_usd, pos.unrealized_pnl);
     pos.sl_price = sl_price;
     pos.tp_price = tp_price;
     pos.exchange_position_id = exchange_position_id;
@@ -380,7 +384,9 @@ void PositionManager::setOrigin(const std::string &position_id,
     it->second.origin = origin;
 }
 
-std::optional<double> PositionManager::closePosition(const std::string &position_id, Quantity close_qty, Price exit_price)
+std::optional<double> PositionManager::closePosition(
+    const std::string &position_id, Quantity close_qty, Price exit_price,
+    double *out_mfe_usd, double *out_mae_usd)
 {
     // Close a position fully or partially:
     // 1. Acquire exclusive lock
@@ -413,6 +419,20 @@ std::optional<double> PositionManager::closePosition(const std::string &position
         direction * (exit_price - pos.entry_price) * closed_qty
         * pos.quanto_multiplier;
 
+    // The exit price is the final observed mark: fold it into the running
+    // excursions before the position is reduced/removed, then publish the
+    // values to the caller that writes the close trade row.
+    pos.mfe_usd = std::max(pos.mfe_usd, realized_pnl);
+    pos.mae_usd = std::min(pos.mae_usd, realized_pnl);
+    if (nullptr != out_mfe_usd)
+    {
+        *out_mfe_usd = pos.mfe_usd;
+    }
+    if (nullptr != out_mae_usd)
+    {
+        *out_mae_usd = pos.mae_usd;
+    }
+
     if (close_qty >= pos.quantity)
     {
         // Full close — remove the position.
@@ -433,6 +453,8 @@ std::optional<double> PositionManager::closePosition(const std::string &position
         pos.unrealized_pnl = calculateUnrealizedPnl(
             pos.side, pos.entry_price, pos.current_price, pos.quantity,
             pos.leverage, pos.quanto_multiplier);
+        pos.mfe_usd = std::max(pos.mfe_usd, pos.unrealized_pnl);
+        pos.mae_usd = std::min(pos.mae_usd, pos.unrealized_pnl);
 
         // Recalculate margin for remaining quantity.
         if (MarketType::Futures == pos.market_type && pos.leverage > 0.0)
@@ -470,6 +492,8 @@ void PositionManager::updatePrice(const std::string &position_id, Price current_
     pos.unrealized_pnl = calculateUnrealizedPnl(
         pos.side, pos.entry_price, current_price, pos.quantity,
         pos.leverage, pos.quanto_multiplier);
+    pos.mfe_usd = std::max(pos.mfe_usd, pos.unrealized_pnl);
+    pos.mae_usd = std::min(pos.mae_usd, pos.unrealized_pnl);
     pos.notional_value = std::abs(pos.quantity * current_price * pos.quanto_multiplier);
 }
 

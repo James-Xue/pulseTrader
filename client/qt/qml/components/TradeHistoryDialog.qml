@@ -255,23 +255,28 @@ Dialog {
     // absorbs the remainder, so flooring the fixed widths can never leave a
     // gap or push the header past the rows' right edge.
     property var columns: [
-        { key: "open_time",  label: qsTr("Open time"),  ratio: 0.115,
+        { key: "open_time",  label: qsTr("Open time"),  ratio: 0.100,
           align: Text.AlignLeft,  mono: true },
-        { key: "close_time", label: qsTr("Close time"), ratio: 0.115,
+        { key: "close_time", label: qsTr("Close time"), ratio: 0.100,
           align: Text.AlignLeft,  mono: true },
-        { key: "side",       label: qsTr("Side"),       ratio: 0.060,
+        { key: "side",       label: qsTr("Side"),       ratio: 0.055,
           align: Text.AlignLeft,  mono: false },
-        { key: "status",     label: qsTr("Status"),     ratio: 0.077,
+        { key: "status",     label: qsTr("Status"),     ratio: 0.065,
           align: Text.AlignLeft,  mono: false },
-        { key: "pnl",        label: qsTr("Net PnL"),    ratio: 0.105,
+        { key: "pnl",        label: qsTr("Net PnL"),    ratio: 0.100,
           align: Text.AlignRight, mono: true },
-        { key: "entry",      label: qsTr("Entry"),      ratio: 0.100,
+        { key: "entry",      label: qsTr("Entry"),      ratio: 0.090,
           align: Text.AlignRight, mono: true },
-        { key: "exit",       label: qsTr("Exit"),       ratio: 0.100,
+        { key: "exit",       label: qsTr("Exit"),       ratio: 0.090,
           align: Text.AlignRight, mono: true },
-        { key: "qty",        label: qsTr("Qty"),        ratio: 0.060,
+        { key: "qty",        label: qsTr("Qty"),        ratio: 0.055,
           align: Text.AlignRight, mono: true },
-        { key: "fees",       label: qsTr("Fees"),       ratio: 0.075,
+        { key: "fees",       label: qsTr("Fees"),       ratio: 0.070,
+          align: Text.AlignRight, mono: true },
+        // Peak floating profit / maximum floating loss over the trade's
+        // life, in USDT. One column keeps the widened table inside the
+        // dialog; unknown (legacy) rows render a dash.
+        { key: "excursions", label: qsTr("MFE / MAE"),  ratio: 0.105,
           align: Text.AlignRight, mono: true },
         { key: "strategy",   label: qsTr("Strategy"),   ratio: 0,
           align: Text.AlignLeft,  mono: false }
@@ -370,6 +375,12 @@ Dialog {
             return Format.qty(row.quantity)
         case "fees":
             return Format.money(row.fees)
+        case "excursions":
+            if (undefined === row.mfe_usd || null === row.mfe_usd
+                || undefined === row.mae_usd || null === row.mae_usd) {
+                return Format.dash
+            }
+            return Format.signed(row.mfe_usd) + " / " + Format.signed(row.mae_usd)
         case "strategy":
             return root.strategyLabel(row)
         default:
@@ -395,6 +406,10 @@ Dialog {
             return Style.text
         case "fees":
         case "strategy":
+            return Style.secondaryText
+        case "excursions":
+            // One cell mixes the peak profit and the worst loss; colouring
+            // it one way would misdescribe half of it.
             return Style.secondaryText
         default:
             return Style.secondaryText

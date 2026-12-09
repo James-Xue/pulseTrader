@@ -719,12 +719,55 @@ QVariantList EngineController::mergedTradeHistory() const
         double exitPrice = 0.0;
         double pnl = 0.0;
         qint64 exitMs = 0;
+        // Peak/trough floating PnL is recorded on the exit row(s). The final
+        // close carries the position's full-lived values; a partial close
+        // carries the running ones.
+        QVariant mfeUsd;
+        QVariant maeUsd;
         for (const QVariant& legValue : exits)
         {
             const QVariantMap leg = legValue.toMap();
             pnl += leg.value(QStringLiteral("pnl")).toDouble();
             exitPrice = leg.value(QStringLiteral("price")).toDouble();
             exitMs = leg.value(QStringLiteral("time_ms")).toLongLong();
+            const QVariant legMfe = leg.value(QStringLiteral("mfe_usd"));
+            if (legMfe.isValid() && !legMfe.isNull())
+            {
+                mfeUsd = legMfe;
+            }
+            const QVariant legMae = leg.value(QStringLiteral("mae_usd"));
+            if (legMae.isValid() && !legMae.isNull())
+            {
+                maeUsd = legMae;
+            }
+        }
+
+        // An open round trip has no close row yet. Attach the running
+        // excursions from the positions poll so the history view can show
+        // them before the trade finishes.
+        if (exits.isEmpty())
+        {
+            for (const QVariant& posValue : m_positionsRaw)
+            {
+                const QVariantMap position = posValue.toMap();
+                if (position.value(QStringLiteral("exchange_position_id"))
+                        .toString() == group.first)
+                {
+                    const QVariant posMfe =
+                        position.value(QStringLiteral("mfe_usd"));
+                    const QVariant posMae =
+                        position.value(QStringLiteral("mae_usd"));
+                    if (posMfe.isValid() && !posMfe.isNull())
+                    {
+                        mfeUsd = posMfe;
+                    }
+                    if (posMae.isValid() && !posMae.isNull())
+                    {
+                        maeUsd = posMae;
+                    }
+                    break;
+                }
+            }
         }
 
         const qint64 entryMs =
@@ -743,6 +786,16 @@ QVariantList EngineController::mergedTradeHistory() const
         order[QStringLiteral("exit_time_ms")] = exitMs;
         order[QStringLiteral("pnl")] = pnl;
         order[QStringLiteral("fees")] = fees;
+        // Only present when the engine measured the position; legacy rows
+        // stay absent so the table can render a dash instead of 0.00.
+        if (mfeUsd.isValid() && !mfeUsd.isNull())
+        {
+            order[QStringLiteral("mfe_usd")] = mfeUsd;
+        }
+        if (maeUsd.isValid() && !maeUsd.isNull())
+        {
+            order[QStringLiteral("mae_usd")] = maeUsd;
+        }
         order[QStringLiteral("status")] =
             exits.isEmpty() ? QStringLiteral("open")
                             : QStringLiteral("closed");

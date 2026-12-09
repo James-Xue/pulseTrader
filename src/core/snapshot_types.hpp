@@ -128,6 +128,11 @@ inline void to_json(nlohmann::json &j, const Position &p)
     j["exchange_position_id"] = p.exchange_position_id;
     j["sl_price"] = p.sl_price;
     j["tp_price"] = p.tp_price;
+    // Running excursions, in USDT. Additive fields: older consumers ignore
+    // them, while the history view can show an OPEN round trip's current
+    // peak/trough until the close row persists the final values.
+    j["mfe_usd"] = p.mfe_usd;
+    j["mae_usd"] = p.mae_usd;
 }
 
 /// Serialize PortfolioSummary to JSON.

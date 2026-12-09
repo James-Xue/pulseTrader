@@ -1153,6 +1153,10 @@ Result<nlohmann::json> EngineServices::tradeHistory(
             { "market_type", it->market_type },
             { "exchange_position_id", it->exchange_position_id },
             { "epoch", it->epoch },
+            { "mfe_usd", it->mfe_usd ? nlohmann::json(*it->mfe_usd)
+                                     : nlohmann::json(nullptr) },
+            { "mae_usd", it->mae_usd ? nlohmann::json(*it->mae_usd)
+                                     : nlohmann::json(nullptr) },
         });
     }
 
@@ -2094,8 +2098,10 @@ EngineServices::closePosition(const nlohmann::json &params)
         const double exit_price = (venue_exit_price > 0.0)
             ? venue_exit_price
             : (pos.current_price > 0.0 ? pos.current_price : pos.entry_price);
+        double mfe_usd = 0.0;
+        double mae_usd = 0.0;
         const auto pnl = m_positionMgr.closePosition(
-            position_id, close_qty, exit_price);
+            position_id, close_qty, exit_price, &mfe_usd, &mae_usd);
         // Paper: the venue's realized number wins; the mirrored book may have
         // drifted (imported entry price, netting). Live keeps the PM number.
         const double realized = (nullptr != m_paperVenue)
@@ -2129,6 +2135,8 @@ EngineServices::closePosition(const nlohmann::json &params)
         report.fill_time           = now();
         report.final_status        = OrderStatus::Filled;
         report.exchange_position_id = exchange_pid;
+        report.mfe_usd = mfe_usd;
+        report.mae_usd = mae_usd;
         m_orderFlow.recordCfdClose(report, realized, pos.leverage,
                                    pos.quanto_multiplier);
 
@@ -3045,8 +3053,10 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
     // consumers can reconcile via API.
     const double exit_price = pos.current_price > 0.0
                                   ? pos.current_price : pos.entry_price;
+    double mfe_usd = 0.0;
+    double mae_usd = 0.0;
     const auto pnl = m_positionMgr.closePosition(
-        pos.position_id, pos.quantity, exit_price);
+        pos.position_id, pos.quantity, exit_price, &mfe_usd, &mae_usd);
     const double realized = pnl.has_value() ? pnl.value() : 0.0;
 
     execution::ExecutionReport report;
@@ -3063,6 +3073,8 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
     report.avg_fill_price    = exit_price;
     report.submit_mid_price  = exit_price;
     report.slippage_bps      = 0.0;
+    report.mfe_usd           = mfe_usd;
+    report.mae_usd           = mae_usd;
     report.fees              = 0.0;
     report.latency           = std::chrono::milliseconds{ 0 };
     report.submit_time       = now();
@@ -3189,6 +3201,9 @@ void EngineServices::tickPaperVenue(std::int64_t now_ms)
             positions.begin(), positions.end(),
             [&event](const risk::Position &pos)
             { return pos.exchange_position_id == event.exchange_position_id; });
+        bool excursions_known = false;
+        double mfe_usd = 0.0;
+        double mae_usd = 0.0;
         if (it == positions.end())
         {
             // The engine never had (or already lost) this position. Dropping
@@ -3203,7 +3218,9 @@ void EngineServices::tickPaperVenue(std::int64_t now_ms)
         else
         {
             const auto engine_pnl = m_positionMgr.closePosition(
-                it->position_id, event.closed_qty, event.fill_price);
+                it->position_id, event.closed_qty, event.fill_price,
+                &mfe_usd, &mae_usd);
+            excursions_known = engine_pnl.has_value();
             if (!engine_pnl.has_value())
             {
                 PULSE_LOG_WARN("control",
@@ -3248,6 +3265,11 @@ void EngineServices::tickPaperVenue(std::int64_t now_ms)
         report.fill_time = event.fill_time;
         report.final_status = OrderStatus::Filled;
         report.exchange_position_id = event.exchange_position_id;
+        if (excursions_known)
+        {
+            report.mfe_usd = mfe_usd;
+            report.mae_usd = mae_usd;
+        }
 
         m_orderFlow.recordExternalClose(report, event.realized_pnl,
                                         event.market_type, event.leverage,

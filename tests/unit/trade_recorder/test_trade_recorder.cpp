@@ -313,7 +313,7 @@ TEST(TradeRecorder, FreshDatabaseSetsUserVersion)
     SQLite::Database db(path, SQLite::OPEN_READONLY);
     SQLite::Statement stmt(db, "PRAGMA user_version");
     ASSERT_TRUE(stmt.executeStep());
-    EXPECT_EQ(2, stmt.getColumn(0).getInt64());
+    EXPECT_EQ(3, stmt.getColumn(0).getInt64());
 }
 
 TEST(TradeRecorder, MigrationUpgradesOldSchema)
@@ -372,13 +372,15 @@ VALUES ('OLD001', '', 123, 'BTC_USDT', 'buy', 'market', 0.001, 0.001,
     EXPECT_DOUBLE_EQ(1.0, t.quanto_multiplier);
     EXPECT_EQ("", t.exchange_position_id); // v2 default
     EXPECT_EQ(0, t.epoch);                 // v2 default
+    EXPECT_FALSE(t.mfe_usd.has_value());   // v3: legacy rows are unknown
+    EXPECT_FALSE(t.mae_usd.has_value());
 
     // New inserts work after migration.
     EXPECT_TRUE(ok(rec.recordTrade(make_report("NEW001"), 1.0, "s")));
     EXPECT_EQ(2, rec.tradeCount());
 
-    // Schema now has 22 columns (17 + market_type/leverage/quanto +
-    // exchange_position_id/epoch).
+    // Schema now has 24 columns (17 + market_type/leverage/quanto +
+    // exchange_position_id/epoch + mfe_usd/mae_usd).
     SQLite::Database db(path, SQLite::OPEN_READONLY);
     SQLite::Statement col_stmt(db, "PRAGMA table_info(trades)");
     int ncols = 0;
@@ -386,7 +388,7 @@ VALUES ('OLD001', '', 123, 'BTC_USDT', 'buy', 'market', 0.001, 0.001,
     {
         ++ncols;
     }
-    EXPECT_EQ(22, ncols);
+    EXPECT_EQ(24, ncols);
 }
 
 TEST(TradeRecorder, MigrationIdempotentReopen)
@@ -489,4 +491,39 @@ VALUES ('V1ROW', 123, 'BTC_USDT', 'buy', 'market', 0.001, 0.001,
     ASSERT_TRUE(stmt.executeStep());
     EXPECT_EQ("V1ROW", stmt.getColumn(1).getString());
     EXPECT_DOUBLE_EQ(1.0, stmt.getColumn(19).getDouble());
+}
+
+// ---------------------------------------------------------------------------
+// v3: close excursions (MFE / MAE)
+// ---------------------------------------------------------------------------
+
+TEST(TradeRecorder, PersistsCloseExcursions)
+{
+    auto recorder = open_memory_db();
+    auto report = make_report("CLOSE001");
+    report.mfe_usd = 12.5;
+    report.mae_usd = -3.75;
+
+    ASSERT_TRUE(ok(recorder.recordTrade(report, 4.0, "xau_bouncy_1m",
+                                        MarketType::Cfd, 10.0, 100.0)));
+
+    const auto rows = recorder.getTrades();
+    ASSERT_TRUE(ok(rows));
+    ASSERT_EQ(1u, value(rows).size());
+    ASSERT_TRUE(value(rows)[0].mfe_usd.has_value());
+    ASSERT_TRUE(value(rows)[0].mae_usd.has_value());
+    EXPECT_DOUBLE_EQ(12.5, *value(rows)[0].mfe_usd);
+    EXPECT_DOUBLE_EQ(-3.75, *value(rows)[0].mae_usd);
+}
+
+TEST(TradeRecorder, EntryRowsLeaveExcursionsNull)
+{
+    auto recorder = open_memory_db();
+    ASSERT_TRUE(ok(recorder.recordTrade(make_report("ENTRY001"), 0.0, "s")));
+
+    const auto rows = recorder.getTrades();
+    ASSERT_TRUE(ok(rows));
+    ASSERT_EQ(1u, value(rows).size());
+    EXPECT_FALSE(value(rows)[0].mfe_usd.has_value());
+    EXPECT_FALSE(value(rows)[0].mae_usd.has_value());
 }

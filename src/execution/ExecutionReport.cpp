@@ -35,7 +35,13 @@ nlohmann::json ExecutionReport::to_json() const
                                                      : "unknown" },
         // TradFi CFD only ("" elsewhere). Needed so a close/exit report can be
         // correlated with the position it closed.
-        { "exchange_position_id", exchange_position_id }
+        { "exchange_position_id", exchange_position_id },
+        // Close-only excursions in USDT. Null when the report did not come
+        // from a position close (entries, legacy rows).
+        { "mfe_usd", mfe_usd ? nlohmann::json(*mfe_usd)
+                             : nlohmann::json(nullptr) },
+        { "mae_usd", mae_usd ? nlohmann::json(*mae_usd)
+                             : nlohmann::json(nullptr) }
     };
 }
 

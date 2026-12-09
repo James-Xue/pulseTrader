@@ -171,8 +171,11 @@ class PositionManager
     /// a sync) must not resurrect a ghost entry just to label it.
     void setOrigin(const std::string &position_id, const std::string &origin);
 
+    /// The optional out-params receive the position's peak favourable and
+    /// adverse excursions (USDT) so the close trade row can persist them.
     [[nodiscard]] std::optional<double> closePosition(
-        const std::string &position_id, Quantity close_qty, Price exit_price);
+        const std::string &position_id, Quantity close_qty, Price exit_price,
+        double *out_mfe_usd = nullptr, double *out_mae_usd = nullptr);
 
     /// Remove a tracked position entirely (hot-sync ghost pruning).
     ///
@@ -193,7 +196,8 @@ class PositionManager
     /// Recalculates:
     ///   1. current_price = new price
     ///   2. unrealized_pnl = (current - entry) * qty * direction
-    ///   3. notional_value = abs(qty * current_price)
+    ///   3. mfe_usd / mae_usd = running max / min of unrealized_pnl
+    ///   4. notional_value = abs(qty * current_price)
     void updatePrice(const std::string &position_id, Price current_price);
 
     // --- Queries ---

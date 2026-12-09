@@ -5,6 +5,7 @@
 // TradeSummary is an aggregate over a set of trades.
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace pulse::trade_recorder
@@ -37,6 +38,10 @@ struct TradeRecord
     double quanto_multiplier;
     std::string exchange_position_id; ///< Venue id ("pp-276"); v2 column.
     std::int64_t epoch;               ///< Capital epoch; v2 column.
+    /// Close-only excursions in USDT (v3 columns). Empty on entry rows,
+    /// legacy rows, and closes whose source could not measure them.
+    std::optional<double> mfe_usd; ///< Max favourable excursion.
+    std::optional<double> mae_usd; ///< Max adverse excursion.
 };
 
 // ---------------------------------------------------------------------------

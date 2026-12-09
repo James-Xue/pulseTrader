@@ -1326,3 +1326,35 @@ TEST(PositionManager, ReduceOnlyCloseWithoutReferenceStillApproves)
     EXPECT_EQ(RiskDecision::Approved, res.decision);
     EXPECT_DOUBLE_EQ(0.5, res.approved_qty);
 }
+
+TEST(PositionManager, TracksAndExportsExcursions)
+{
+    // MFE/MAE follow the mark between entry and close, and the close path
+    // publishes them for the trade journal.
+    PositionManager pm(make_config());
+    const auto opened =
+        pm.openPosition("BTC_USDT", Side::Buy, 0.01, 50000.0, "s1");
+    ASSERT_TRUE(ok(opened));
+    const std::string id = value(opened);
+
+    // Mark up then down: peak +20, trough -10 (0.01 BTC x 2,000 / 1,000).
+    pm.updatePrice(id, 52000.0);
+    auto pos = pm.getPosition(id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_DOUBLE_EQ(20.0, pos->mfe_usd);
+    EXPECT_DOUBLE_EQ(0.0, pos->mae_usd);
+
+    pm.updatePrice(id, 49000.0);
+    pos = pm.getPosition(id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_DOUBLE_EQ(20.0, pos->mfe_usd);
+    EXPECT_DOUBLE_EQ(-10.0, pos->mae_usd);
+
+    double mfe = 0.0;
+    double mae = 0.0;
+    const auto pnl = pm.closePosition(id, 0.01, 50000.0, &mfe, &mae);
+    ASSERT_TRUE(pnl.has_value());
+    EXPECT_DOUBLE_EQ(0.0, pnl.value());
+    EXPECT_DOUBLE_EQ(20.0, mfe);
+    EXPECT_DOUBLE_EQ(-10.0, mae);
+}

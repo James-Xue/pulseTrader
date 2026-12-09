@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <optional>
 #include <string>
 
 namespace pulse::execution
@@ -36,6 +37,13 @@ struct ExecutionReport
     OrderStatus final_status;       ///< Filled or Cancelled (terminal state).
     std::string exchange_position_id; ///< TradFi CFD only — exchange-side position
                                       ///< id ("" elsewhere; the close endpoint needs it).
+
+    /// Position excursions captured at close, in USDT. Empty when the report
+    /// is not a position close, or when the source could not measure them
+    /// (legacy fills). The recorder stores them on the close trade row so the
+    /// history view can show "MFE / MAE" per round trip.
+    std::optional<double> mfe_usd; ///< Max favourable excursion (peak unrealized PnL).
+    std::optional<double> mae_usd; ///< Max adverse excursion (trough unrealized PnL).
 
     /// Default constructor — zero-initializes all fields.
     ExecutionReport()

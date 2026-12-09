@@ -129,6 +129,14 @@ struct Position
     double sl_price;  ///< Attached stop-loss price (0 = none).
     double tp_price;  ///< Attached take-profit price (0 = none).
 
+    // Peak/trough mark-to-market PnL over the position's life, in USDT.
+    // mfe_usd is the maximum favourable excursion (>= 0 when the position
+    // ever showed a profit); mae_usd is the maximum adverse excursion
+    // (<= 0 when it ever showed a loss). Updated on every mark and folded
+    // into the close trade row so history can show "MFE / MAE".
+    double mfe_usd;  ///< Max favourable excursion (peak unrealized PnL).
+    double mae_usd;  ///< Max adverse excursion (trough unrealized PnL).
+
     Position()
         : position_id{}
         , symbol{}
@@ -150,6 +158,8 @@ struct Position
         , exchange_position_id{}
         , sl_price{ 0.0 }
         , tp_price{ 0.0 }
+        , mfe_usd{ 0.0 }
+        , mae_usd{ 0.0 }
     {
     }
 };

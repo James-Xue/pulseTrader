@@ -81,7 +81,11 @@ CREATE TABLE IF NOT EXISTS trades (
     -- v2 (2026-11-27 audit P3): venue linkage + capital epoch. Appended after
     -- index 19 so a v1 binary keeps reading every existing column.
     exchange_position_id TEXT DEFAULT '',
-    epoch           INTEGER NOT NULL DEFAULT 0
+    epoch           INTEGER NOT NULL DEFAULT 0,
+    -- v3: close-only excursions (USDT). NULL on entries and legacy rows so
+    -- the history view can render "unknown" instead of a fake 0.00.
+    mfe_usd         REAL DEFAULT NULL,
+    mae_usd         REAL DEFAULT NULL
 );
 )";
 
@@ -232,6 +236,36 @@ Result<bool> TradeRecorder::migrateSchema()
             m_db->exec("PRAGMA user_version = 2");
         }
 
+        if (version < 3)
+        {
+            // v3 adds the close-only peak/trough excursions. Append-only, so
+            // a v2 binary that reads the first 22 columns keeps working.
+            const int has_mfe = m_db->execAndGet(
+                "SELECT COUNT(*) FROM pragma_table_info('trades') "
+                "WHERE name='mfe_usd'")
+                                    .getInt();
+            const int has_mae = m_db->execAndGet(
+                "SELECT COUNT(*) FROM pragma_table_info('trades') "
+                "WHERE name='mae_usd'")
+                                    .getInt();
+            if (0 == has_mfe || 0 == has_mae)
+            {
+                m_db->exec("BEGIN");
+                if (0 == has_mfe)
+                {
+                    m_db->exec("ALTER TABLE trades ADD COLUMN "
+                               "mfe_usd REAL DEFAULT NULL");
+                }
+                if (0 == has_mae)
+                {
+                    m_db->exec("ALTER TABLE trades ADD COLUMN "
+                               "mae_usd REAL DEFAULT NULL");
+                }
+                m_db->exec("COMMIT");
+            }
+            m_db->exec("PRAGMA user_version = 3");
+        }
+
         return true;
     }
     catch (const SQLite::Exception &e)
@@ -278,9 +312,10 @@ Result<bool> TradeRecorder::recordTrade(
             "order_type, requested_qty, filled_qty, avg_fill_price, "
             "submit_mid_price, slippage_bps, fees, pnl, latency_ms, "
             "final_status, strategy_name, market_type, leverage, "
-            "quanto_multiplier, exchange_position_id, epoch) "
+            "quanto_multiplier, exchange_position_id, epoch, "
+            "mfe_usd, mae_usd) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?, ?, ?, ?)");
+            "?, ?, ?, ?, ?, ?, ?)");
 
         stmt.bind(1, report.order_id);
         stmt.bind(2, report.client_order_id);
@@ -304,6 +339,23 @@ Result<bool> TradeRecorder::recordTrade(
         // v2: venue linkage + capital epoch (audit 2026-11-27 P3/P4).
         stmt.bind(20, report.exchange_position_id);
         stmt.bind(21, static_cast<std::int64_t>(m_epoch.load(std::memory_order_relaxed)));
+        // v3: NULL when the report is not a measured position close.
+        if (report.mfe_usd.has_value())
+        {
+            stmt.bind(22, *report.mfe_usd);
+        }
+        else
+        {
+            stmt.bind(22);
+        }
+        if (report.mae_usd.has_value())
+        {
+            stmt.bind(23, *report.mae_usd);
+        }
+        else
+        {
+            stmt.bind(23);
+        }
 
         stmt.exec();
 
@@ -421,6 +473,14 @@ Result<std::vector<TradeRecord>> TradeRecorder::getTrades(
             rec.quanto_multiplier = stmt.getColumn(19).getDouble();
             rec.exchange_position_id = stmt.getColumn(20).getString();
             rec.epoch = stmt.getColumn(21).getInt64();
+            rec.mfe_usd = stmt.isColumnNull(22)
+                              ? std::nullopt
+                              : std::optional<double>(
+                                    stmt.getColumn(22).getDouble());
+            rec.mae_usd = stmt.isColumnNull(23)
+                              ? std::nullopt
+                              : std::optional<double>(
+                                    stmt.getColumn(23).getDouble());
             results.push_back(std::move(rec));
         }
 
@@ -477,6 +537,14 @@ Result<std::vector<TradeRecord>> TradeRecorder::getTradesByStrategy(
             rec.quanto_multiplier = stmt.getColumn(19).getDouble();
             rec.exchange_position_id = stmt.getColumn(20).getString();
             rec.epoch = stmt.getColumn(21).getInt64();
+            rec.mfe_usd = stmt.isColumnNull(22)
+                              ? std::nullopt
+                              : std::optional<double>(
+                                    stmt.getColumn(22).getDouble());
+            rec.mae_usd = stmt.isColumnNull(23)
+                              ? std::nullopt
+                              : std::optional<double>(
+                                    stmt.getColumn(23).getDouble());
             results.push_back(std::move(rec));
         }
 
