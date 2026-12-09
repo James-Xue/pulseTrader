@@ -107,19 +107,19 @@ void TestAccountService::changePasswordReencryptsVault()
     // A wrong current password and a too-short new one are refused without
     // touching the vault or locking the session.
     QVERIFY(!service.changePassword(QStringLiteral("wrong"),
-                                    QStringLiteral("123456"),
-                                    QStringLiteral("123456")));
+                                    QStringLiteral("12"),
+                                    QStringLiteral("12")));
     QVERIFY(!service.lastError().isEmpty());
-    // Five characters is below the six-character floor.
+    // One character is below the two-character floor.
     QVERIFY(!service.changePassword(QStringLiteral("password123"),
-                                    QStringLiteral("short"),
-                                    QStringLiteral("short")));
+                                    QStringLiteral("x"),
+                                    QStringLiteral("x")));
     QVERIFY(service.unlocked());
 
-    // Re-encrypt under a six-character password; the profile survives.
+    // Re-encrypt under a two-character password; the profile survives.
     QVERIFY2(service.changePassword(QStringLiteral("password123"),
-                                    QStringLiteral("123456"),
-                                    QStringLiteral("123456")),
+                                    QStringLiteral("12"),
+                                    QStringLiteral("12")),
              qPrintable(service.lastError()));
     QVERIFY(service.unlocked());
     QCOMPARE(service.profileApiKey(), apiKey);
@@ -135,7 +135,7 @@ void TestAccountService::changePasswordReencryptsVault()
     {
         AccountService newReader;
         newReader.unlock(QStringLiteral("tester"),
-                         QStringLiteral("123456"));
+                         QStringLiteral("12"));
         QVERIFY2(newReader.unlocked(), qPrintable(newReader.lastError()));
         QCOMPARE(newReader.profileApiKey(), apiKey);
         QCOMPARE(newReader.profileApiSecret(), apiSecret);

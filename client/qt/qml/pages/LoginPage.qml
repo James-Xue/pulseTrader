@@ -159,7 +159,7 @@ Rectangle {
                         Layout.fillWidth: true
                         echoMode: TextInput.Password
                         placeholderText: root.createMode
-                                         ? qsTr("at least 6 characters")
+                                         ? qsTr("at least 2 characters")
                                          : qsTr("vault password")
                         // On the unlock form this is the last field, so Enter
                         // submits. On the create form Enter advances to the
