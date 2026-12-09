@@ -1,8 +1,13 @@
 # Single-Process Client — Target Architecture and Migration Plan
 
-> Status: P1–P4 implemented; P5 in progress (runtime status surface + Team page
-> parity landed, 2026-12-09); P6 pending. This document is the source of truth
-> for the refactor; update it as phases land.
+> **Branch policy (2026-12-09, operator decision): this branch is an
+> independent technical route. Do NOT merge it into `main`; `main` and
+> `refactor/single-process-client` evolve separately from here.**
+>
+> Status: P1–P4 implemented; P5 largely landed (runtime status surface, Team
+> page parity, GT ledger history, embedded paper mode); P6 pending. This
+> document is the source of truth for the single-process line; update it as
+> phases land.
 
 ## 1. Goal
 
@@ -85,10 +90,10 @@ Verified in P4 (all automated):
   against a real `SimAccountRuntime` (its own `EngineServices` and
   `JsonRpcServer`), with a push delivered through the observer queue.
 
-Still open: the P5 remainder (GT-ledger history parity, Orders/Positions
-member attribution, embedded paper mode, retiring the PySide viewer) and P6
-(offline tools and the socket/DataServer/binary cleanup). The 8081/8082
-control sockets and the 8090 DataServer stay until those phases retire them.
+Still open: the P5 remainder (Orders/Positions member attribution, retiring
+the PySide viewer) and P6 (offline tools and the socket/DataServer/binary
+cleanup). The 8081/8082 control sockets and the 8090 DataServer stay until
+those phases retire them.
 **During the migration, stop the external GT runner and XAU pack executor
 before launching a GT-enabled client**: both would trade the same SIM book and
 write the same ledger.
@@ -351,14 +356,18 @@ Landed slice — the operator status surface and Team page parity:
   runner's 1 Hz state snapshot. `GtHistoryDialog` renders the newest 20 closed
   trips (net of fees) plus the team summary (trades / win rate / net / fees).
   The runner thread owns the SQLite connection; no control thread opens it.
+- Embedded paper mode: ProfilePage's Paper selection starts a credential-free
+  paper engine in-process (`runEmbedded(..., paper=true)`) and attaches the
+  controller to its 8082 local dispatcher; the generated profile reuses the
+  repo paper state/lock/ledger, so it cannot run beside an external paper
+  engine. A live start clears the process-wide paper REST guard (profile
+  switch), the Settings start/stop buttons are hidden in embedded builds, and
+  the dual-engine mirror skips the missing live stack in embedded paper mode.
 
 Still to do:
 
 - Member attribution on the Orders/Positions pages (Active/Recent payloads
   already carry strategy/client_order_id).
-- Embedded paper mode: `ProfilePage` paper selection still waits for a socket
-  the embedded client never dials; it must start the in-process engine or
-  attach to the sim dispatcher.
 - Retire `app/ui.py`/`app/main.py` and the 8090 DataServer dependency after
   operator sign-off; the gold quote/indicator/BTC/log panels are research-only
   and are not part of the QML port.

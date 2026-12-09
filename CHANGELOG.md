@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format follows
 - The GT runner publishes a bounded ledger snapshot (newest 20 closed trips
   plus an SQL summary) through `get_gt_status`; the Qt Team page opens a
   read-only GT ledger history dialog with the net-of-fees round trips.
+- Paper mode in the single-process client starts a credential-free paper engine
+  in-process (`runEmbedded(..., paper=true)`) and attaches to its 8082 local
+  dispatcher instead of waiting for an externally launched engine. A live
+  start clears the process-wide paper REST guard after a profile switch.
 - Qt client local account: the password derives an AES-256-GCM vault key
   (PBKDF2-HMAC-SHA256), and the unlocked profile screen selects the Gate.io
   network/market and stores the API credentials encrypted on disk.

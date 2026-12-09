@@ -159,6 +159,11 @@ EngineLauncher::~EngineLauncher()
     stop();
 }
 
+bool EngineLauncher::embedded() const
+{
+    return EmbeddedEngine::available();
+}
+
 QString EngineLauncher::findEngineBinary()
 {
     // 1. Explicit override wins: useful for a packaged install and for tests.
@@ -429,6 +434,152 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
     return config;
 }
 
+QString EngineLauncher::buildPaperConfig(const QString& proxy,
+                                         const QString& repoRoot,
+                                         const QString& market,
+                                         const QString& symbols)
+{
+    // 1. Symbols: uppercase and deduplicated, with the gold fallback. Paper
+    //    execution is local, but market data is the real public feed.
+    QStringList list;
+
+    for (const QString& raw : symbols.split(QLatin1Char(','), Qt::SkipEmptyParts))
+    {
+        const QString symbol = raw.trimmed().toUpper();
+
+        if (!symbol.isEmpty() && !list.contains(symbol))
+        {
+            list.append(symbol);
+        }
+    }
+
+    if (list.isEmpty())
+    {
+        list.append(QStringLiteral("XAUUSD"));
+    }
+
+    QString activeMarket = market.trimmed().toLower();
+
+    if (QStringLiteral("cfd") != activeMarket
+        && QStringLiteral("futures") != activeMarket)
+    {
+        activeMarket = QStringLiteral("cfd");
+    }
+
+    const QString data = QDir(repoRoot).filePath(QStringLiteral("data"));
+    const QString logs = QDir(repoRoot).filePath(QStringLiteral("logs/paper"));
+    const QString primary = list.first();
+    const double quantity = primary.startsWith(QStringLiteral("XAU"))
+                                ? 0.01 : 0.001;
+
+    QString config;
+    QTextStream out(&config);
+
+    out << "symbols = [";
+
+    for (int index = 0; index < list.size(); ++index)
+    {
+        out << (0 == index ? "\"" : ", \"") << tomlString(list.at(index))
+            << "\"";
+    }
+
+    out << "]\n";
+    out << "watch_symbols = []\n";
+    out << "active_market = \"" << tomlString(activeMarket) << "\"\n\n";
+
+    // 2. Paper holds no credentials. A proxy is still honoured for the public
+    //    market-data feed; testnet is irrelevant in paper mode.
+    out << "[exchange]\n";
+    out << "testnet = false\n";
+    out << "apiKey = \"\"\n";
+    out << "apiSecret = \"\"\n";
+
+    if (!proxy.trimmed().isEmpty())
+    {
+        out << "proxyUrl = \"" << tomlString(proxy.trimmed()) << "\"\n";
+    }
+
+    out << "\n[log]\n";
+    out << "level = \"info\"\n";
+    out << "logDir = \"" << tomlString(logs) << "\"\n";
+    out << "toConsole = true\n";
+    out << "toFile = false\n";
+
+    out << "\n[strategy]\n";
+    out << "signal_only = true\n";
+    out << "signal_aggregator_threshold = 0.7\n";
+    out << "signal_cooldown_sec = 30\n";
+
+    out << "\n[[strategy.instances]]\n";
+    out << "name = \"momentum_scalper\"\n";
+    out << "symbol = \"" << tomlString(primary) << "\"\n";
+    out << "market_type = \"" << tomlString(activeMarket) << "\"\n";
+    out << "order_quantity = " << quantity << "\n";
+    out << "min_confidence = 0.6\n";
+    out << "enabled = true\n";
+    out << "poll_interval_ms = 500\n";
+
+    // The CFD venue has no order-book channel and the validator rejects an
+    // orderbook strategy on market_type "cfd".
+    if (QStringLiteral("cfd") != activeMarket)
+    {
+        out << "\n[[strategy.instances]]\n";
+        out << "name = \"orderbook_scalper\"\n";
+        out << "symbol = \"" << tomlString(primary) << "\"\n";
+        out << "market_type = \"" << tomlString(activeMarket) << "\"\n";
+        out << "order_quantity = " << quantity << "\n";
+        out << "min_confidence = 0.65\n";
+        out << "enabled = true\n";
+        out << "poll_interval_ms = 200\n";
+    }
+
+    out << "\n[control]\n";
+    out << "enabled = true\n";
+    out << "bindAddress = \"127.0.0.1\"\n";
+    out << "port = 8082\n";
+
+    out << "\n[sqlite]\n";
+    out << "enabled = true\n";
+    out << "dbPath = \"" << tomlString(QDir(data).filePath(
+        QStringLiteral("trades-paper.db"))) << "\"\n";
+    out << "record_signals = true\n";
+
+    // 3. Paper economics and state. Repo-root paths keep the embedded paper
+    //    engine on the SAME ledger/lock as the external `./run.sh paper`, so
+    //    the two can never run side by side and the history continues.
+    out << "\n[paper]\n";
+    out << "enabled = true\n";
+    out << "account_id = \"paper-client\"\n";
+    out << "initial_balance_usdt = 10000.0\n";
+    out << "state_file = \""
+        << tomlString(QDir(data).filePath(QStringLiteral("paper-state.json")))
+        << "\"\n";
+    out << "lock_file = \""
+        << tomlString(QDir(data).filePath(
+               QStringLiteral("engine.paper.lock"))) << "\"\n";
+    out << "maker_fee_rate = 0.0002\n";
+    out << "taker_fee_rate = 0.0005\n";
+    out << "spot_fee_rate = 0.001\n";
+    out << "cfd_commission_usdt_per_lot = 6.0\n";
+    out << "cfd_swap_usdt_per_lot_per_day = 0.0\n";
+    out << "slippage_bps = 0.0\n";
+    out << "fill_ratio = 1.0\n";
+    out << "max_mark_age_ms = 5000\n";
+    out << "maintenance_rate = 0.005\n";
+    out << "cfd_stop_out_level = 0.5\n";
+    out << "stop_out_enabled = true\n";
+    out << "snapshot_interval_ms = 1000\n";
+    out << "\n[paper.contract_volume]\n";
+    out << "XAUUSD = 100.0\n";
+    out << "XAGUSD = 5000.0\n";
+    out << "\n[paper.price_tick]\n";
+    out << "XAUUSD = 0.01\n";
+    out << "XAGUSD = 0.001\n";
+
+    out.flush();
+    return config;
+}
+
 bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
                            const QString& network, const QString& market,
                            const QString& proxy, const QString& symbols,
@@ -452,6 +603,16 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
     // file is still generated (credentials from the unlocked vault) and is
     // read by runEmbedded() in this process.
     const bool embedded = EmbeddedEngine::available();
+
+    // One in-process engine at a time, across BOTH launcher objects (live and
+    // paper). The per-object m_running check above cannot see the other one.
+    if (embedded && EmbeddedEngine::running())
+    {
+        setError(tr("The in-process engine is already running (live or "
+                    "paper)."));
+        return false;
+    }
+
     const QString binary = embedded ? QString() : findEngineBinary();
 
     if (!embedded && binary.isEmpty())
@@ -514,6 +675,7 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
             }
 
             m_running = false;
+            m_embeddedStarted = false;
             setError(tr("The in-process engine exited (code %1). "
                         "See the client log.").arg(exitCode));
             emit runningChanged();
@@ -529,6 +691,7 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
             return false;
         }
 
+        m_embeddedStarted = true;
         m_port = port;
         m_running = true;
         m_lastError.clear();
@@ -600,6 +763,13 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
 
 bool EngineLauncher::startPaper()
 {
+    // No credentials exist in paper mode, but the public market-data feed
+    // still goes through the operator's proxy when one is exported.
+    return startPaperWithProxy(qEnvironmentVariable("HTTPS_PROXY"));
+}
+
+bool EngineLauncher::startPaperWithProxy(const QString& proxy)
+{
     // 1. One process per launcher. The live launcher and this one are
     //    separate objects, so the operator can run both engines at once.
     if (m_running)
@@ -607,6 +777,83 @@ bool EngineLauncher::startPaper()
         setError(tr("The paper engine is already running."));
         return false;
     }
+
+    // Embedded build: no process exists to attach to. Generate a
+    // credential-free paper profile and run it in this process, exactly like
+    // the live launcher does. It publishes the 8082 local dispatcher, which
+    // is what the paper-mode controller attaches to.
+    if (EmbeddedEngine::available())
+    {
+        if (EmbeddedEngine::running())
+        {
+            setError(tr("The in-process engine is already running (live or "
+                        "paper)."));
+            return false;
+        }
+
+        const QString repoRoot =
+            findRepoRoot(QCoreApplication::applicationFilePath());
+
+        if (repoRoot.isEmpty())
+        {
+            setError(tr("Cannot locate the repository root for the paper "
+                        "profile."));
+            return false;
+        }
+
+        const QString runtimeDir = runtimeDirectory();
+        QDir().mkpath(runtimeDir);
+        m_configPath = runtimeDir + QStringLiteral("/paper-engine.toml");
+
+        QFile configFile(m_configPath);
+
+        if (!configFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            setError(tr("Cannot write the paper engine config: ")
+                     + configFile.errorString());
+            return false;
+        }
+
+        configFile.write(buildPaperConfig(proxy, repoRoot).toUtf8());
+        configFile.close();
+        // The profile carries no credentials, but keep it owner-only: it is
+        // still runtime state and the operator's proxy URL lives in it.
+        QFile::setPermissions(m_configPath,
+                              QFile::ReadOwner | QFile::WriteOwner);
+
+        EmbeddedEngine::setExitHandler([this](int exitCode)
+        {
+            if (0 == exitCode || !m_running)
+            {
+                return;
+            }
+
+            m_running = false;
+            m_embeddedStarted = false;
+            setError(tr("The in-process paper engine exited (code %1). "
+                        "See the client log.").arg(exitCode));
+            emit runningChanged();
+        });
+
+        if (!EmbeddedEngine::start(m_configPath, /*paper=*/true))
+        {
+            setError(tr("The in-process paper engine failed to start."));
+            cleanupRuntimeFiles();
+            return false;
+        }
+
+        m_embeddedStarted = true;
+        m_port = 8082;
+        m_running = true;
+        m_lastError.clear();
+        emit lastErrorChanged();
+        emit runningChanged();
+        return true;
+    }
+
+    // Standalone build: the externally launched paper engine owns its profile,
+    // so a caller-supplied proxy is not applied here.
+    Q_UNUSED(proxy);
 
     const QString binary = findEngineBinary();
 
@@ -713,13 +960,17 @@ bool EngineLauncher::startPaper()
 
 void EngineLauncher::stop()
 {
-    if (EmbeddedEngine::running())
+    // Only the launcher that started the in-process engine may stop it. A
+    // paper launcher pressing Stop must not kill a live engine it never
+    // launched.
+    if (m_embeddedStarted && EmbeddedEngine::running())
     {
         // Join the engine thread before returning: the runtime owns SQLite
         // handles and the venue state file, and the next profile switch must
         // not overlap the previous engine's shutdown.
         EmbeddedEngine::stop();
     }
+    m_embeddedStarted = false;
 
     if (nullptr != m_process)
     {

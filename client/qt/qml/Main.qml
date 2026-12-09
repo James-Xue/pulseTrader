@@ -102,6 +102,12 @@ ApplicationWindow {
         if (!root.showShell) {
             return
         }
+        // Embedded paper mode has no live stack to mirror: the paper engine is
+        // the only stack in this process. (Embedded live mode DOES host the
+        // sim stack, so the mirror attaches normally there.)
+        if (engine.paperMode && paperLauncher && paperLauncher.embedded) {
+            return
+        }
         if (engine.connectionState !== EngineController.Ready) {
             return
         }

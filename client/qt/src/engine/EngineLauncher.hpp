@@ -30,6 +30,10 @@ class EngineLauncher : public QObject
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(int port READ port NOTIFY runningChanged)
+    /// True when the engine runs inside this process (P2+ client). Paper mode
+    /// then starts an in-process paper engine instead of expecting an
+    /// externally launched 8082 process.
+    Q_PROPERTY(bool embedded READ embedded CONSTANT)
 
 public:
     explicit EngineLauncher(QObject* parent = nullptr);
@@ -43,19 +47,27 @@ public:
                            const QString& proxy, const QString& symbols,
                            int port);
 
-    /// Spawn the SIMULATED engine (`pulsetrader paper --config
-    /// trading.paper.toml`) so the client can run live and paper side by
-    /// side. The profile is located next to the client or the engine binary;
-    /// no credentials are written or needed (paper mode forbids them).
+    /// Start the SIMULATED engine. In a standalone build it spawns
+    /// `pulsetrader paper --config trading.paper.toml`; in an embedded build
+    /// it generates a credential-free paper profile and runs it in-process on
+    /// 8082. No credentials are written or needed (paper forbids them).
     Q_INVOKABLE bool startPaper();
 
+    /// Start the in-process paper engine with the profile's proxy (embedded
+    /// builds only; a standalone build falls back to startPaper()). Needed
+    /// because the paper profile carries no credentials but still reaches the
+    /// public market-data feeds through the operator's proxy.
+    Q_INVOKABLE bool startPaperWithProxy(const QString& proxy);
+
     /// Terminate the engine (SIGTERM, then SIGKILL after five seconds) and
-    /// delete the runtime config that contains the credentials.
+    /// delete the runtime config that contains the credentials. In an embedded
+    /// build only the launcher that started the engine stops it.
     Q_INVOKABLE void stop();
 
     [[nodiscard]] bool running() const { return m_running; }
     [[nodiscard]] QString lastError() const { return m_lastError; }
     [[nodiscard]] int port() const { return m_port; }
+    [[nodiscard]] bool embedded() const;
 
     /// Build the engine TOML for a profile. Exposed as a static function so
     /// the unit test can assert on it without spawning a process.
@@ -68,6 +80,14 @@ public:
                                              int port,
                                              const QString& runtimeDir,
                                              const QString& simRepoRoot = QString());
+
+    /// Build a credential-free paper profile for the in-process engine:
+    /// [paper] enabled, control port 8082, repo-root data paths, no [gt].
+    /// Static so the unit test can assert the TOML without starting anything.
+    [[nodiscard]] static QString buildPaperConfig(
+        const QString& proxy, const QString& repoRoot,
+        const QString& market = QStringLiteral("cfd"),
+        const QString& symbols = QStringLiteral("XAUUSD"));
 
     /// Locate the engine binary: PULSE_ENGINE_BIN, then the build trees next
     /// to the client, then PATH. Empty when nothing executable was found.
@@ -85,6 +105,9 @@ private:
     QProcess* m_process = nullptr;
     QString m_configPath;
     bool m_running = false;
+    /// True when this launcher started EmbeddedEngine; the stop() guard keeps
+    /// the paper launcher from stopping a live engine it did not start.
+    bool m_embeddedStarted = false;
     int m_port = 8081;
     QString m_lastError;
 };

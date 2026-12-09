@@ -31,8 +31,9 @@ public:
 
     /// Start the engine from a generated TOML profile. Returns as soon as the
     /// worker thread is launched; the UI attaches when the ready callback
-    /// registers the control ports.
-    static bool start(const QString& configPath);
+    /// registers the control ports. `paper` must agree with the profile's
+    /// [paper] enabled flag (the headless `paper` subcommand rule).
+    static bool start(const QString& configPath, bool paper = false);
 
     /// Ask the engine to stop and wait for its thread to finish.
     static void stop();

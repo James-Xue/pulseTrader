@@ -64,7 +64,7 @@ void EmbeddedEngine::setExitHandler(ExitHandler handler)
     g_exitHandler = std::move(handler);
 }
 
-bool EmbeddedEngine::start(const QString& configPath)
+bool EmbeddedEngine::start(const QString& configPath, bool paper)
 {
     if (g_running.load(std::memory_order_acquire))
     {
@@ -77,7 +77,7 @@ bool EmbeddedEngine::start(const QString& configPath)
     g_alive = std::make_shared<std::atomic<bool>>(true);
     g_running.store(true, std::memory_order_release);
 
-    g_thread = std::jthread([path]()
+    g_thread = std::jthread([path, paper]()
     {
         const auto alive = g_alive;
 
@@ -128,7 +128,7 @@ bool EmbeddedEngine::start(const QString& configPath)
             }, Qt::QueuedConnection);
         };
 
-        const int exitCode = pulse::engine::runEmbedded(path, ready);
+        const int exitCode = pulse::engine::runEmbedded(path, ready, paper);
 
         alive->store(false, std::memory_order_release);
 
@@ -261,7 +261,7 @@ bool EmbeddedEngine::running()
     return false;
 }
 
-bool EmbeddedEngine::start(const QString& /*configPath*/)
+bool EmbeddedEngine::start(const QString& /*configPath*/, bool /*paper*/)
 {
     return false;
 }

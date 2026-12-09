@@ -165,14 +165,20 @@ Flickable {
             }
 
             MacButton {
-                visible: !root.paperAttached && !root.paperConnecting
+                // The embedded build hosts live+sim in one process: the sim
+                // stack already exists in live mode and the paper engine is
+                // started from the profile page in paper mode. A separate
+                // start/stop here would fight that single engine.
+                visible: !(root.paperLauncher && root.paperLauncher.embedded)
+                         && !root.paperAttached && !root.paperConnecting
                          && !(root.paperLauncher && root.paperLauncher.running)
                 text: qsTr("Start paper engine")
                 onClicked: if (root.paperLauncher) root.paperLauncher.startPaper()
             }
 
             MacButton {
-                visible: root.paperLauncher && root.paperLauncher.running
+                visible: !(root.paperLauncher && root.paperLauncher.embedded)
+                         && root.paperLauncher && root.paperLauncher.running
                 text: qsTr("Stop paper engine")
                 destructive: true
                 onClicked: if (root.paperLauncher) root.paperLauncher.stop()

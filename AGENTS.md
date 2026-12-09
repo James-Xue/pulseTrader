@@ -3,6 +3,11 @@
 > This file tells AI coding assistants (Claude Code, GitHub Copilot, Cursor, etc.)\
 > how to work effectively within the pulseTrader codebase.
 
+> **Branch policy (2026-12-09, operator decision):** the branch
+> `refactor/single-process-client` (SPC) is an independent technical route.
+> Do NOT merge it into `main`, and do not "sync" the two branches. `main` and
+> SPC evolve as two separate products; see `docs/single-process-client.md`.
+
 ---
 
 ## Project in 30 Seconds

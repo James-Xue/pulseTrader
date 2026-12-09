@@ -773,6 +773,14 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         // curl — a missed branch in the control plane cannot reach mainnet.
         pulse::exchange::GateRestClient::setPaperGuardEnabled(true);
     }
+    else
+    {
+        // A paper engine that ran earlier in THIS process armed the guard.
+        // A live start must clear it, or every private REST call is rejected
+        // as if it were paper (profile switch inside the single-process
+        // client, 2026-12-09).
+        pulse::exchange::GateRestClient::setPaperGuardEnabled(false);
+    }
 
     // Single-instance guard. Paper takes its own lock so it can run beside
     // the live engine; two LIVE engines remain forbidden (2026-08-16).
@@ -3303,7 +3311,8 @@ int main(int argc, char *argv[])
 namespace pulse::engine
 {
 
-int runEmbedded(const std::string &configPath, StackReady onStackReady)
+int runEmbedded(const std::string &configPath, StackReady onStackReady,
+                bool paper)
 {
     g_embedded_stack_ready = std::move(onStackReady);
     g_stop_requested.store(false, std::memory_order_release);
@@ -3316,7 +3325,7 @@ int runEmbedded(const std::string &configPath, StackReady onStackReady)
     std::string config = configPath;
     char *argv[] = { flag.data(), config.data() };
 
-    const int rc = runTrade(2, argv, /*paper_requested=*/false);
+    const int rc = runTrade(2, argv, paper);
     g_embedded_stack_ready = nullptr;
     return rc;
 }

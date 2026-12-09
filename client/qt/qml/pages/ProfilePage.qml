@@ -136,9 +136,17 @@ Rectangle {
         }
 
         if (root.paperMode) {
-            // Paper mode attaches to the engine the team already runs
-            // (`./run.sh paper`, 8082). Nothing is launched and the saved
-            // live credentials are untouched.
+            // Embedded builds have no externally launched 8082 engine: start
+            // a credential-free paper engine in this process. Standalone
+            // builds attach only (the operator runs ./run.sh paper). The
+            // proxy is needed for the public market-data feed; no credentials
+            // exist in paper mode.
+            if (root.launcher.embedded && !root.launcher.running) {
+                if (!root.launcher.startPaperWithProxy(
+                            root.account.profileProxy)) {
+                    return
+                }
+            }
             root.connectRequested = true
             root.engine.connectToEngine("127.0.0.1", root.controlPort, false, "")
             return
@@ -315,7 +323,7 @@ Rectangle {
                         Layout.leftMargin: 100
                         Layout.fillWidth: true
                         visible: root.paperMode
-                        text: qsTr("Attaches to the paper engine on 127.0.0.1:8082 (trading.paper.toml). Start it with ./run.sh paper; the GT team runs on the same engine.")
+                        text: qsTr("Paper engine on 127.0.0.1:8082. Standalone builds attach to the engine started with ./run.sh paper; embedded builds start a credential-free paper engine in this process. The GT team runs on the live profile's co-hosted sim account.")
                         color: Style.tertiaryText
                         font.pixelSize: Style.fontSizeSmall
                         wrapMode: Text.WordWrap

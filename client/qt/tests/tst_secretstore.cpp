@@ -25,6 +25,7 @@ private slots:
     void configTestnetForcesFutures();
     void configEscapesSecret();
     void configEmbedsGtRuntime();
+    void paperConfigIsCredentialFree();
 
 private:
     static QJsonObject samplePayload();
@@ -250,6 +251,32 @@ void TestSecretStore::configEmbedsGtRuntime()
 #else
     QSKIP("This build does not link the embedded GT runtime");
 #endif
+}
+
+void TestSecretStore::paperConfigIsCredentialFree()
+{
+    // The embedded paper engine gets a generated profile: no credentials, its
+    // own [paper] identity on 8082, and no [gt]/[sim_account] sections (GT is
+    // hosted by the live profile's co-hosted sim stack).
+    const QString config = EngineLauncher::buildPaperConfig(
+        QStringLiteral("http://127.0.0.1:7897"), QStringLiteral("/repo"));
+
+    QVERIFY(config.contains(QStringLiteral("[paper]\nenabled = true")));
+    QVERIFY(config.contains(QStringLiteral("apiKey = \"\"")));
+    QVERIFY(config.contains(QStringLiteral("apiSecret = \"\"")));
+    QVERIFY(config.contains(
+        QStringLiteral("proxyUrl = \"http://127.0.0.1:7897\"")));
+    QVERIFY(config.contains(QStringLiteral("port = 8082")));
+    QVERIFY(config.contains(
+        QStringLiteral("/repo/data/paper-state.json")));
+    QVERIFY(config.contains(
+        QStringLiteral("/repo/data/engine.paper.lock")));
+    QVERIFY(config.contains(
+        QStringLiteral("/repo/data/trades-paper.db")));
+    QVERIFY(config.contains(QStringLiteral("symbols = [\"XAUUSD\"]")));
+    QVERIFY(config.contains(QStringLiteral("active_market = \"cfd\"")));
+    QVERIFY(!config.contains(QStringLiteral("[gt]")));
+    QVERIFY(!config.contains(QStringLiteral("[sim_account]")));
 }
 
 QTEST_MAIN(TestSecretStore)

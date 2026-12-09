@@ -1215,22 +1215,22 @@
         <translation type="vanished">pulseTrader</translation>
     </message>
     <message>
-        <location filename="../qml/Main.qml" line="166"/>
+        <location filename="../qml/Main.qml" line="172"/>
         <source>engine launcher</source>
         <translation>引擎启动器</translation>
     </message>
     <message>
-        <location filename="../qml/Main.qml" line="168"/>
+        <location filename="../qml/Main.qml" line="174"/>
         <source>account</source>
         <translation>账户</translation>
     </message>
     <message>
-        <location filename="../qml/Main.qml" line="169"/>
+        <location filename="../qml/Main.qml" line="175"/>
         <source>control socket</source>
         <translation>控制连接</translation>
     </message>
     <message>
-        <location filename="../qml/Main.qml" line="594"/>
+        <location filename="../qml/Main.qml" line="600"/>
         <source>Copied %1 chars to clipboard</source>
         <translation>已复制 %1 个字符到剪贴板</translation>
     </message>
@@ -2219,191 +2219,195 @@
 <context>
     <name>ProfilePage</name>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="259"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="267"/>
         <source>Connect an exchange</source>
         <translation>连接交易所</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="269"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="277"/>
         <source>Gate.io · read-only monitor</source>
         <translation>Gate.io · 只读监控</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="330"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="326"/>
+        <source>Paper engine on 127.0.0.1:8082. Standalone builds attach to the engine started with ./run.sh paper; embedded builds start a credential-free paper engine in this process. The GT team runs on the live profile&apos;s co-hosted sim account.</source>
+        <translation>模拟引擎运行在 127.0.0.1:8082。独立构建连接由 ./run.sh paper 启动的引擎;内嵌构建会在本进程启动一个无凭据的模拟引擎。GT 团队运行在实盘配置的同一进程模拟账户上。</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/ProfilePage.qml" line="338"/>
         <source>Exchange</source>
         <translation>交易所</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="337"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="345"/>
         <source>Gate.io</source>
         <translation>Gate.io</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="350"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="358"/>
         <source>Network</source>
         <translation>网络</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="358"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="366"/>
         <source>Mainnet</source>
         <translation>主网</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="358"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="366"/>
         <source>Testnet</source>
         <translation>测试网</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="371"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="379"/>
         <source>Market</source>
         <translation>市场</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="379"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="387"/>
         <source>Spot</source>
         <translation>现货</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="379"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="387"/>
         <source>Futures</source>
         <translation>合约</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="379"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="387"/>
         <source>CFD</source>
         <translation>CFD</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="389"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="397"/>
         <source>Gate.io testnet is futures-only.</source>
         <translation>Gate.io 测试网仅支持期货。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="399"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="407"/>
         <source>API key</source>
         <translation>API 密钥</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="414"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="422"/>
         <source>Gate.io API key</source>
         <translation>Gate.io API 密钥</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="423"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="431"/>
         <source>API secret</source>
         <translation>API 私钥</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="434"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="442"/>
         <source>Gate.io API secret</source>
         <translation>Gate.io API 私钥</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="442"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="450"/>
         <source>Show API key and secret</source>
         <translation>显示 API 密钥与私钥</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="450"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="458"/>
         <source>Proxy (optional)</source>
         <translation>代理（可选）</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="459"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="467"/>
         <source>http://127.0.0.1:7897</source>
         <translation>http://127.0.0.1:7897</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="468"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="476"/>
         <source>Watch symbols</source>
         <translation>自选交易对</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="477"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="485"/>
         <source>BTC_USDT, ETH_USDT, XAU_USDT</source>
         <translation>BTC_USDT, ETH_USDT, XAU_USDT</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="486"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="494"/>
         <source>Comma separated, streamed in the selected market. Use names valid there — spot XAUT_USDT, futures XAU_USDT, CFD XAUUSD.</source>
         <translation>用逗号分隔，仅在所选市场内订阅。请使用该市场有效的名称——现货 XAUT_USDT、期货 XAU_USDT、CFD XAUUSD。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="503"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="511"/>
         <source>Gold preset</source>
         <translation>黄金预设</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="506"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="514"/>
         <source>Mainnet · CFD · XAUUSD</source>
         <translation>主网 · CFD · XAUUSD</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="518"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="526"/>
         <source>Starting engine…</source>
         <translation>正在启动引擎…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="569"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="577"/>
         <source>Sign out?</source>
         <translation>退出登录？</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="570"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="578"/>
         <source>This stops the local engine and locks the account vault. Open exchange positions are not closed and remain visible in the Gate app.</source>
         <translation>这会停止本地引擎并锁定账户保险库。交易所持仓不会被平掉，仍可在 Gate App 中查看。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="516"/>
-        <location filename="../qml/pages/ProfilePage.qml" line="520"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="524"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="528"/>
         <source>Connecting…</source>
         <translation>连接中…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="520"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="528"/>
         <source>Connect</source>
         <translation>连接</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="545"/>
-        <location filename="../qml/pages/ProfilePage.qml" line="571"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="553"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="579"/>
         <source>Sign out</source>
         <translation>退出登录</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="554"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="562"/>
         <source>Keys are stored in an encrypted local vault (AES-256-GCM). The engine runs in signal-only mode and places no orders.</source>
         <translation>密钥保存在本地加密档案库（AES-256-GCM）中。引擎以仅发信号模式运行，不会下单。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="295"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="303"/>
         <source>Mode</source>
         <translation>模式</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="303"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="311"/>
         <source>Live</source>
         <translation>实盘</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="303"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="311"/>
         <source>Paper</source>
         <translation>纸面</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="516"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="524"/>
         <source>Connect (paper)</source>
         <translation>连接纸面</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="268"/>
+        <location filename="../qml/pages/ProfilePage.qml" line="276"/>
         <source>Paper engine · 127.0.0.1:8082</source>
         <translation>纸面引擎 · 127.0.0.1:8082</translation>
     </message>
     <message>
-        <location filename="../qml/pages/ProfilePage.qml" line="318"/>
         <source>Attaches to the paper engine on 127.0.0.1:8082 (trading.paper.toml). Start it with ./run.sh paper; the GT team runs on the same engine.</source>
-        <translation>连接到 127.0.0.1:8082 上运行的纸面引擎（trading.paper.toml）。先用 ./run.sh paper 启动；GT 团队也连同一引擎。</translation>
+        <translation type="vanished">连接到 127.0.0.1:8082 上运行的纸面引擎（trading.paper.toml）。先用 ./run.sh paper 启动；GT 团队也连同一引擎。</translation>
     </message>
 </context>
 <context>
@@ -2508,7 +2512,7 @@
     </message>
     <message>
         <location filename="../qml/pages/SettingsPage.qml" line="104"/>
-        <location filename="../qml/pages/SettingsPage.qml" line="250"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="256"/>
         <source>stopped</source>
         <translation>已停止</translation>
     </message>
@@ -2524,7 +2528,7 @@
     </message>
     <message>
         <location filename="../qml/pages/SettingsPage.qml" line="120"/>
-        <location filename="../qml/pages/SettingsPage.qml" line="269"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="275"/>
         <source>ready</source>
         <translation>就绪</translation>
     </message>
@@ -2549,147 +2553,147 @@
         <translation>位于 127.0.0.1:8082 的模拟交易所，可与实盘引擎并行。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="170"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="175"/>
         <source>Start paper engine</source>
         <translation>启动模拟引擎</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="176"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="182"/>
         <source>Stop paper engine</source>
         <translation>停止模拟引擎</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="194"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="200"/>
         <source>Uses trading.paper.toml; live credentials are never written for it. Closing the client stops an engine it started.</source>
         <translation>使用 trading.paper.toml；不会写入实盘密钥。关闭客户端会停止由它启动的引擎。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="237"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="243"/>
         <source>Data server</source>
         <translation>数据服务</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="247"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="253"/>
         <source>unavailable</source>
         <translation>不可用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="249"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="255"/>
         <source>listening on 127.0.0.1:%1</source>
         <translation>监听 127.0.0.1:%1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="263"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="269"/>
         <source>Engine feed</source>
         <translation>引擎数据</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="269"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="275"/>
         <source>waiting</source>
         <translation>等待中</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="275"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="281"/>
         <source>Consumers</source>
         <translation>下游连接</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="281"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="287"/>
         <source>%1 / %2</source>
         <translation>%1 / %2</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="291"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="297"/>
         <source>XAUUSD · CFD · 1m · 500 candles · updates at 2 Hz</source>
         <translation>XAUUSD · CFD · 1 分钟 · 500 根 K 线 · 2 Hz 刷新</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="321"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="327"/>
         <source>(no strategy)</source>
         <translation>（无策略）</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="326"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="332"/>
         <source>last seen %1</source>
         <translation>最后活跃 %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="339"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="345"/>
         <source>No consumers connected.</source>
         <translation>暂无下游连接。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="354"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="360"/>
         <source>Alt-coin spot holdings</source>
         <translation>小币现货持仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="365"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="371"/>
         <source>Prices every held coin with extra REST calls; turn off for faster balance updates.</source>
         <translation>对每个持有的币种额外发起 REST 询价；关闭可加快余额刷新。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="415"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="421"/>
         <source>Polling</source>
         <translation>轮询</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="422"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="428"/>
         <source>Turning polling off freezes every page; ages in the headers keep counting so stale data stays obvious.</source>
         <translation>关闭轮询会冻结所有页面；页头的时间仍在累计，数据过期会一目了然。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="439"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="445"/>
         <source>Keyboard shortcuts</source>
         <translation>键盘快捷键</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="440"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="446"/>
         <source>Select Change, then press the new combination. Escape cancels.</source>
         <translation>选择「更改」，然后按下新的组合键。按 Esc 取消。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="472"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="478"/>
         <source>Disabled</source>
         <translation>已禁用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="481"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="487"/>
         <source>Change</source>
         <translation>更改</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="487"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="493"/>
         <source>Reset</source>
         <translation>重置</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="500"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="506"/>
         <source>Reset all</source>
         <translation>全部重置</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="515"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="521"/>
         <source>Switch engine…</source>
         <translation>切换引擎…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="524"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="530"/>
         <source>Sign out…</source>
         <translation>退出登录…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="540"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="546"/>
         <source>Sign out?</source>
         <translation>退出登录？</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="541"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="547"/>
         <source>This stops the local engine, detaches the sockets and locks the account vault. Open exchange positions are not closed and remain visible in the Gate app.</source>
         <translation>这会停止本地引擎、断开连接并锁定账户保险库。交易所持仓不会被平掉，仍可在 Gate App 中查看。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="542"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="548"/>
         <source>Sign out</source>
         <translation>退出登录</translation>
     </message>
@@ -2698,12 +2702,12 @@
         <translation type="vanished">停止引擎并退出登录</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="381"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="387"/>
         <source>Red = up, green = down</source>
         <translation>红涨绿跌</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="388"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="394"/>
         <source>Colours price direction and PnL for the Chinese convention; uncheck for green-up / red-down.</source>
         <translation>上涨/盈利显示红色、下跌/亏损显示绿色；取消勾选则相反（绿涨红跌）。</translation>
     </message>
@@ -3897,70 +3901,102 @@
 <context>
     <name>pulse::client::EngineLauncher</name>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="441"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="441"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="592"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="592"/>
         <source>The engine is already running.</source>
         <translation>引擎已在运行。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="447"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="447"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="598"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="598"/>
         <source>Invalid control port.</source>
         <translation>控制端口无效。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="459"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="615"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="459"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="615"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="611"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="789"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="611"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="789"/>
+        <source>The in-process engine is already running (live or paper).</source>
+        <translation>进程内引擎已在运行(实盘或模拟)。</translation>
+    </message>
+    <message>
+        <location filename="../src/engine/EngineLauncher.cpp" line="620"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="862"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="620"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="862"/>
         <source>Engine binary not found. Set PULSE_ENGINE_BIN or build apps/pulsetrader.</source>
         <translation>找不到引擎可执行文件。请设置 PULSE_ENGINE_BIN 或构建 apps/pulsetrader。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="485"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="485"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="646"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="646"/>
         <source>Cannot write the engine config: </source>
         <translation>无法写入引擎配置：</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="517"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="517"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="679"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="679"/>
         <source>The in-process engine exited (code %1). See the client log.</source>
         <translation>进程内引擎已退出（代码 %1）。请查看客户端日志。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="527"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="527"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="689"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="689"/>
         <source>The in-process engine failed to start.</source>
         <translation>进程内引擎启动失败。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="586"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="586"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="749"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="749"/>
         <source>The engine failed to start: </source>
         <translation>引擎启动失败：</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="607"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="607"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="777"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="777"/>
         <source>The paper engine is already running.</source>
         <translation>模拟引擎已在运行。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="655"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="655"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="799"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="799"/>
+        <source>Cannot locate the repository root for the paper profile.</source>
+        <translation>无法定位模拟配置所需的仓库根目录。</translation>
+    </message>
+    <message>
+        <location filename="../src/engine/EngineLauncher.cpp" line="812"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="812"/>
+        <source>Cannot write the paper engine config: </source>
+        <translation>无法写入模拟引擎配置:</translation>
+    </message>
+    <message>
+        <location filename="../src/engine/EngineLauncher.cpp" line="833"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="833"/>
+        <source>The in-process paper engine exited (code %1). See the client log.</source>
+        <translation>进程内模拟引擎已退出(代码 %1)。请查看客户端日志。</translation>
+    </message>
+    <message>
+        <location filename="../src/engine/EngineLauncher.cpp" line="840"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="840"/>
+        <source>The in-process paper engine failed to start.</source>
+        <translation>进程内模拟引擎启动失败。</translation>
+    </message>
+    <message>
+        <location filename="../src/engine/EngineLauncher.cpp" line="902"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="902"/>
         <source>trading.paper.toml not found; start the paper engine with ./run.sh paper.</source>
         <translation>未找到 trading.paper.toml；请用 ./run.sh paper 启动模拟引擎。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="699"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="699"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="946"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="946"/>
         <source>The paper engine failed to start: </source>
         <translation>模拟引擎启动失败：</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="765"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="765"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="1016"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="1016"/>
         <source>The engine exited (code %1). See the runtime log.</source>
         <translation>引擎已退出（代码 %1）。请查看运行日志。</translation>
     </message>

@@ -48,8 +48,11 @@ using StackReady = std::function<void(const EmbeddedStack &)>;
 
 /// Run the engine on the calling thread until requestStop() is called.
 /// `configPath` is a normal engine TOML (the client's generated profile).
+/// `paper` must agree with the config's [paper] enabled flag, exactly like the
+/// headless `paper` subcommand; a mismatch aborts with a diagnostic.
 /// Returns the same exit code the headless binary would use.
-int runEmbedded(const std::string &configPath, StackReady onStackReady);
+int runEmbedded(const std::string &configPath, StackReady onStackReady,
+                bool paper = false);
 
 /// Ask runEmbedded() to leave its main loop and shut the engine down.
 void requestStop();
