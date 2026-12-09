@@ -13,7 +13,7 @@ namespace pulse::client
 namespace
 {
 
-constexpr int kMinPasswordLength = 8;
+constexpr int kMinPasswordLength = 6;
 constexpr int kMinUsernameLength = 2;
 
 /// Sections of the profile JSON. Kept as constants so a typo cannot silently
@@ -208,7 +208,7 @@ bool AccountService::changePassword(const QString& currentPassword,
         return false;
     }
 
-    // 2. Reuse the create-account policy: eight characters minimum, and the
+    // 2. Reuse the create-account policy: six characters minimum, and the
     //    confirmation must match exactly.
     if (newPassword.size() < kMinPasswordLength)
     {

@@ -68,7 +68,7 @@ Dialog {
 
         SelectableText {
             Layout.fillWidth: true
-            text: qsTr("Changing the password re-encrypts the local vault. Your Gate.io API key, secret and profile are kept. Minimum 8 characters.")
+            text: qsTr("Changing the password re-encrypts the local vault. Your Gate.io API key, secret and profile are kept. Minimum 6 characters.")
             color: Style.secondaryText
             font.pixelSize: Style.fontSizeSmall
             wrapMode: TextEdit.Wrap
@@ -96,7 +96,7 @@ Dialog {
             id: newField
             Layout.fillWidth: true
             echoMode: TextInput.Password
-            placeholderText: qsTr("at least 8 characters")
+            placeholderText: qsTr("at least 6 characters")
             onAccepted: confirmField.forceActiveFocus()
         }
 

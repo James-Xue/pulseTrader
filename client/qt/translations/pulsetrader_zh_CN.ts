@@ -1169,8 +1169,8 @@
     </message>
     <message>
         <location filename="../qml/pages/LoginPage.qml" line="162"/>
-        <source>at least 8 characters</source>
-        <translation>至少 8 个字符</translation>
+        <source>at least 6 characters</source>
+        <translation>至少 6 个字符</translation>
     </message>
     <message>
         <location filename="../qml/pages/LoginPage.qml" line="163"/>
