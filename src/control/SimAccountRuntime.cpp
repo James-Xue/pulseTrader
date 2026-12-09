@@ -28,8 +28,11 @@
 #include "backtest/SqliteKlineReader.hpp"
 #endif
 
+#include <nlohmann/json.hpp>
+
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <filesystem>
 #include <utility>
 
@@ -47,6 +50,54 @@ std::int64_t nowMs()
 }
 
 } // namespace
+
+std::optional<SimSeedBalances> seedBalancesFromAccountJson(
+    const nlohmann::json &snapshot) noexcept
+{
+    try
+    {
+        // 1. Every wallet leg must be present. EngineServices::account()
+        //    fills the futures fields (available/total) only when its REST
+        //    call succeeds, and the spot/cfd objects appear only on their own
+        //    success. A missing leg means a partial snapshot; defaulting it
+        //    to zero would permanently seed a wrong first-run balance.
+        if (!snapshot.is_object() || !snapshot.value("available", false)
+            || !snapshot.contains("total") || !snapshot.contains("spot")
+            || !snapshot["spot"].is_object()
+            || !snapshot["spot"].contains("total")
+            || !snapshot.contains("cfd") || !snapshot["cfd"].is_object()
+            || !snapshot["cfd"].contains("total"))
+        {
+            return std::nullopt;
+        }
+
+        SimSeedBalances out;
+        out.spot_usdt = snapshot["spot"].value("total", 0.0);
+        // The top-level total is the futures wallet; the CFD wallet is
+        // reported separately in USD.
+        out.futures_usdt = snapshot.value("total", 0.0);
+        out.cfd_usdt = snapshot["cfd"].value("total", 0.0);
+
+        // 2. Reject values that cannot seed a ledger. Zero is legitimate (an
+        //    empty real account mirrors as empty); NaN/inf/negative are not.
+        if (!std::isfinite(out.spot_usdt)
+            || !std::isfinite(out.futures_usdt)
+            || !std::isfinite(out.cfd_usdt) || 0.0 > out.spot_usdt
+            || 0.0 > out.futures_usdt || 0.0 > out.cfd_usdt)
+        {
+            return std::nullopt;
+        }
+
+        return out;
+    }
+    catch (const std::exception &)
+    {
+        // nlohmann::json::type_error on a balance field that is not a number
+        // must degrade to the configured seed, never escape into engine
+        // startup: a sim failure must not stop the live engine.
+        return std::nullopt;
+    }
+}
 
 SimAccountRuntime::SimAccountRuntime(const PulseConfig &live_cfg,
                                      SimSeedProvider seed_provider)

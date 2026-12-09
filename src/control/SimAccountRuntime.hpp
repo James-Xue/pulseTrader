@@ -21,6 +21,8 @@
 
 #include "core/config.hpp"
 
+#include <nlohmann/json_fwd.hpp>
+
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -58,6 +60,16 @@ struct SimSeedBalances
 /// Callback into the live stack's account snapshot. Returns nullopt when the
 /// live account cannot be read; runs on the engine's startup thread only.
 using SimSeedProvider = std::function<std::optional<SimSeedBalances>()>;
+
+/// Parse the live get_account snapshot into first-run seed balances.
+///
+/// Requires ALL THREE wallet legs: the futures `available` flag and top-level
+/// `total`, plus the spot and cfd objects with their `total`. A partial
+/// snapshot is rejected as a whole — seeding a missing leg as zero would look
+/// like a successful live seed and be persisted for the ledger's lifetime.
+/// Returns nullopt for a malformed payload and never throws.
+[[nodiscard]] std::optional<SimSeedBalances> seedBalancesFromAccountJson(
+    const nlohmann::json &snapshot) noexcept;
 
 class SimAccountRuntime
 {

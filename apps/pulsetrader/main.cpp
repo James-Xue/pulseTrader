@@ -1864,23 +1864,19 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         auto live_seed =
             [&services]() -> std::optional<pulse::control::SimSeedBalances>
         {
-            const auto snapshot = services.account(false);
-
-            if (!snapshot.value("available", false))
+            // EngineServices::account() parses REST payloads with
+            // nlohmann::json; a malformed field must degrade to the
+            // configured seed, never terminate the live engine during
+            // startup (a sim failure must not stop live trading).
+            try
+            {
+                return pulse::control::seedBalancesFromAccountJson(
+                    services.account(false));
+            }
+            catch (const std::exception &)
             {
                 return std::nullopt;
             }
-
-            pulse::control::SimSeedBalances out;
-            out.spot_usdt = snapshot.value("spot", nlohmann::json::object())
-                                .value("total", 0.0);
-            // The top-level total is the futures wallet (see
-            // EngineServices::account); the CFD wallet is reported
-            // separately in USD.
-            out.futures_usdt = snapshot.value("total", 0.0);
-            out.cfd_usdt = snapshot.value("cfd", nlohmann::json::object())
-                               .value("total", 0.0);
-            return out;
         };
 
         sim_runtime = std::make_unique<pulse::control::SimAccountRuntime>(

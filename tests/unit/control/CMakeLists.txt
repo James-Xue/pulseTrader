@@ -1,4 +1,20 @@
 # tests/unit/control — control plane unit tests
+add_executable(test_control_sim_seed
+    test_sim_seed.cpp
+)
+target_link_libraries(test_control_sim_seed
+    PRIVATE
+        pulse::control
+        pulse::core
+        pulse::logging
+        # SimAccountRuntime.cpp references SqliteKlineReader (sim warmup);
+        # the whole TU is linked in, so the backtest archive must be present.
+        pulse::backtest
+        GTest::gtest_main
+)
+include(GoogleTest)
+gtest_discover_tests(test_control_sim_seed)
+
 add_executable(test_control_json_rpc
     test_json_rpc_server.cpp
 )

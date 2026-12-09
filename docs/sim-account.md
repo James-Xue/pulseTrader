@@ -138,8 +138,10 @@ port = 8082
 
 `seed_from_live = true` seeds a **first-run** ledger from the live account's
 real per-leg balances (spot USDT / futures USDT / CFD USD) instead of
-`initial_balance_usdt`. Once the state file exists the option is inert; a
-failed or unauthenticated live lookup falls back to `initial_balance_usdt`.
+`initial_balance_usdt`. All three legs must be readable: a partial snapshot
+(any leg's REST query failed) falls back to `initial_balance_usdt` rather than
+seeding the missing leg as zero. Once the state file exists the option is
+inert, and an unauthenticated live lookup also falls back.
 
 Rules enforced by the validator:
 
