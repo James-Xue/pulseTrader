@@ -478,14 +478,81 @@ ColumnLayout {
     /// Order: time, symbol, side, qty, price, pnl, fees, status. The ninth
     /// (Strategy) column absorbs the remainder, so flooring the others can
     /// never leave a gap on the right.
-    readonly property var historyColumnRatios: [
+    ///
+    /// The header separators are draggable: dragging one moves width between
+    /// its two columns (and, for the last separator, between Status and the
+    /// flexible Strategy column), so the table always fits the viewport.
+    property var historyRatios: [
         0.12, 0.11, 0.10, 0.09, 0.12, 0.11, 0.09, 0.10
     ]
+
+    /// Table width minus the eight gaps between columns: the pixel basis a
+    /// ratio is converted from/into while dragging.
+    readonly property real historyAvailableWidth:
+        Math.max(1, historyList.width - Style.gapSmall * 8)
 
     function historyColumnWidth(ratio) {
         // Nine columns, eight gaps between them.
         const gaps = Style.gapSmall * 8
         return Math.max(28, Math.floor((historyList.width - gaps) * ratio))
+    }
+
+    /// X of the drag handle that sits after `boundary` (0..7).
+    function historyBoundaryX(boundary) {
+        const gap = Style.gapSmall
+        let x = 0
+
+        for (let i = 0; i <= boundary; ++i) {
+            x += historyColumnWidth(historyRatios[i]) + gap
+        }
+
+        return x - gap / 2 - 3.5
+    }
+
+    /// Move width between the column after `boundary` and its neighbour.
+    ///
+    /// The last boundary trades against the flexible Strategy column instead
+    /// of a fixed ratio. Reassigning the array (not mutating it) is what makes
+    /// every binding re-evaluate.
+    function resizeHistoryColumn(boundary, deltaRatio) {
+        if (boundary < 0 || boundary >= historyRatios.length) {
+            return
+        }
+
+        const next = historyRatios.slice()
+        const count = next.length
+        const minRatio = 0.03
+
+        if (boundary < count - 1) {
+            const left = next[boundary] + deltaRatio
+            const right = next[boundary + 1] - deltaRatio
+
+            if (left < minRatio || right < minRatio) {
+                return
+            }
+
+            next[boundary] = left
+            next[boundary + 1] = right
+        } else {
+            // Last fixed column vs the flexible Strategy column.
+            let total = 0
+
+            for (let i = 0; i < count; ++i) {
+                total += next[i]
+            }
+
+            const flex = 1 - total
+            const left = next[boundary] + deltaRatio
+            const newFlex = flex - deltaRatio
+
+            if (left < minRatio || newFlex < 0.06) {
+                return
+            }
+
+            next[boundary] = left
+        }
+
+        historyRatios = next
     }
 
     /// Status colour shared by all three views. Recognised terminal states get
@@ -1034,40 +1101,99 @@ ColumnLayout {
 
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                    header: RowLayout {
+                    header: Item {
+                        id: historyHeader
                         width: historyList.width
-                        spacing: Style.gapSmall
-                        SelectableText { text: qsTr("Time"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[0]) }
-                        SelectableText { text: qsTr("Symbol"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[1]) }
-                        SelectableText { text: qsTr("Entry side"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[2]) }
-                        SelectableText { text: qsTr("Entry qty"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               horizontalAlignment: Text.AlignRight
-                               Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[3]) }
-                        SelectableText { text: qsTr("Last price"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               horizontalAlignment: Text.AlignRight
-                               Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[4]) }
-                        SelectableText { text: qsTr("Net PnL"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               horizontalAlignment: Text.AlignRight
-                               Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[5]) }
-                        SelectableText { text: qsTr("Fees"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               horizontalAlignment: Text.AlignRight
-                               Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[6]) }
-                        SelectableText { text: qsTr("Status"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[7]) }
-                        SelectableText { text: qsTr("Strategy"); color: Style.labelText
-                               font.pixelSize: Style.fontSizeSmall
-                               Layout.fillWidth: true }
+                        height: 24
+
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: Style.gapSmall
+                            SelectableText { text: qsTr("Time"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[0]) }
+                            SelectableText { text: qsTr("Symbol"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[1]) }
+                            SelectableText { text: qsTr("Entry side"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2]) }
+                            SelectableText { text: qsTr("Entry qty"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   horizontalAlignment: Text.AlignRight
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[3]) }
+                            SelectableText { text: qsTr("Last price"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   horizontalAlignment: Text.AlignRight
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[4]) }
+                            SelectableText { text: qsTr("Net PnL"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   horizontalAlignment: Text.AlignRight
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[5]) }
+                            SelectableText { text: qsTr("Fees"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   horizontalAlignment: Text.AlignRight
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6]) }
+                            SelectableText { text: qsTr("Status"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[7]) }
+                            SelectableText { text: qsTr("Strategy"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   Layout.fillWidth: true }
+                        }
+
+                        // Draggable separators: one after each fixed column
+                        // (0..7). The last trades width with the flexible
+                        // Strategy column; the others exchange width with
+                        // their right neighbour. The total stays constant, so
+                        // the table never needs a horizontal scrollbar.
+                        Repeater {
+                            model: root.historyRatios.length
+
+                            delegate: Item {
+                                property int boundary: index
+                                property point pressPoint
+
+                                x: root.historyBoundaryX(index)
+                                y: 0
+                                width: 7
+                                height: parent.height
+                                z: 2
+
+                                Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 1
+                                    height: parent.height
+                                    color: dragArea.pressed
+                                           ? Style.accent : Style.separator
+                                    opacity: dragArea.containsMouse
+                                             || dragArea.pressed ? 0.9 : 0.25
+                                }
+
+                                MouseArea {
+                                    id: dragArea
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.SplitHCursor
+
+                                    onPressed: {
+                                        pressPoint = mapToItem(historyHeader,
+                                                               mouse.x, mouse.y)
+                                    }
+                                    onPositionChanged: {
+                                        if (!pressed) {
+                                            return
+                                        }
+                                        const point = mapToItem(historyHeader,
+                                                                mouse.x, mouse.y)
+                                        root.resizeHistoryColumn(
+                                            boundary,
+                                            (point.x - pressPoint.x)
+                                                / root.historyAvailableWidth)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // One row per ROUND TRIP. The fills behind it are paired
@@ -1106,20 +1232,20 @@ ColumnLayout {
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[0])
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[0])
                                 }
                                 SelectableText {
                                     text: order.symbol
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[1])
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[1])
                                 }
                                 SelectableText {
                                     text: root.sideLabel(order.side)
                                     color: "buy" === String(order.side)
                                            ? Style.success : Style.danger
                                     font.pixelSize: Style.fontSizeSmall
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[2])
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2])
                                 }
                                 SelectableText {
                                     text: Format.qty(order.quantity)
@@ -1127,7 +1253,7 @@ ColumnLayout {
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
                                     horizontalAlignment: Text.AlignRight
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[3])
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[3])
                                 }
                                 SelectableText {
                                     text: Format.price(order.status === "closed"
@@ -1137,7 +1263,7 @@ ColumnLayout {
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
                                     horizontalAlignment: Text.AlignRight
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[4])
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[4])
                                 }
                                 SelectableText {
                                     // Only a closed round trip has a realised
@@ -1150,7 +1276,7 @@ ColumnLayout {
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
                                     horizontalAlignment: Text.AlignRight
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[5])
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[5])
                                 }
                                 SelectableText {
                                     text: Format.money(order.fees)
@@ -1158,7 +1284,7 @@ ColumnLayout {
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
                                     horizontalAlignment: Text.AlignRight
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[6])
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6])
                                 }
                                 SelectableText {
                                     text: order.unpaired
@@ -1170,7 +1296,7 @@ ColumnLayout {
                                            : (order.status === "closed"
                                               ? Style.success : Style.accent)
                                     font.pixelSize: Style.fontSizeSmall
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[7])
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[7])
                                 }
                                 SelectableText {
                                     text: {
@@ -1211,18 +1337,18 @@ ColumnLayout {
                                         color: Style.secondaryText
                                         font.pixelSize: Style.fontSizeSmall
                                         font.family: Style.monoFamily
-                                        Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[0])
+                                        Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[0])
                                     }
                                     // Symbol is omitted on a leg: both legs are
                                     // the same instrument as the round trip.
-                                    Item { Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[1]) }
+                                    Item { Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[1]) }
                                     SelectableText {
                                         text: root.sideLabel(modelData.side)
                                         color: "buy" === String(modelData.side)
                                                ? Style.success : Style.danger
                                         font.pixelSize: Style.fontSizeSmall
                                         font.bold: true
-                                        Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[2])
+                                        Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2])
                                     }
                                     SelectableText {
                                         text: "×" + Format.qty(modelData.quantity)
@@ -1230,7 +1356,7 @@ ColumnLayout {
                                         font.pixelSize: Style.fontSizeSmall
                                         font.family: Style.monoFamily
                                         horizontalAlignment: Text.AlignRight
-                                        Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[3])
+                                        Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[3])
                                     }
                                     SelectableText {
                                         text: Format.price(modelData.price)
@@ -1238,7 +1364,7 @@ ColumnLayout {
                                         font.pixelSize: Style.fontSizeSmall
                                         font.family: Style.monoFamily
                                         horizontalAlignment: Text.AlignRight
-                                        Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[4])
+                                        Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[4])
                                     }
                                     SelectableText {
                                         // PnL belongs to the exit leg only.
@@ -1249,7 +1375,7 @@ ColumnLayout {
                                         font.pixelSize: Style.fontSizeSmall
                                         font.family: Style.monoFamily
                                         horizontalAlignment: Text.AlignRight
-                                        Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[5])
+                                        Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[5])
                                     }
                                     SelectableText {
                                         text: Format.money(modelData.fees)
@@ -1257,9 +1383,9 @@ ColumnLayout {
                                         font.pixelSize: Style.fontSizeSmall
                                         font.family: Style.monoFamily
                                         horizontalAlignment: Text.AlignRight
-                                        Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[6])
+                                        Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6])
                                     }
-                                    Item { Layout.preferredWidth: root.historyColumnWidth(root.historyColumnRatios[7]) }
+                                    Item { Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[7]) }
                                     SelectableText {
                                         text: String(modelData.order_id || "")
                                         color: Style.secondaryText
