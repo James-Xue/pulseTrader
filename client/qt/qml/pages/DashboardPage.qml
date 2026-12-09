@@ -120,6 +120,16 @@ Flickable {
                 warningAfterMs: 15000
             }
 
+            // Team lives in its own window: the GT roster and per-member
+            // ledger are one click away without leaving the account
+            // comparison or switching the sidebar page.
+            MacButton {
+                text: qsTr("Team")
+                enabled: root.controller !== null
+                         && root.controller !== undefined
+                onClicked: teamDialog.open()
+            }
+
             MacButton {
                 text: qsTr("Refresh")
                 onClicked: if (root.controller) root.controller.refreshAll()
@@ -450,6 +460,12 @@ Flickable {
 
     TradeHistoryDialog {
         id: historyDialog
+    }
+
+    /// The Team page as a separate window, opened from the dashboard header.
+    TeamDialog {
+        id: teamDialog
+        controller: root.controller
     }
 
     /// Close confirmation. The message follows the staged request, so a LIVE
