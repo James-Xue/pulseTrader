@@ -164,7 +164,7 @@ Dialog {
     // attribution. A ratio of 0 marks the flexible attribution column: it
     // absorbs the remainder, so flooring the fixed widths can never leave a
     // gap or push the header past the rows' right edge.
-    readonly property var columns: [
+    property var columns: [
         { key: "open_time",  label: qsTr("Open time"),  ratio: 0.115,
           align: Text.AlignLeft,  mono: true },
         { key: "close_time", label: qsTr("Close time"), ratio: 0.115,
@@ -193,6 +193,67 @@ Dialog {
     function columnWidth(ratio) {
         const gaps = (root.columns.length - 1) * Style.gapSmall
         return Math.max(28, Math.floor((table.width - gaps) * ratio))
+    }
+
+    readonly property real columnSpace:
+        Math.max(1, table.width - (root.columns.length - 1) * Style.gapSmall)
+
+    /// X of the drag handle after fixed column `boundary` (0..8).
+    function boundaryX(boundary) {
+        const gap = Style.gapSmall
+        let x = 0
+
+        for (let i = 0; i <= boundary; ++i) {
+            x += root.columnWidth(root.columns[i].ratio) + gap
+        }
+
+        return x - gap / 2 - 3.5
+    }
+
+    /// Move width between two columns; the last fixed column trades against
+    /// the flexible Strategy column. Reassigning the array is what makes every
+    /// header/row binding re-evaluate.
+    function resizeColumn(boundary, deltaRatio) {
+        const last = root.columns.length - 1
+
+        if (boundary < 0 || boundary >= last) {
+            return
+        }
+
+        const next = root.columns.map(function (column) {
+            return Object.assign({}, column)
+        })
+        const minRatio = 0.03
+
+        if (boundary < last - 1) {
+            const left = next[boundary].ratio + deltaRatio
+            const right = next[boundary + 1].ratio - deltaRatio
+
+            if (left < minRatio || right < minRatio) {
+                return
+            }
+
+            next[boundary].ratio = left
+            next[boundary + 1].ratio = right
+        } else {
+            let total = 0
+
+            for (let i = 0; i < last; ++i) {
+                total += next[i].ratio
+            }
+
+            const flex = 1 - total
+            const left = next[boundary].ratio + deltaRatio
+            const newFlex = flex - deltaRatio
+
+            if (left < minRatio || newFlex < 0.06) {
+                return
+            }
+
+            next[boundary].ratio = left
+        }
+
+        root.columns = next
     }
 
     function cellText(row, key) {
@@ -359,26 +420,82 @@ Dialog {
                 // Header and rows share `table.width` and the same
                 // `columnWidth()`; no item on this grid carries a local
                 // margin, so the columns cannot shift between the two.
-                RowLayout {
+                Item {
+                    id: historyHeader
                     Layout.fillWidth: true
                     Layout.preferredHeight: 26
-                    spacing: Style.gapSmall
 
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: Style.gapSmall
+
+                        Repeater {
+                            model: root.columns
+
+                            delegate: SelectableText {
+                                required property var modelData
+
+                                Layout.preferredWidth: 0 < modelData.ratio
+                                                       ? root.columnWidth(modelData.ratio)
+                                                       : 0
+                                Layout.fillWidth: 0 >= modelData.ratio
+                                Layout.alignment: Qt.AlignVCenter
+                                text: modelData.label
+                                color: Style.labelText
+                                font.pixelSize: Style.fontSizeSmall
+                                horizontalAlignment: modelData.align
+                            }
+                        }
+                    }
+
+                    // Draggable separators after each fixed column (0..8).
+                    // The last one trades width with the flexible Strategy
+                    // column, so the ten-column table never overflows.
                     Repeater {
-                        model: root.columns
+                        model: root.columns.length - 1
 
-                        delegate: SelectableText {
-                            required property var modelData
+                        delegate: Item {
+                            property int boundary: index
+                            property point pressPoint
 
-                            Layout.preferredWidth: 0 < modelData.ratio
-                                                   ? root.columnWidth(modelData.ratio)
-                                                   : 0
-                            Layout.fillWidth: 0 >= modelData.ratio
-                            Layout.alignment: Qt.AlignVCenter
-                            text: modelData.label
-                            color: Style.labelText
-                            font.pixelSize: Style.fontSizeSmall
-                            horizontalAlignment: modelData.align
+                            x: root.boundaryX(index)
+                            y: 0
+                            width: 7
+                            height: parent.height
+                            z: 2
+
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 1
+                                height: parent.height
+                                color: dragArea.pressed
+                                       ? Style.accent : Style.separator
+                                opacity: dragArea.containsMouse
+                                         || dragArea.pressed ? 0.9 : 0.25
+                            }
+
+                            MouseArea {
+                                id: dragArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.SplitHCursor
+
+                                onPressed: {
+                                    pressPoint = mapToItem(historyHeader,
+                                                           mouse.x, mouse.y)
+                                }
+                                onPositionChanged: {
+                                    if (!pressed) {
+                                        return
+                                    }
+                                    const point = mapToItem(historyHeader,
+                                                            mouse.x, mouse.y)
+                                    root.resizeColumn(
+                                        boundary,
+                                        (point.x - pressPoint.x)
+                                            / root.columnSpace)
+                                }
+                            }
                         }
                     }
                 }
