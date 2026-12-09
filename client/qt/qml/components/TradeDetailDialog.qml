@@ -46,7 +46,13 @@ Dialog {
             [qsTr("PnL"), Number(r.pnl || 0).toFixed(2)],
             [qsTr("Fees"), Number(r.fees || 0).toFixed(2)],
             [qsTr("Status"), r.status || "—"],
-            [qsTr("Strategy"), r.strategy || "—"],
+            [qsTr("Strategy"),
+             (String(r.strategy || "").indexOf("ext_close") === 0
+              || cid.indexOf("ext_close") === 0
+              || String(r.strategy || "").endsWith("_sync")
+              || cid.endsWith("_sync"))
+                 ? qsTr("Manual order")
+                 : (r.strategy || "—")],
             [qsTr("Team member"), member],
             [qsTr("Order ID"), r.order_id || "—"],
             [qsTr("Client order ID"), cid || "—"],

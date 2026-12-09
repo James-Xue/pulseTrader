@@ -1970,6 +1970,10 @@
         <source>Showing %1 orders %2 · closed %3 · net %4 · fees %5</source>
         <translation type="vanished">显示 %2 的 %1 笔订单 · 已平 %3 · 净额 %4 · 费用 %5</translation>
     </message>
+    <message>
+        <source>Manual order</source>
+        <translation>手动单</translation>
+    </message>
 </context>
 <context>
     <name>PositionDetailDialog</name>
@@ -3673,6 +3677,10 @@
         <source>Close</source>
         <translation>关闭</translation>
     </message>
+    <message>
+        <source>Manual order</source>
+        <translation>手动单</translation>
+    </message>
 </context>
 <context>
     <name>TradeHistoryDialog</name>
@@ -3805,6 +3813,10 @@
         <location filename="../qml/components/TradeHistoryDialog.qml" line="21"/>
         <source>LIVE</source>
         <translation>实盘</translation>
+    </message>
+    <message>
+        <source>Manual order</source>
+        <translation>手动单</translation>
     </message>
 </context>
 <context>

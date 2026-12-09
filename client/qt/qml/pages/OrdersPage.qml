@@ -63,6 +63,13 @@ ColumnLayout {
         if (raw.startsWith("paper_exit_")) {
             return "paper_exit"
         }
+        // ext_close_* and the older close_*_sync ids are sync_positions
+        // traces of closes the operator made outside the engine. Fold them
+        // into one stable key so the filter shows a single manual entry
+        // instead of one synthetic name per position.
+        if (raw.startsWith("ext_close") || raw.endsWith("_sync")) {
+            return "manual_order"
+        }
         return raw
     }
 
@@ -70,6 +77,7 @@ ColumnLayout {
         if (!key) return qsTr("All strategies")
         if (key.startsWith("xau_team:")) return key.substring(9)
         if (key === "paper_exit") return qsTr("Venue exits")
+        if (key === "manual_order") return qsTr("Manual order")
         return key
     }
 
@@ -1392,6 +1400,11 @@ ColumnLayout {
                                             if (parts.length > 1 && parts[1] !== "") {
                                                 return parts[1]
                                             }
+                                        }
+                                        const raw = String(order.strategy || cid || "")
+                                        if (raw.startsWith("ext_close")
+                                            || raw.endsWith("_sync")) {
+                                            return qsTr("Manual order")
                                         }
                                         return order.strategy || cid || Format.dash
                                     }

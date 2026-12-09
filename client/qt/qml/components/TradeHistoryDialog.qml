@@ -249,6 +249,17 @@ Dialog {
     /// both views attribute a fill to the same member.
     function strategyLabel(row) {
         const clientId = String(row.client_order_id || "")
+        const strategy = String(row.strategy || "")
+        // ext_close_* and close_*_sync are sync_positions traces of closes
+        // the operator made outside the engine (manual app closes, or an
+        // exchange-side stop). Collapse them into one manual bucket instead
+        // of showing one synthetic order id per position.
+        if (strategy.indexOf("ext_close") === 0
+            || clientId.indexOf("ext_close") === 0
+            || strategy.endsWith("_sync")
+            || clientId.endsWith("_sync")) {
+            return qsTr("Manual order")
+        }
         if (clientId.indexOf("xau_team:") === 0) {
             const parts = clientId.split(":")
             if (parts.length > 1 && parts[1] !== "") {
