@@ -427,7 +427,7 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.topMargin: Style.gap
             spacing: Style.gapSmall
-            visible: root.gt.snapshot && root.gt.snapshot.components !== undefined
+            visible: !!(root.gt.snapshot && root.gt.snapshot.components !== undefined)
 
             SelectableText {
                 text: qsTr("Components")
@@ -462,8 +462,8 @@ ColumnLayout {
         MacButton {
             Layout.topMargin: Style.gap
             text: qsTr("GT history")
-            enabled: root.gt.snapshot && root.gt.snapshot.team
-                     && root.gt.snapshot.team.ledger !== undefined
+            enabled: !!(root.gt.snapshot && root.gt.snapshot.team
+                        && root.gt.snapshot.team.ledger !== undefined)
             onClicked: {
                 gtHistory.status = root.gt
                 gtHistory.open()
