@@ -20,7 +20,7 @@
   },
   "members": [
     {
-      "name": "xau_v10",
+      "name": "xau_v10_5m_1m",
       "strategy": "app.strategies.xau_v10:XauV10",
       "enabled": true,
       "weight": 0.5,
@@ -44,7 +44,7 @@
       "indicators": ["5m SuperTrend(10,3)", "5m EMA14/20", "15m SuperTrend", "1m EMA7/14/20", "RSI14", "ATR14", "MACD(12,26,9)", "range20"]
     },
     {
-      "name": "xau_supertrend",
+      "name": "xau_supertrend_1m",
       "strategy": "app.strategies.xau_supertrend:XauSuperTrend",
       "enabled": true,
       "weight": 0.5,
@@ -95,7 +95,7 @@
       "indicators": ["15m EMA12/48", "ATR14", "12 根高低点", "2×ATR SL", "4×ATR TP"]
     },
     {
-      "name": "xau_sunny",
+      "name": "xau_sunny_5m_1m",
       "strategy": "app.strategies.xau_sunny:XauSunny",
       "enabled": true,
       "weight": 0.5,
@@ -129,7 +129,7 @@
       "indicators": ["5m EMA9/21", "5m MACD(12,26,9)", "5m RSI14", "前 20 根 5m 高低点", "2R TP", "0.5R 保本", "1R 移动止损(10 根 5m)"]
     },
     {
-      "name": "xau_bouncy",
+      "name": "xau_bouncy_1m",
       "strategy": "app.strategies.xau_bouncy:XauBouncy",
       "enabled": true,
       "weight": 0.5,

@@ -33,7 +33,7 @@ MAX_BARS = 500
 class XauSuperTrend(MemberTrader):
     """1m SuperTrend flip, fixed-point TP/SL."""
 
-    name = "xau_supertrend"
+    name = "xau_supertrend_1m"
     symbol = "XAUUSD"
     market_type = "cfd"
 

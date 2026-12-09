@@ -158,7 +158,7 @@ class _Period:
 class XauV10(MemberTrader):
     """UeHao v10 gold 5m structure + 1m six-stage stop management."""
 
-    name = "xau_v10"
+    name = "xau_v10_5m_1m"
     symbol = "XAUUSD"
     market_type = "cfd"
     priority = 0

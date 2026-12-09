@@ -16,7 +16,7 @@ from .ema_macd_rsi import EmaMacdRsiMember, Snapshot
 class XauSunny(EmaMacdRsiMember):
     """Trend member: EMA separation + MACD/RSI + prior-high/low breakout."""
 
-    name = "xau_sunny"
+    name = "xau_sunny_5m_1m"
     symbol = "XAUUSD"
     market_type = "cfd"
     priority = 10
