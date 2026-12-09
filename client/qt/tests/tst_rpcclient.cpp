@@ -111,7 +111,7 @@ void TestRpcClient::roundTrip()
     client.connectToEngine();
     QTRY_VERIFY_WITH_TIMEOUT(RpcClient::State::Ready == client.state(), 3000);
 
-    client.call(QStringLiteral("get_status"), QJsonObject{}, 2000);
+    (void)client.call(QStringLiteral("get_status"), QJsonObject{}, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(1 == ok.count(), 3000);
     QCOMPARE(0, failed.count());
 
@@ -161,7 +161,7 @@ void TestRpcClient::errorMapping()
     client.connectToEngine();
     QTRY_VERIFY_WITH_TIMEOUT(RpcClient::State::Ready == client.state(), 3000);
 
-    client.call(QStringLiteral("get_status"), QJsonObject{}, 2000);
+    (void)client.call(QStringLiteral("get_status"), QJsonObject{}, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(1 == failed.count(), 3000);
 
     const QList<QVariant> args = failed.takeFirst();
@@ -193,7 +193,7 @@ void TestRpcClient::timeoutProducesTimeoutError()
     client.connectToEngine();
     QTRY_VERIFY_WITH_TIMEOUT(RpcClient::State::Ready == client.state(), 3000);
 
-    client.call(QStringLiteral("get_status"), QJsonObject{}, 250);
+    (void)client.call(QStringLiteral("get_status"), QJsonObject{}, 250);
     QTRY_VERIFY_WITH_TIMEOUT(1 == failed.count(), 3000);
 
     const auto error = failed.takeFirst().at(1).value<RpcError>();
@@ -248,7 +248,7 @@ void TestRpcClient::splitFramesAreReassembled()
     client.connectToEngine();
     QTRY_VERIFY_WITH_TIMEOUT(RpcClient::State::Ready == client.state(), 3000);
 
-    client.call(QStringLiteral("get_status"), QJsonObject{}, 2000);
+    (void)client.call(QStringLiteral("get_status"), QJsonObject{}, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(1 == ok.count(), 3000);
     QCOMPARE(true, ok.takeFirst().at(1).toJsonObject()
                        .value(QStringLiteral("split")).toBool());
@@ -284,7 +284,7 @@ void TestRpcClient::unknownReplyIdIsIgnored()
     client.connectToEngine();
     QTRY_VERIFY_WITH_TIMEOUT(RpcClient::State::Ready == client.state(), 3000);
 
-    client.call(QStringLiteral("get_status"), QJsonObject{}, 400);
+    (void)client.call(QStringLiteral("get_status"), QJsonObject{}, 400);
     QTest::qWait(700);
 
     // A reply for an unknown id must not be attributed to the pending call.
@@ -363,7 +363,7 @@ void TestRpcClient::arrayResultIsDelivered()
     client.connectToEngine();
     QTRY_VERIFY_WITH_TIMEOUT(RpcClient::State::Ready == client.state(), 3000);
 
-    client.call(QStringLiteral("list_strategies"), QJsonObject{}, 2000);
+    (void)client.call(QStringLiteral("list_strategies"), QJsonObject{}, 2000);
     QTRY_VERIFY_WITH_TIMEOUT(1 == arrays.count(), 3000);
 
     // Exactly one success signal: an array must not also be reported as an
