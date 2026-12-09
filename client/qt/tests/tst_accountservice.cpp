@@ -24,6 +24,7 @@ private slots:
     void initTestCase();
     void symbolNormalisationIsMarketAware();
     void cfdRejectsGarbageAndEmpty();
+    void changePasswordReencryptsVault();
 
 private:
     QString m_vaultDirectory;
@@ -92,6 +93,52 @@ void TestAccountService::cfdRejectsGarbageAndEmpty()
                                  QStringLiteral("bad-name, ***")));
     QVERIFY2(service.lastError().contains(QStringLiteral("XAUUSD")),
              qPrintable(service.lastError()));
+}
+
+void TestAccountService::changePasswordReencryptsVault()
+{
+    AccountService service;
+    service.unlock(QStringLiteral("tester"), QStringLiteral("password123"));
+    QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+
+    const QString apiKey = service.profileApiKey();
+    const QString apiSecret = service.profileApiSecret();
+
+    // A wrong current password and a too-short new one are refused without
+    // touching the vault or locking the session.
+    QVERIFY(!service.changePassword(QStringLiteral("wrong"),
+                                    QStringLiteral("12345678"),
+                                    QStringLiteral("12345678")));
+    QVERIFY(!service.lastError().isEmpty());
+    QVERIFY(!service.changePassword(QStringLiteral("password123"),
+                                    QStringLiteral("short"),
+                                    QStringLiteral("short")));
+    QVERIFY(service.unlocked());
+
+    // Re-encrypt under an eight-character password; the profile survives.
+    QVERIFY2(service.changePassword(QStringLiteral("password123"),
+                                    QStringLiteral("12345678"),
+                                    QStringLiteral("12345678")),
+             qPrintable(service.lastError()));
+    QVERIFY(service.unlocked());
+    QCOMPARE(service.profileApiKey(), apiKey);
+    QCOMPARE(service.profileApiSecret(), apiSecret);
+
+    // The old password no longer opens the vault; the new one does.
+    {
+        AccountService oldReader;
+        oldReader.unlock(QStringLiteral("tester"),
+                         QStringLiteral("password123"));
+        QVERIFY(!oldReader.unlocked());
+    }
+    {
+        AccountService newReader;
+        newReader.unlock(QStringLiteral("tester"),
+                         QStringLiteral("12345678"));
+        QVERIFY2(newReader.unlocked(), qPrintable(newReader.lastError()));
+        QCOMPARE(newReader.profileApiKey(), apiKey);
+        QCOMPARE(newReader.profileApiSecret(), apiSecret);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestAccountService)

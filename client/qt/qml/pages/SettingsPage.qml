@@ -132,6 +132,40 @@ Flickable {
         }
     }
 
+    // -- Local account ------------------------------------------------------
+    //
+    // The vault password is local to this machine and protects the saved
+    // Gate.io API credentials; changing it re-encrypts the vault in place.
+    SectionCard {
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.pad
+        Layout.rightMargin: Style.pad
+
+        title: qsTr("Local account")
+        subtitle: qsTr("Password for the encrypted vault on this machine")
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.gapSmall
+
+            SelectableText {
+                Layout.fillWidth: true
+                text: root.account
+                      ? qsTr("Vault user: %1").arg(root.account.username)
+                      : qsTr("No local account")
+                color: Style.secondaryText
+                font.pixelSize: Style.fontSizeSmall
+            }
+
+            MacButton {
+                text: qsTr("Change password")
+                enabled: root.account !== null && root.account !== undefined
+                         && root.account.unlocked
+                onClicked: changePasswordDialog.open()
+            }
+        }
+    }
+
     // -- Paper engine -------------------------------------------------------
     //
     // The engine side already allows a live and a paper engine to run at the
@@ -535,6 +569,11 @@ Flickable {
 
     ShortcutCaptureDialog {
         id: captureDialog
+    }
+
+    ChangePasswordDialog {
+        id: changePasswordDialog
+        account: root.account
     }
 
     /// Sign-out is irreversible enough to ask once: it stops the engine and

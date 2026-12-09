@@ -65,6 +65,7 @@ qt_add_qml_module(pulseTraderQt
         qml/components/StateView.qml
         qml/components/FreshnessLabel.qml
         qml/components/ConfirmDialog.qml
+        qml/components/ChangePasswordDialog.qml
         qml/components/ShortcutCaptureDialog.qml
         qml/components/NavIcon.qml
         qml/components/MetricTile.qml

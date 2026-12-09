@@ -53,6 +53,14 @@ public:
     /// Unlock the vault. The decrypted username must match the one typed.
     Q_INVOKABLE void unlock(const QString& username, const QString& password);
 
+    /// Re-encrypt the vault under a new password. Requires an unlocked vault
+    /// and the current password; the decrypted exchange profile is preserved.
+    /// Returns false (and sets lastError) on a wrong current password, a
+    /// too-short or mismatched new password, or an I/O error.
+    Q_INVOKABLE bool changePassword(const QString& currentPassword,
+                                    const QString& newPassword,
+                                    const QString& confirm);
+
     /// Wipe the derived key and every cached secret, returning to the login
     /// screen. The vault file itself is untouched.
     Q_INVOKABLE void signOut();

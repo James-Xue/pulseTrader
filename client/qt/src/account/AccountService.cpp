@@ -195,6 +195,64 @@ void AccountService::createAccount(const QString& username,
     emit stateChanged();
 }
 
+bool AccountService::changePassword(const QString& currentPassword,
+                                    const QString& newPassword,
+                                    const QString& confirm)
+{
+    clearError();
+
+    // 1. Only an unlocked session may rotate the vault key.
+    if (!m_unlocked)
+    {
+        setError(tr("Unlock the vault before changing its password."));
+        return false;
+    }
+
+    // 2. Reuse the create-account policy: eight characters minimum, and the
+    //    confirmation must match exactly.
+    if (newPassword.size() < kMinPasswordLength)
+    {
+        setError(tr("Password must be at least %1 characters.")
+                     .arg(kMinPasswordLength));
+        return false;
+    }
+    if (newPassword != confirm)
+    {
+        setError(tr("The two passwords do not match."));
+        return false;
+    }
+
+    // 3. Verify the CURRENT password against the on-disk vault, not just the
+    //    cached session key: an unattended unlocked client must not be able
+    //    to rotate the password silently.
+    QString error;
+    QByteArray checkKey;
+    const auto payload =
+        SecretStore::unlock(vaultPath(), currentPassword, checkKey, &error);
+    SecretStore::wipe(checkKey);
+    if (!payload.has_value())
+    {
+        setError(error.isEmpty() ? tr("Wrong current password.") : error);
+        return false;
+    }
+
+    // 4. Re-encrypt the decrypted payload with a fresh salt/IV. create()
+    //    writes atomically; a failure leaves the old vault untouched and the
+    //    old session key valid.
+    QByteArray newKey;
+    if (!SecretStore::create(vaultPath(), m_payload, newPassword, newKey,
+                             &error))
+    {
+        setError(error);
+        return false;
+    }
+
+    SecretStore::wipe(m_key);
+    m_key = newKey;
+    emit stateChanged();
+    return true;
+}
+
 void AccountService::unlock(const QString& username, const QString& password)
 {
     clearError();
