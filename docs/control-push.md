@@ -195,6 +195,22 @@ call.
 A client that is gone is detected on the next write; the session is marked
 stopped and removed from the subscriber list.
 
+## In-process observers (embedded GT runtime)
+
+`JsonRpcServer::addPushObserver()` registers a C++ callback that receives the
+exact serialized notification line a socket subscriber would read, for every
+`publish()` call on that server — no socket and no session involved. The
+callback runs synchronously on the publishing thread (the market-data I/O
+thread for `market.kline`, the order path for `order.update`), so it must only
+enqueue and return; it must not call back into the engine or the server.
+`removePushObserver()` prevents future deliveries but is not a quiescence
+barrier: a callback already copied by a concurrent `publish()` may still be
+running after removal returns.
+
+The embedded GT runtime (P4) uses one observer per stack to feed its bounded
+`wait_push()` queues. This path is separate from the socket subscription
+methods, which remain connection-scoped and socket-only.
+
 ## Example (Python)
 
 ```python
