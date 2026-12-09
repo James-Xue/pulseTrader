@@ -193,8 +193,38 @@ def start(config_json: str) -> None:
 
     import _ptbridge  # type: ignore[import-not-found]
 
+    # Liveness snapshot consumed by get_gt_status. This loop is the only
+    # publisher; the C++ Runtime caches the document and never calls Python.
+    publisher = getattr(_ptbridge, "publish_status", None)
+    last_publish = 0.0
+
+    def publish_status() -> None:
+        nonlocal last_publish
+        if publisher is None:
+            return
+        now = time.monotonic()
+        if now - last_publish < 1.0:
+            return
+        last_publish = now
+        payload = {
+            "schema": "gt.runtime/1",
+            "ts_ms": int(time.time() * 1000),
+            "stack": stack,
+            "components": [
+                {"name": name, "alive": thread.is_alive()}
+                for name, thread in components
+            ],
+        }
+        try:
+            publisher(json.dumps(payload))
+        except Exception:  # noqa: BLE001 - status must never stop trading
+            log.exception("status publish failed")
+
+    publish_status()
+
     failure: str | None = None
     while not _ptbridge.should_stop():
+        publish_status()
         # A component thread that returns on its own is a real failure (bad
         # config, missing symbol, an uncaught strategy exception). Surface it
         # through the host's lastError instead of idling silently.

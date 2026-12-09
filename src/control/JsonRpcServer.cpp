@@ -1073,6 +1073,13 @@ MethodRegistry makeMethodRegistry(EngineServices &services)
     {
         return RpcResult{ services.goldTraderStatus() };
     };
+    reg["get_gt_status"] = [&services](const nlohmann::json &)
+    {
+        // Embedded GT runtime status (process-global; P4 pins it to the sim
+        // stack). The reply is a C++ cache plus the Python-published
+        // snapshot; the handler never enters the interpreter.
+        return RpcResult{ services.gtStatus() };
+    };
     reg["get_signals"] = [&services](const nlohmann::json &)
     {
         return RpcResult{ services.signals() };

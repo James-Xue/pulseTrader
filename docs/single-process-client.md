@@ -1,8 +1,8 @@
 # Single-Process Client — Target Architecture and Migration Plan
 
-> Status: P1–P4 implemented on `refactor/single-process-client` (2026-12-09);
-> P5–P6 pending. This document is the source of truth for the refactor;
-> update it as phases land.
+> Status: P1–P4 implemented; P5 in progress (runtime status surface + Team page
+> parity landed, 2026-12-09); P6 pending. This document is the source of truth
+> for the refactor; update it as phases land.
 
 ## 1. Goal
 
@@ -85,11 +85,13 @@ Verified in P4 (all automated):
   against a real `SimAccountRuntime` (its own `EngineServices` and
   `JsonRpcServer`), with a push delivered through the observer queue.
 
-Still open: P5 (GT PySide UI ported to QML) and P6 (offline tools and the
-socket/DataServer/binary cleanup). The 8081/8082 control sockets and the 8090
-DataServer stay until those phases retire them. **During the migration, stop
-the external GT runner and XAU pack executor before launching a GT-enabled
-client**: both would trade the same SIM book and write the same ledger.
+Still open: the P5 remainder (GT-ledger history parity, Orders/Positions
+member attribution, embedded paper mode, retiring the PySide viewer) and P6
+(offline tools and the socket/DataServer/binary cleanup). The 8081/8082
+control sockets and the 8090 DataServer stay until those phases retire them.
+**During the migration, stop the external GT runner and XAU pack executor
+before launching a GT-enabled client**: both would trade the same SIM book and
+write the same ledger.
 
 ## 2. Why
 
@@ -109,8 +111,8 @@ remaining process boundaries one by one.
 
 ## 3. Current building blocks (facts the plan relies on)
 
-- `pulse::control::makeMethodRegistry(EngineServices&)` already binds all 41
-  control methods to a `MethodRegistry` (`src/control/JsonRpcServer.hpp:216`).
+- `pulse::control::makeMethodRegistry(EngineServices&)` already binds all 38
+  registry methods to a `MethodRegistry` (`src/control/JsonRpcServer.hpp:216`).
   `JsonRpcServer` and the embedded REPL both dispatch through it; the socket is
   only one transport.
 - `McpServer::handleLine(line, backend, should_exit)` is transport-agnostic
@@ -318,15 +320,48 @@ running. `PULSE_GT_ROOT` / `PULSE_GT_MIND_ROOT` / `PULSE_XAU_PACK_CONTROL`
 override the vendored root, the research checkout and the executor's control
 file respectively.
 
-### P5 — Port the GT UI
+### P5 — Port the GT UI (in progress, 2026-12-09)
 
-- Identify the operator-critical subset of the PySide6 viewer (team roster and
-  member state, orders/history, status, pack switches) and reimplement it as
-  QML pages fed by `GtRuntime`.
-- The GT i18n catalogue is merged into the PT translation pipeline.
-- Retire `app/ui.py`/`app/main.py` and the 8090 DataServer dependency.
-- Acceptance: a feature checklist signed off by the operator; both languages
-  work; history and attribution match the GT ledger.
+Landed slice — the operator status surface and Team page parity:
+
+- New control method / MCP tool `get_gt_status` (the 38th registry method).
+  The handler calls `EngineServices::gtStatus()`, which invokes a provider
+  installed by `main.cpp` on both stacks. `GtRuntime::status()` returns
+  process-global C++ facts (running/stop_requested/finalized, stack, team and
+  XAU pack enablement, uptime, last error) plus the latest `gt.runtime/1`
+  liveness snapshot published by `gt_runtime.py` through the private
+  `_ptbridge.publish_status` channel — never a control method, so a client
+  cannot forge it. The provider holds a `weak_ptr`; shutdown clears it before
+  the runtime is reset.
+- EngineController polls it on the fast socket every 2 s (`gtStatus`,
+  `lastGtMs`) and treats method-not-found from older engines as "no card",
+  not an error. TeamPage shows a GT runtime card (state badge, stack, uptime,
+  team/pack enablement, component liveness, snapshot age, last error) and a
+  GT freshness label.
+- Team page parity: the roster now carries `max_open_positions`, weight and
+  the team envelope (`capital_usdt`, `daily_loss_usdt`, `max_drawdown_usdt`,
+  `kill_usdt`, leverage/reserve/allocation); rows expose used/free USDT; the
+  ledger card adds margin used, team capital and the risk envelope; the
+  member dialog shows strategy, free, max-open and the leader envelope. The
+  leader description is translated instead of hard-coded English.
+- The new strings went through the `.ts` → `lrelease` → committed `.qm`
+  pipeline; `tst_translator` covers both languages.
+
+Still to do:
+
+- GT-ledger history parity (the PySide `TeamHistoryDialog` reads
+  `pt_ledger-paper.db`; the Qt client still shows engine `get_trade_history`).
+  The next slice should publish a bounded trips/reports summary from the
+  runner's ledger in the status snapshot rather than opening the SQLite file
+  from a control thread.
+- Member attribution on the Orders/Positions pages (Active/Recent payloads
+  already carry strategy/client_order_id).
+- Embedded paper mode: `ProfilePage` paper selection still waits for a socket
+  the embedded client never dials; it must start the in-process engine or
+  attach to the sim dispatcher.
+- Retire `app/ui.py`/`app/main.py` and the 8090 DataServer dependency after
+  operator sign-off; the gold quote/indicator/BTC/log panels are research-only
+  and are not part of the QML port.
 
 ### P6 — Offline tools and cleanup
 

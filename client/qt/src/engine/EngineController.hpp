@@ -117,6 +117,7 @@ class EngineController : public QObject
     Q_PROPERTY(double lastSignalsMs READ lastSignalsMs NOTIFY freshnessChanged)
     Q_PROPERTY(double lastHistoryMs READ lastHistoryMs NOTIFY freshnessChanged)
     Q_PROPERTY(double lastGoldMs READ lastGoldMs NOTIFY freshnessChanged)
+    Q_PROPERTY(double lastGtMs READ lastGtMs NOTIFY freshnessChanged)
     Q_PROPERTY(bool pollingEnabled READ pollingEnabled NOTIFY pollingEnabledChanged)
     Q_PROPERTY(bool spotHoldingsEnabled READ spotHoldingsEnabled
                NOTIFY spotHoldingsEnabledChanged)
@@ -154,6 +155,9 @@ class EngineController : public QObject
     /// and the tracked XAUUSD CFD positions with their peak PnL and stops.
     /// Empty until the first reply lands.
     Q_PROPERTY(QVariantMap goldTrader READ goldTrader NOTIFY goldTraderChanged)
+    /// Embedded GT runtime status (get_gt_status): process-global; P4 pins the
+    /// runtime to the simulated stack. Empty until the first reply.
+    Q_PROPERTY(QVariantMap gtStatus READ gtStatus NOTIFY gtStatusChanged)
 
     /// One-symbol 1 Hz price stream used by the Market page. The stream owns
     /// its own control socket and stays idle until the page calls start(), so
@@ -289,6 +293,10 @@ public:
     {
         return lastSuccessMs(PollKind::GoldTrader);
     }
+    [[nodiscard]] double lastGtMs() const
+    {
+        return lastSuccessMs(PollKind::GtStatus);
+    }
     [[nodiscard]] bool pollingEnabled() const { return m_pollingEnabled; }
     [[nodiscard]] bool spotHoldingsEnabled() const { return m_spotHoldingsEnabled; }
     [[nodiscard]] bool redUp() const { return m_redUp; }
@@ -321,6 +329,7 @@ public:
     }
     [[nodiscard]] QString selectedStrategyId() const { return m_selectedStrategyId; }
     [[nodiscard]] QVariantMap goldTrader() const { return m_goldTrader; }
+    [[nodiscard]] QVariantMap gtStatus() const { return m_gtStatus; }
 
     /// The selected row as a plain map (empty when nothing is selected), so
     /// QML does not have to look a row up by index.
@@ -362,6 +371,7 @@ signals:
     void selectedStrategyChanged();
     /// Fires on every successful `get_gold_trader` reply.
     void goldTraderChanged();
+    void gtStatusChanged();
     void errorOccurred(const QString& message);
     void marketReceived(const QVariantMap& market);
 
@@ -380,6 +390,7 @@ private:
         Risk,
         StrategyParams,
         GoldTrader,
+        GtStatus,
         TradeHistory,
         /// Older history page (appended, never replaces the current one).
         HistoryOlder,
@@ -395,6 +406,7 @@ private:
     void pollStrategies();
     void pollRisk();
     void pollGoldTrader();
+    void pollGtStatus();
     void issueStrategyParams(const QString& strategyId);
     /// Recompute the external-trader view from raw positions + history.
     void rebuildTeam();
@@ -434,6 +446,7 @@ private:
     QTimer m_strategiesTimer;
     QTimer m_riskTimer;
     QTimer m_goldTraderTimer;
+    QTimer m_gtStatusTimer;
 
     QHash<qint64, PollKind> m_inFlight;
     /// Request id -> strategy id for in-flight get_strategy_params calls. The
@@ -510,6 +523,7 @@ private:
     /// row without a model-row lookup.
     QJsonArray m_strategiesRaw;
     QVariantMap m_goldTrader;
+    QVariantMap m_gtStatus;
     QVariantMap m_signalAggregate;
     QString m_selectedStrategyId;
     QString m_lastError;

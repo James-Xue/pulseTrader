@@ -44,6 +44,15 @@ ColumnLayout {
     readonly property bool paperLedgerPresent:
         root.statusPresent && "paper" === root.summary.mode
 
+    /// Embedded GT runtime status (get_gt_status). Process-global: P4 pins the
+    /// runtime to the simulated stack, so this is where the operator sees
+    /// whether the in-process team runner and XAU pack executor are alive.
+    readonly property var gt: root.controller ? root.controller.gtStatus : ({})
+    readonly property bool gtPresent:
+        root.controller ? root.controller.lastGtMs > 0 : false
+    readonly property bool gtConfigured:
+        root.gtPresent && (root.gt.enabled === true || root.gt.available === true)
+
     /// Four states instead of one "No team traders" label: the list is empty
     /// before the first reply, after a disconnect and after a successful empty
     /// reply for three different reasons.
@@ -128,12 +137,15 @@ ColumnLayout {
         }
         const risk = qsTr("risk %1").arg(Format.money(row.risk_per_trade))
         const percent = root.utilisationPercent(row)
+        const free = Number(row.free_usdt)
+        const freeText = isFinite(free)
+                         ? qsTr(", free %1").arg(Format.money(free)) : ""
         // A member configured with no budget still has a risk/trade figure;
         // only the ratio is unavailable.
         if (percent < 0) {
-            return risk
+            return risk + freeText
         }
-        return qsTr("%1 · %2 used").arg(risk).arg(percent + "%")
+        return qsTr("%1 · %2 used%3").arg(risk).arg(percent + "%").arg(freeText)
     }
 
     function utilisationColor(row) {
@@ -150,6 +162,49 @@ ColumnLayout {
     /// have been reported but may legitimately be zero.
     function moneyText(value, present) {
         return present ? Format.money(value) + " USDT" : Format.dash
+    }
+
+    /// One of: running | stopped | failed | disabled | unknown.
+    function gtState() {
+        if (!root.gtPresent) {
+            return "unknown"
+        }
+        if (root.gt.available !== true) {
+            return root.gt.enabled === true ? "failed" : "disabled"
+        }
+        return root.gt.running === true ? "running" : "stopped"
+    }
+
+    function gtStateLabel() {
+        switch (root.gtState()) {
+        case "running":
+            return qsTr("GT running")
+        case "stopped":
+            return qsTr("GT stopped")
+        case "failed":
+            return qsTr("GT failed")
+        case "disabled":
+            return qsTr("GT disabled")
+        default:
+            return qsTr("GT unknown")
+        }
+    }
+
+    function gtStateTone() {
+        switch (root.gtState()) {
+        case "running":
+            return "success"
+        case "stopped":
+            return "warning"
+        case "failed":
+            return "danger"
+        default:
+            return "neutral"
+        }
+    }
+
+    function gtEnabledText(value) {
+        return value === true ? qsTr("enabled") : qsTr("disabled")
     }
 
     spacing: 0
@@ -192,10 +247,18 @@ ColumnLayout {
         // The mode is only authoritative once get_status has answered; before
         // that the controller holds the UI preference, which can disagree with
         // the engine during a paper/live switch.
-        badges: root.statusPresent && root.controller.mode.length > 0
-                ? [ { text: root.controller.mode.toUpperCase(),
-                      tone: root.controller.mode } ]
-                : []
+        badges: {
+            var items = []
+            if (root.statusPresent && root.controller.mode.length > 0) {
+                items.push({ text: root.controller.mode.toUpperCase(),
+                             tone: root.controller.mode })
+            }
+            if (root.gtConfigured) {
+                items.push({ text: root.gtStateLabel(),
+                             tone: root.gtStateTone() })
+            }
+            return items
+        }
 
         FreshnessLabel {
             lastUpdatedMs: root.controller ? root.controller.lastPositionsMs : 0
@@ -210,6 +273,12 @@ ColumnLayout {
             warningAfterMs: 25000
         }
 
+        FreshnessLabel {
+            lastUpdatedMs: root.controller ? root.controller.lastGtMs : 0
+            prefix: qsTr("GT")
+            warningAfterMs: 10000
+        }
+
         MacButton {
             text: qsTr("Refresh")
             onClicked: {
@@ -219,6 +288,175 @@ ColumnLayout {
                 root.controller.refreshAll()
                 root.controller.fetchTradeHistory()
             }
+        }
+    }
+
+    // Embedded GT runtime (P4). Process-global; the runtime is pinned to the
+    // simulated account, so this card is the operator's in-client proof that
+    // the team runner and XAU pack executor are actually running.
+    SectionCard {
+        Layout.fillWidth: true
+        Layout.leftMargin: Style.pad
+        Layout.rightMargin: Style.pad
+        visible: root.gtConfigured
+        title: qsTr("GT runtime")
+        subtitle: root.gtPresent
+                  ? qsTr("Embedded Python team and XAU pack executor — process-global, simulated account")
+                  : qsTr("Waiting for the engine status")
+
+        GridLayout {
+            Layout.fillWidth: true
+            columns: 3
+            columnSpacing: Style.gapLarge
+            rowSpacing: Style.gapSmall
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Runtime")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.gtStateLabel()
+                    color: "failed" === root.gtState()
+                           ? Style.danger
+                           : ("running" === root.gtState()
+                              ? Style.success : Style.secondaryText)
+                    font.pixelSize: Style.fontSize
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Stack")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.gt.stack ? String(root.gt.stack) : Format.dash
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Uptime")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.gt.running === true
+                          ? Format.qty(root.gt.uptime_sec) + qsTr(" s")
+                          : Format.dash
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Team runner")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.gtEnabledText(root.gt.team_enabled)
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("XAU pack")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.gtEnabledText(root.gt.xau_pack_enabled)
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Snapshot age")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: Number(root.gt.snapshot_age_ms) >= 0
+                          ? Format.qty(root.gt.snapshot_age_ms) + qsTr(" ms")
+                          : qsTr("not reported")
+                    color: Style.secondaryText
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            Layout.topMargin: Style.gap
+            spacing: Style.gapSmall
+            visible: root.gt.snapshot && root.gt.snapshot.components !== undefined
+
+            SelectableText {
+                text: qsTr("Components")
+                color: Style.labelText
+                font.pixelSize: Style.fontSizeSmall
+            }
+
+            Repeater {
+                model: root.gt.snapshot && root.gt.snapshot.components
+                       ? root.gt.snapshot.components : []
+
+                delegate: StatusPill {
+                    text: modelData.name + ": "
+                          + (modelData.alive === true
+                             ? qsTr("alive") : qsTr("down"))
+                    tone: modelData.alive === true ? "success" : "danger"
+                    compact: true
+                }
+            }
+        }
+
+        SelectableText {
+            Layout.fillWidth: true
+            Layout.topMargin: Style.gap
+            visible: text.length > 0
+            text: root.gt.last_error ? String(root.gt.last_error) : ""
+            color: Style.danger
+            font.pixelSize: Style.fontSizeSmall
+            wrapMode: TextEdit.Wrap
         }
     }
 
@@ -354,17 +592,76 @@ ColumnLayout {
                     font.family: Style.monoFamily
                 }
             }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Margin used")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.ledgerText(root.summary.margin_used, root.paperLedgerPresent)
+                    color: root.paperLedgerPresent ? Style.text : Style.secondaryText
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Team capital")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.moneyText(root.summary.capital_usdt,
+                                         root.summary.envelope_present)
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 1
+
+                SelectableText {
+                    text: qsTr("Risk envelope")
+                    color: Style.labelText
+                    font.pixelSize: Style.fontSizeSmall
+                }
+                SelectableText {
+                    Layout.fillWidth: true
+                    text: root.summary.envelope_present
+                          ? qsTr("DL %1 · DD %2 · Kill %3")
+                                .arg(Format.money(root.summary.daily_loss_usdt))
+                                .arg(Format.money(root.summary.max_drawdown_usdt))
+                                .arg(Format.money(root.summary.kill_usdt))
+                          : Format.dash
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
+                    font.family: Style.monoFamily
+                }
+            }
         }
 
         // The roster envelope (capital_usdt, daily_loss_usdt,
-        // max_drawdown_usdt, kill_usdt) and max_open_positions are not mapped
-        // by EngineController, so capital allocation against the roster and a
-        // guard/kill risk strip cannot be rendered here. Budget utilisation is
-        // therefore derived per member from notional over budget.
+        // max_drawdown_usdt, kill_usdt) and max_open_positions come from the
+        // team config via the leader row; Used compares open notional with the
+        // member budget and Free is what remains.
         SelectableText {
             Layout.fillWidth: true
             Layout.topMargin: Style.gap
-            text: qsTr("Amounts in USDT. Used compares open notional with the member budget. Select a member name for details.")
+            text: qsTr("Amounts in USDT. Used compares open notional with the member budget; Free = budget − used. The risk envelope is the leader's daily-loss / peak-drawdown / kill brakes.")
             color: Style.labelText
             font.pixelSize: Style.fontSizeSmall
             wrapMode: TextEdit.Wrap

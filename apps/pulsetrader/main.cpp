@@ -2323,7 +2323,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     //
     // P4 is SIM-ONLY by validation: [gt].stack must be "sim" and
     // [sim_account] must be enabled.
-    std::unique_ptr<pulse::gt::Runtime> gt_runtime;
+    std::shared_ptr<pulse::gt::Runtime> gt_runtime;
     std::vector<std::pair<pulse::control::JsonRpcServer *, std::uint64_t>>
         gt_observers;
 
@@ -2391,13 +2391,22 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             // Push observers receive the exact notification lines socket
             // subscribers get. postPushLine() only enqueues into a bounded
             // queue, so the market-data/order threads never wait on Python.
+            // The weak_ptr keeps a publish that races a shutdown from touching
+            // a destroyed runtime.
+            std::weak_ptr<pulse::gt::Runtime> weak_runtime = gt_runtime;
+
             if (control_server)
             {
                 gt_observers.emplace_back(
                     control_server.get(),
                     control_server->addPushObserver(
-                        [runtime = gt_runtime.get()](const std::string &line)
-                        { runtime->postPushLine("live", line); }));
+                        [weak_runtime](const std::string &line)
+                        {
+                            if (auto runtime = weak_runtime.lock())
+                            {
+                                runtime->postPushLine("live", line);
+                            }
+                        }));
             }
 
             if (sim_runtime->server())
@@ -2405,19 +2414,42 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                 gt_observers.emplace_back(
                     sim_runtime->server(),
                     sim_runtime->server()->addPushObserver(
-                        [runtime = gt_runtime.get()](const std::string &line)
-                        { runtime->postPushLine("sim", line); }));
+                        [weak_runtime](const std::string &line)
+                        {
+                            if (auto runtime = weak_runtime.lock())
+                            {
+                                runtime->postPushLine("sim", line);
+                            }
+                        }));
             }
 
             pulse::gt::Options gt_options;
             gt_options.pythonRoot = cfg.gt.root;
             gt_options.pythonHome = cfg.gt.python_home;
             gt_options.configJson = gt_config.dump();
+            gt_options.stack = cfg.gt.stack;
+            gt_options.teamEnabled = cfg.gt.team_enabled;
+            gt_options.xauPackEnabled = cfg.gt.xau_pack_enabled;
 
             if (!gt_runtime->start(gt_options, std::move(gt_caller)))
             {
-                log->error("[GT] embedded runtime failed to start: {}",
-                           gt_runtime->lastError());
+                const std::string gt_error = gt_runtime->lastError();
+                log->error("[GT] embedded runtime failed to start: {}", gt_error);
+
+                // Keep a provider that explains the failure: the Team page
+                // would otherwise show only "not attached".
+                const auto failed_provider = [gt_error]() -> nlohmann::json
+                {
+                    nlohmann::json status;
+                    status["schema"] = "gt.status/1";
+                    status["available"] = false;
+                    status["enabled"] = true;
+                    status["running"] = false;
+                    status["last_error"] = gt_error;
+                    return status;
+                };
+                services.setGtStatusProvider(failed_provider);
+                sim_runtime->services()->setGtStatusProvider(failed_provider);
 
                 // Drop the observers before the runtime object dies: they
                 // capture its address and a publish could otherwise race the
@@ -2431,6 +2463,25 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             }
             else
             {
+                // get_gt_status is process-global, but the Qt controller may
+                // be attached to either stack; install the same provider on
+                // both so the Team page works in live and paper mode.
+                const auto gt_status_provider = [weak_runtime]() -> nlohmann::json
+                {
+                    if (auto runtime = weak_runtime.lock())
+                    {
+                        return runtime->status();
+                    }
+
+                    nlohmann::json status;
+                    status["schema"] = "gt.status/1";
+                    status["available"] = false;
+                    status["reason"] = "embedded GT runtime has stopped";
+                    return status;
+                };
+                services.setGtStatusProvider(gt_status_provider);
+                sim_runtime->services()->setGtStatusProvider(gt_status_provider);
+
                 log->info("[GT] embedded runtime starting (stack={}, root={})",
                           cfg.gt.stack, cfg.gt.root);
             }
@@ -2881,6 +2932,15 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // removed while both control servers are still alive.
     if (gt_runtime)
     {
+        // Detach the status providers first: a control/MCP handler already
+        // running must not keep a copied provider alive past the reset.
+        services.setGtStatusProvider({});
+
+        if (sim_runtime && sim_runtime->services())
+        {
+            sim_runtime->services()->setGtStatusProvider({});
+        }
+
         gt_runtime->stop();
 
         for (auto &[server, id] : gt_observers)

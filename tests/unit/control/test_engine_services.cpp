@@ -1593,6 +1593,7 @@ TEST_F(EngineServicesTest, SyncPositionsAndModifySlTpRegistered)
     EXPECT_NE(reg.end(), reg.find("sync_positions"));
     EXPECT_NE(reg.end(), reg.find("modify_sl_tp"));
     EXPECT_NE(reg.end(), reg.find("get_gold_trader"));
+    EXPECT_NE(reg.end(), reg.find("get_gt_status"));
 
     // sync_positions is a no-arg query that must resolve without params.
     const auto sync_result = reg.at("sync_positions")(nlohmann::json::object());
@@ -1620,6 +1621,42 @@ TEST_F(EngineServicesTest, GoldTraderStatusDisabledReportsConfigAndReason)
     EXPECT_DOUBLE_EQ(100.0, status["config"].value("contract_volume", 0.0));
     EXPECT_TRUE(status["tracked_positions"].is_array());
     EXPECT_TRUE(status["tracked_positions"].empty());
+}
+
+TEST_F(EngineServicesTest, GtStatusReportsProviderAndNotAttachedFallback)
+{
+    // No provider: the fallback must explain why there is no runtime.
+    const auto fallback = m_services->gtStatus();
+    EXPECT_EQ("gt.status/1", fallback.value("schema", ""));
+    EXPECT_FALSE(fallback.value("available", true));
+    EXPECT_FALSE(fallback.value("enabled", true));
+    EXPECT_EQ("sim", fallback.value("stack", ""));
+    EXPECT_TRUE(fallback.contains("reason"));
+
+    // Provider forwarding: the service copies the function and returns its
+    // document unchanged (the registry handler does the same).
+    m_services->setGtStatusProvider([]() -> nlohmann::json
+    {
+        nlohmann::json status;
+        status["schema"] = "gt.status/1";
+        status["available"] = true;
+        status["running"] = true;
+        status["stack"] = "sim";
+        return status;
+    });
+
+    const auto forwarded = m_services->gtStatus();
+    EXPECT_TRUE(forwarded.value("available", false));
+    EXPECT_TRUE(forwarded.value("running", false));
+
+    const auto reg = makeMethodRegistry(*m_services);
+    const auto reply = reg.at("get_gt_status")(nlohmann::json::object());
+    ASSERT_TRUE(ok(reply));
+    EXPECT_TRUE(value(reply).value("running", false));
+
+    // Clearing the provider restores the not-attached answer.
+    m_services->setGtStatusProvider({});
+    EXPECT_FALSE(m_services->gtStatus().value("available", true));
 }
 
 TEST_F(EngineServicesTest, ListFuturesOrdersRequiresContract)

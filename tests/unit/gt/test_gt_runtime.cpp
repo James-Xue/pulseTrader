@@ -18,6 +18,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -39,6 +40,13 @@ def start(config_json):
 
     if config.get("probe") != "p4":
         raise AssertionError("config was not passed through: %r" % (config,))
+
+    # Liveness snapshot consumed by get_gt_status; published before the first
+    # control call so the C++ side can assert it deterministically.
+    _ptbridge.publish_status(json.dumps({
+        "schema": "gt.runtime/1",
+        "components": [{"name": "fake", "alive": True}],
+    }))
 
     reply = json.loads(
         _ptbridge.call("echo", json.dumps({"value": 7}), "sim")
@@ -128,6 +136,27 @@ TEST(GtRuntime, BridgeCallPushAndShutdown)
         EXPECT_EQ("echo", observedMethod);
         EXPECT_EQ(7, observedParams.value("value", 0));
     }
+
+    // The Python bootstrap published a liveness snapshot through
+    // _ptbridge.publish_status; status() must expose it without entering
+    // Python.
+    nlohmann::json gtStatus;
+    for (int attempt = 0; attempt < 100; ++attempt)
+    {
+        gtStatus = runtime.status();
+        if (!gtStatus["snapshot"].is_null())
+        {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    EXPECT_TRUE(gtStatus.value("running", false));
+    EXPECT_EQ("sim", gtStatus.value("stack", ""));
+    EXPECT_EQ("gt.status/1", gtStatus.value("schema", ""));
+    ASSERT_FALSE(gtStatus["snapshot"].is_null()) << runtime.lastError();
+    EXPECT_EQ("fake", gtStatus["snapshot"]["components"][0].value("name", ""));
+    EXPECT_TRUE(gtStatus["snapshot"]["components"][0].value("alive", false));
 
     // The bootstrap is now blocked in wait_push("sim", 5000). Deliver a line
     // the way JsonRpcServer would: complete JSON-RPC notification + '\n'.

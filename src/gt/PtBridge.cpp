@@ -151,10 +151,56 @@ PyObject *bridgeShouldStop(PyObject * /*self*/, PyObject * /*args*/)
     return PyBool_FromLong(runtime->stopRequested() ? 1 : 0);
 }
 
+/// publish_status(json_string) -> bool
+///
+/// Private publication channel for the Python bootstrap's liveness snapshot.
+/// Deliberately NOT a control method: control method names become MCP tool
+/// names, and a client that could call this could forge GT status.
+PyObject *bridgePublishStatus(PyObject * /*self*/, PyObject *args)
+{
+    const char *payload = nullptr;
+
+    if (!PyArg_ParseTuple(args, "s", &payload))
+    {
+        return nullptr;
+    }
+
+    pulse::gt::Runtime *runtime = pulse::gt::activeRuntime();
+
+    if (nullptr == runtime)
+    {
+        Py_RETURN_FALSE;
+    }
+
+    nlohmann::json snapshot = nlohmann::json::parse(payload, nullptr, false);
+
+    if (snapshot.is_discarded())
+    {
+        PyErr_SetString(PyExc_ValueError, "publish_status: invalid JSON");
+        return nullptr;
+    }
+
+    try
+    {
+        runtime->setStatusSnapshot(std::move(snapshot));
+    }
+    catch (const std::exception &exception)
+    {
+        PyErr_SetString(PyExc_RuntimeError, exception.what());
+        return nullptr;
+    }
+
+    Py_RETURN_TRUE;
+}
+
 PyMethodDef kBridgeMethods[] = {
     { "call", bridgeCall, METH_VARARGS, "call(method, params_json, stack) -> JSON envelope string" },
     { "wait_push", bridgeWaitPush, METH_VARARGS, "wait_push(stack, timeout_ms) -> notification line or None" },
     { "should_stop", bridgeShouldStop, METH_NOARGS, "should_stop() -> True when the host asked the runtime to stop" },
+    { "publish_status",
+        bridgePublishStatus,
+        METH_VARARGS,
+        "publish_status(json_string) -> True when the snapshot was accepted" },
     { nullptr, nullptr, 0, nullptr },
 };
 

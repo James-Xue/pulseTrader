@@ -52,16 +52,43 @@ Dialog {
                 visible: root.member.role !== "leader"
                 // Same units and precision as the Team table: the dialog used
                 // to round the budget to whole USDT while the table kept two
-                // decimals, and neither named the currency.
+                // decimals, and neither named the currency. Free and Max open
+                // mirror the GT team panel's operator-critical columns.
                 text: root.member.configured === false
                       ? qsTr("Not in the team roster")
-                      : qsTr("Budget %1 USDT · Risk/trade %2 USDT")
+                      : qsTr("Budget %1 USDT · Risk/trade %2 USDT · Free %3 USDT · Max open %4")
                             .arg(Format.money(root.member.budget))
                             .arg(Format.money(root.member.risk_per_trade))
+                            .arg(Format.money(root.member.free_usdt))
+                            .arg(root.member.max_open_positions !== undefined
+                                 ? root.member.max_open_positions : "—")
                 color: root.member.configured === false
                        ? Style.warning : Style.secondaryText
                 font.pixelSize: Style.fontSizeSmall
             }
+            SelectableText {
+                visible: root.member.role === "leader"
+                text: qsTr("Capital %1 · Daily loss %2 · Max drawdown %3 · Kill %4 · Max open %5")
+                      .arg(Format.money(root.member.capital_usdt))
+                      .arg(Format.money(root.member.daily_loss_usdt))
+                      .arg(Format.money(root.member.max_drawdown_usdt))
+                      .arg(Format.money(root.member.kill_usdt))
+                      .arg(root.member.max_open_positions !== undefined
+                           ? root.member.max_open_positions : "—")
+                color: Style.secondaryText
+                font.pixelSize: Style.fontSizeSmall
+            }
+        }
+
+        SelectableText {
+            Layout.fillWidth: true
+            Layout.leftMargin: Style.pad
+            Layout.rightMargin: Style.pad
+            visible: root.member.strategy !== undefined
+                     && String(root.member.strategy).length > 0
+            text: qsTr("Strategy %1").arg(String(root.member.strategy))
+            color: Style.tertiaryText
+            font.pixelSize: Style.fontSizeSmall
         }
 
         MacSegmentedControl {

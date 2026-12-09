@@ -43,6 +43,11 @@ struct Options
     std::string pythonHome;
     /// JSON document handed to gt_runtime.start().
     std::string configJson;
+    /// Account book the runtime targets ("sim" in P4). Reported by status().
+    std::string stack = "sim";
+    /// Configured components, reported by status() without asking Python.
+    bool teamEnabled = false;
+    bool xauPackEnabled = false;
 };
 
 class Runtime
@@ -75,6 +80,20 @@ class Runtime
     [[nodiscard]] bool running() const noexcept;
     [[nodiscard]] bool stopRequested() const noexcept;
     [[nodiscard]] std::string lastError() const;
+
+    /// Process-global runtime status for the control plane (get_gt_status).
+    ///
+    /// Never touches Python and never blocks on the interpreter thread: it
+    /// returns the atomic flags, the configured stack/components, the last
+    /// error and the most recent snapshot published by the Python bootstrap
+    /// through _ptbridge.publish_status. The JSON is small and suitable for a
+    /// 2 s UI poll.
+    [[nodiscard]] nlohmann::json status() const;
+
+    /// Replace the Python-published snapshot (gt.runtime/1). Rejects a
+    /// non-object or a payload larger than 64 KiB; publication is on the
+    /// private _ptbridge surface, never a control method.
+    void setStatusSnapshot(nlohmann::json snapshot);
 
     /// Enqueue one notification line for Python's wait_push(stack). Called by
     /// JsonRpcServer observers on market-data/order threads.

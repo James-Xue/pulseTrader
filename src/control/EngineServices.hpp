@@ -194,6 +194,15 @@ class EngineServices
                        const GoldTraderConfig &config,
                        std::string disabled_reason);
 
+    /// Attach the embedded GT runtime's status provider (get_gt_status).
+    ///
+    /// The provider is invoked on the control/MCP/Qt caller thread and must be
+    /// O(1) and Python-free (the GtRuntime status is a C++ cache). A null
+    /// provider reports "not attached". Installing it on both the live and sim
+    /// services keeps the Qt client working regardless of which stack its
+    /// controller is attached to.
+    void setGtStatusProvider(std::function<nlohmann::json()> provider);
+
     /// Attach the sink that receives `open_order` lifecycle events
     /// (subscribe_orders → order.update over the control socket).
     ///
@@ -206,6 +215,10 @@ class EngineServices
 
     /// Snapshot for the Gold Traders page status card.
     [[nodiscard]] nlohmann::json goldTraderStatus() const;
+    /// Embedded GT runtime status (see setGtStatusProvider). Always returns a
+    /// ready-to-serialize `gt.status/1` object, including the not-attached
+    /// fallback that reports the configured [gt] enable/stack state.
+    [[nodiscard]] nlohmann::json gtStatus() const;
     [[nodiscard]] nlohmann::json market(const std::string &symbol,
                                         int book_levels,
                                         int klines,
@@ -503,6 +516,10 @@ class EngineServices
     const risk::GoldTrader *m_goldTrader{ nullptr }; ///< L7 supervisor (nullable).
     GoldTraderConfig m_goldConfig;                   ///< Last configured thresholds.
     std::string m_goldDisabledReason;                ///< Why it is not armed (empty if armed).
+    /// Embedded GT status provider (nullable). Copied under the mutex, then
+    /// invoked OUTSIDE it: the provider may take the GtRuntime's own lock.
+    mutable std::mutex m_gtStatusMutex;
+    std::function<nlohmann::json()> m_gtStatusProvider;
     /// Push sink for `open_order` events (nullable; see setOrderEventSink).
     OrderEventSink m_orderEventSink;
     strategy::SignalBoard &m_signalBoard;

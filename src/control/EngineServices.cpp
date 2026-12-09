@@ -1357,6 +1357,12 @@ void EngineServices::setGoldTrader(const risk::GoldTrader *trader,
     m_goldDisabledReason = std::move(disabled_reason);
 }
 
+void EngineServices::setGtStatusProvider(std::function<nlohmann::json()> provider)
+{
+    std::lock_guard lock(m_gtStatusMutex);
+    m_gtStatusProvider = std::move(provider);
+}
+
 void EngineServices::setOrderEventSink(OrderEventSink sink)
 {
     m_orderEventSink = std::move(sink);
@@ -1441,6 +1447,52 @@ nlohmann::json EngineServices::goldTraderStatus() const
     status["config"] = risk::GoldTrader::configJson(m_goldConfig);
     status["tracked_positions"] = nlohmann::json::array();
     return status;
+}
+
+nlohmann::json EngineServices::gtStatus() const
+{
+    // Copy the provider under the lock, invoke it outside: the provider takes
+    // GtRuntime's state mutex, and shutdown may clear the provider meanwhile.
+    std::function<nlohmann::json()> provider;
+    {
+        std::lock_guard lock(m_gtStatusMutex);
+        provider = m_gtStatusProvider;
+    }
+
+    if (!provider)
+    {
+        // A build/profile without the embedded runtime still answers, so the
+        // UI can explain WHY there is no GT status instead of guessing from a
+        // method-not-found error.
+        nlohmann::json status;
+        status["schema"] = "gt.status/1";
+        status["available"] = false;
+        status["enabled"] = m_cfg.gt.enabled;
+        status["stack"] = m_cfg.gt.stack;
+        status["reason"] = "embedded GT runtime is not attached";
+        return status;
+    }
+
+    try
+    {
+        return provider();
+    }
+    catch (const std::exception &exception)
+    {
+        nlohmann::json status;
+        status["schema"] = "gt.status/1";
+        status["available"] = false;
+        status["last_error"] = exception.what();
+        return status;
+    }
+    catch (...)
+    {
+        nlohmann::json status;
+        status["schema"] = "gt.status/1";
+        status["available"] = false;
+        status["last_error"] = "GT status provider threw an unknown error";
+        return status;
+    }
 }
 
 nlohmann::json EngineServices::market(const std::string &symbol,

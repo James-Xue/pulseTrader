@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The engine embeds the GT Python runtime (P4): `-DPULSE_ENABLE_GT=ON` hosts
+  the team runner and XAU pack executor in-process against the simulated
+  account. `_ptbridge` dispatches control calls into the MethodRegistry and a
+  push-observer queue feeds `wait_push`; `[gt]` is SIM-only and the vendored
+  runtime lives under `gt/`.
+- `get_gt_status` and the Qt Team page's GT runtime card expose the embedded
+  runtime's process-global state (config, run state, uptime, last error and
+  the Python liveness snapshot). The Team page also shows the team envelope,
+  used/free budget, margin and per-member max-open/strategy details.
 - Qt client local account: the password derives an AES-256-GCM vault key
   (PBKDF2-HMAC-SHA256), and the unlocked profile screen selects the Gate.io
   network/market and stores the API credentials encrypted on disk.

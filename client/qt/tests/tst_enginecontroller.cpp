@@ -190,6 +190,22 @@ static bool resultFor(const QJsonObject& request, QJsonValue& result)
         };
         return true;
     }
+    if (QStringLiteral("get_gt_status") == method)
+    {
+        result = QJsonObject{
+            { QStringLiteral("schema"), QStringLiteral("gt.status/1") },
+            { QStringLiteral("available"), true },
+            { QStringLiteral("running"), true },
+            { QStringLiteral("stack"), QStringLiteral("sim") },
+            { QStringLiteral("team_enabled"), true },
+            { QStringLiteral("xau_pack_enabled"), true },
+            { QStringLiteral("snapshot"),
+              QJsonObject{
+                  { QStringLiteral("components"), QJsonArray{} },
+              } },
+        };
+        return true;
+    }
     if (QStringLiteral("get_strategy_params") == method)
     {
         const QJsonObject params = request.value(QStringLiteral("params")).toObject();
@@ -352,6 +368,14 @@ void TestEngineController::goldTradersAndSelection()
                  .toMap()
                  .value(QStringLiteral("hard_stop_usd"))
                  .toDouble());
+
+    // The embedded GT runtime card polls get_gt_status on the same socket.
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastGtMs() > 0, 5000);
+    QVERIFY(controller.gtStatus().value(QStringLiteral("running")).toBool());
+    QCOMPARE(QStringLiteral("sim"),
+             controller.gtStatus().value(QStringLiteral("stack")).toString());
+    QVERIFY(controller.gtStatus()
+                .value(QStringLiteral("team_enabled")).toBool());
 
     // Selecting a trader fetches its parameters on demand.
     controller.selectStrategy(QStringLiteral("momentum_scalper_XAUUSD"));

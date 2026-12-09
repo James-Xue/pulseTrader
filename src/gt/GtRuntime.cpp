@@ -145,6 +145,12 @@ struct Runtime::Impl
     std::atomic<bool> finalized{ false };
     std::string lastError;
 
+    /// Interpreter start time and the most recent Python-published snapshot.
+    /// Guarded by mutex (status() copies them out; it never calls Python).
+    std::chrono::steady_clock::time_point startedAt{};
+    nlohmann::json snapshot;
+    std::int64_t snapshotMs{ 0 };
+
     /// Completion signal for stop(); guarded by doneMutex.
     std::mutex doneMutex;
     std::condition_variable doneCv;
@@ -214,6 +220,9 @@ bool Runtime::start(const Options &options, ControlCaller caller)
         m_impl->caller = std::move(caller);
         m_impl->stopRequested.store(false, std::memory_order_release);
         m_impl->lastError.clear();
+        m_impl->startedAt = std::chrono::steady_clock::now();
+        m_impl->snapshot = nlohmann::json();
+        m_impl->snapshotMs = 0;
         {
             std::lock_guard doneLock(m_impl->doneMutex);
             m_impl->done = false;
@@ -292,6 +301,75 @@ std::string Runtime::lastError() const
 {
     std::lock_guard lock(m_impl->mutex);
     return m_impl->lastError;
+}
+
+nlohmann::json Runtime::status() const
+{
+    const auto now = std::chrono::steady_clock::now();
+
+    nlohmann::json status;
+    status["schema"] = "gt.status/1";
+    status["available"] = true;
+    status["running"] = running();
+    status["stop_requested"] = stopRequested();
+
+    {
+        std::lock_guard lock(m_impl->mutex);
+
+        status["finalized"] = m_impl->finalized.load(std::memory_order_acquire);
+        status["last_error"] = m_impl->lastError;
+        status["stack"] = m_impl->options.stack;
+        status["team_enabled"] = m_impl->options.teamEnabled;
+        status["xau_pack_enabled"] = m_impl->options.xauPackEnabled;
+
+        if (m_impl->snapshot.is_null())
+        {
+            status["snapshot"] = nullptr;
+            status["snapshot_age_ms"] = -1;
+        }
+        else
+        {
+            status["snapshot"] = m_impl->snapshot;
+            status["snapshot_age_ms"] =
+                static_cast<std::int64_t>(
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()) -
+                m_impl->snapshotMs;
+        }
+
+        status["uptime_sec"] =
+            status["running"].get<bool>()
+                ? static_cast<std::int64_t>(
+                      std::chrono::duration_cast<std::chrono::seconds>(now - m_impl->startedAt).count())
+                : 0;
+    }
+
+    return status;
+}
+
+void Runtime::setStatusSnapshot(nlohmann::json snapshot)
+{
+    // The publisher is the embedded Python bootstrap. Keep the payload small
+    // and object-shaped so a bug there cannot grow every get_gt_status reply
+    // or replace the document with an array/string.
+    if (!snapshot.is_object())
+    {
+        PULSE_LOG_WARN("gt", "ignoring non-object status snapshot");
+        return;
+    }
+
+    if (snapshot.dump().size() > 64u * 1024u)
+    {
+        PULSE_LOG_WARN("gt", "ignoring oversized status snapshot ({} bytes)", snapshot.dump().size());
+        return;
+    }
+
+    const auto nowMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+
+    std::lock_guard lock(m_impl->mutex);
+    m_impl->snapshot = std::move(snapshot);
+    m_impl->snapshotMs = nowMs;
 }
 
 void Runtime::postPushLine(const std::string &stack, std::string line)

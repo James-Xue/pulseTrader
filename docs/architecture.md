@@ -617,6 +617,11 @@ The current Layer 9 is a **single process** owned by the Qt client:
   `wait_push`. The build is gated by `-DPULSE_ENABLE_GT=ON`, the runtime is
   SIM-only, and the Python sources are vendored under `gt/` (see
   `gt/PROVENANCE.md`).
+- **P5 (in progress):** `get_gt_status` exposes the embedded runtime's
+  process-global status (config, run state, uptime, last error and the Python
+  liveness snapshot) to the control socket, MCP and the Qt Team page; the
+  Team page also renders the roster's team envelope, used/free budget and
+  margin.
 
 The full plan and phase status live in
 [docs/single-process-client.md](single-process-client.md).

@@ -49,6 +49,10 @@ constexpr int kAccountIntervalMs = 5000;
 constexpr int kStrategiesIntervalMs = 5000;
 constexpr int kRiskIntervalMs = 2000;
 constexpr int kGoldTraderIntervalMs = 2000;
+// Embedded GT runtime status: a pure in-memory C++ cache on the engine side,
+// with the Python liveness snapshot published at ~1 Hz. Polling at the same
+// cadence as the gold card is enough and never enters the interpreter.
+constexpr int kGtStatusIntervalMs = 2000;
 
 // Per-call budgets. The account budget is large because the engine performs up
 // to three serialised REST calls behind a global mutex.
@@ -184,6 +188,7 @@ EngineController::EngineController(QObject* parent)
             pollStrategies();
             pollRisk();
             pollGoldTrader();
+            pollGtStatus();
             // A selection made while disconnected (or whose request failed
             // with the transport) is retried as soon as the socket is back.
             if (!m_selectedStrategyId.isEmpty()
@@ -225,6 +230,7 @@ EngineController::EngineController(QObject* parent)
     m_strategiesTimer.setInterval(kStrategiesIntervalMs);
     m_riskTimer.setInterval(kRiskIntervalMs);
     m_goldTraderTimer.setInterval(kGoldTraderIntervalMs);
+    m_gtStatusTimer.setInterval(kGtStatusIntervalMs);
 
     connect(&m_statusTimer, &QTimer::timeout, this, &EngineController::pollStatus);
     connect(&m_positionsTimer, &QTimer::timeout, this, &EngineController::pollPositions);
@@ -234,6 +240,7 @@ EngineController::EngineController(QObject* parent)
     connect(&m_strategiesTimer, &QTimer::timeout, this, &EngineController::pollStrategies);
     connect(&m_riskTimer, &QTimer::timeout, this, &EngineController::pollRisk);
     connect(&m_goldTraderTimer, &QTimer::timeout, this, &EngineController::pollGoldTrader);
+    connect(&m_gtStatusTimer, &QTimer::timeout, this, &EngineController::pollGtStatus);
 
     // 2b. Dashboard preference, persisted across sessions under
     //     [dashboard] spotHoldings. The dashboard no longer renders the
@@ -393,6 +400,7 @@ void EngineController::refreshAll()
     pollStrategies();
     pollRisk();
     pollGoldTrader();
+    pollGtStatus();
 }
 
 void EngineController::startPolling()
@@ -405,6 +413,7 @@ void EngineController::startPolling()
     m_strategiesTimer.start();
     m_riskTimer.start();
     m_goldTraderTimer.start();
+    m_gtStatusTimer.start();
 
     // First paint should not wait for the first tick.
     refreshAll();
@@ -420,6 +429,7 @@ void EngineController::stopPolling()
     m_strategiesTimer.stop();
     m_riskTimer.stop();
     m_goldTraderTimer.stop();
+    m_gtStatusTimer.stop();
 }
 
 bool EngineController::isInFlight(PollKind kind) const
@@ -835,6 +845,17 @@ void EngineController::pollGoldTrader()
     m_inFlight.insert(id, PollKind::GoldTrader);
 }
 
+void EngineController::pollGtStatus()
+{
+    if (RpcClient::State::Ready != m_fast->state() || isInFlight(PollKind::GtStatus))
+    {
+        return;
+    }
+    const qint64 id = m_fast->call(methods::kGetGtStatus, QJsonObject{},
+                                   kRiskTimeoutMs);
+    m_inFlight.insert(id, PollKind::GtStatus);
+}
+
 void EngineController::issueStrategyParams(const QString& strategyId)
 {
     if (RpcClient::State::Ready != m_fast->state() || strategyId.isEmpty())
@@ -1103,6 +1124,10 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         m_goldTrader = result.toVariantMap();
         emit goldTraderChanged();
         break;
+    case PollKind::GtStatus:
+        m_gtStatus = result.toVariantMap();
+        emit gtStatusChanged();
+        break;
     case PollKind::StrategyParams:
     {
         // The reply never echoes the strategy id, so the request table is the
@@ -1158,17 +1183,36 @@ void EngineController::loadTeamRoster()
         leader[QStringLiteral("priority")] = -1;
         leader[QStringLiteral("strategy")] =
             QStringLiteral("app.team.leader:TEAM");
-        leader[QStringLiteral("description")] = QStringLiteral(
+        leader[QStringLiteral("description")] = tr(
             "Leader: capital allocation, conflict arbitration and team-level "
             "risk; does not trade.");
         leader[QStringLiteral("summary")] =
             leader.value(QStringLiteral("description"));
-        leader[QStringLiteral("details")] = QStringLiteral(
+        leader[QStringLiteral("details")] = tr(
             "The leader owns the team budget, arbitrates same-symbol "
             "conflicts, enforces the daily-loss, peak-drawdown and kill "
             "brakes, and attributes every fill to a member. It never places "
             "an order of its own.");
         leader[QStringLiteral("indicators")] = QStringList{};
+        // Team envelope from the roster's `team` block: the guard/kill
+        // budgets GT actually enforces. Exposed on the leader row so the Team
+        // page can show them without a second config read.
+        leader[QStringLiteral("capital_usdt")] =
+            team.value(QStringLiteral("capital_usdt")).toDouble();
+        leader[QStringLiteral("daily_loss_usdt")] =
+            team.value(QStringLiteral("daily_loss_usdt")).toDouble();
+        leader[QStringLiteral("max_drawdown_usdt")] =
+            team.value(QStringLiteral("max_drawdown_usdt")).toDouble();
+        leader[QStringLiteral("kill_usdt")] =
+            team.value(QStringLiteral("kill_usdt")).toDouble();
+        leader[QStringLiteral("max_open_positions")] =
+            team.value(QStringLiteral("max_open_positions")).toInt();
+        leader[QStringLiteral("leverage")] =
+            team.value(QStringLiteral("leverage")).toDouble();
+        leader[QStringLiteral("reserve_pct")] =
+            team.value(QStringLiteral("reserve_pct")).toDouble();
+        leader[QStringLiteral("allocation_mode")] =
+            team.value(QStringLiteral("allocation_mode")).toString();
         roster.append(leader);
     }
 
@@ -1195,6 +1239,10 @@ void EngineController::loadTeamRoster()
             entry.value(QStringLiteral("risk_per_trade_usdt")).toDouble();
         row[QStringLiteral("priority")] =
             entry.value(QStringLiteral("priority")).toInt(100);
+        row[QStringLiteral("max_open_positions")] =
+            entry.value(QStringLiteral("max_open_positions")).toInt();
+        row[QStringLiteral("weight")] =
+            entry.value(QStringLiteral("weight")).toDouble();
         row[QStringLiteral("strategy")] =
             entry.value(QStringLiteral("strategy")).toString();
         row[QStringLiteral("description")] =
@@ -1237,6 +1285,8 @@ void EngineController::rebuildTeam()
         double budget = 0.0;
         double riskPerTrade = 0.0;
         int priority = 100;
+        int maxOpenPositions = 0;
+        double weight = 0.0;
         QString strategy;
         QString description;
         QString summary;
@@ -1288,6 +1338,9 @@ void EngineController::rebuildTeam()
         row.riskPerTrade =
             entry.value(QStringLiteral("risk_per_trade")).toDouble();
         row.priority = entry.value(QStringLiteral("priority")).toInt();
+        row.maxOpenPositions =
+            entry.value(QStringLiteral("max_open_positions")).toInt();
+        row.weight = entry.value(QStringLiteral("weight")).toDouble();
         row.strategy = entry.value(QStringLiteral("strategy")).toString();
         row.description =
             entry.value(QStringLiteral("description")).toString();
@@ -1383,6 +1436,14 @@ void EngineController::rebuildTeam()
         item[QStringLiteral("budget")] = row.budget;
         item[QStringLiteral("risk_per_trade")] = row.riskPerTrade;
         item[QStringLiteral("priority")] = row.priority;
+        item[QStringLiteral("max_open_positions")] = row.maxOpenPositions;
+        item[QStringLiteral("weight")] = row.weight;
+        // Used/Free are the same notional figure the table already shows, but
+        // named the way the GT panel names them: a member's open exposure
+        // against its budget, and what remains.
+        item[QStringLiteral("used_usdt")] = row.notional;
+        item[QStringLiteral("free_usdt")] =
+            row.configured ? row.budget - row.notional : 0.0;
         item[QStringLiteral("strategy")] = row.strategy;
         item[QStringLiteral("description")] = row.description;
         item[QStringLiteral("summary")] = row.summary;
@@ -1436,6 +1497,18 @@ void EngineController::rebuildTeam()
             leaderEntry.value(QStringLiteral("details")).toString();
         item[QStringLiteral("indicators")] =
             leaderEntry.value(QStringLiteral("indicators")).toList();
+        item[QStringLiteral("max_open_positions")] =
+            leaderEntry.value(QStringLiteral("max_open_positions")).toInt();
+        item[QStringLiteral("capital_usdt")] =
+            leaderEntry.value(QStringLiteral("capital_usdt")).toDouble();
+        item[QStringLiteral("daily_loss_usdt")] =
+            leaderEntry.value(QStringLiteral("daily_loss_usdt")).toDouble();
+        item[QStringLiteral("max_drawdown_usdt")] =
+            leaderEntry.value(QStringLiteral("max_drawdown_usdt")).toDouble();
+        item[QStringLiteral("kill_usdt")] =
+            leaderEntry.value(QStringLiteral("kill_usdt")).toDouble();
+        item[QStringLiteral("leverage")] =
+            leaderEntry.value(QStringLiteral("leverage")).toDouble();
         item[QStringLiteral("configured")] = true;
         rows.prepend(item);
     }
@@ -1457,6 +1530,20 @@ void EngineController::rebuildTeam()
         m_paperStatus.value(QStringLiteral("cash_usdt")).toDouble();
     summary[QStringLiteral("fees")] =
         m_paperStatus.value(QStringLiteral("fees_paid_usdt")).toDouble();
+    summary[QStringLiteral("margin_used")] =
+        m_paperStatus.value(QStringLiteral("margin_used_usdt")).toDouble();
+    // Team envelope (guard/kill brakes) from the roster's leader entry.
+    summary[QStringLiteral("envelope_present")] = hasLeader;
+    summary[QStringLiteral("capital_usdt")] =
+        leaderEntry.value(QStringLiteral("capital_usdt")).toDouble();
+    summary[QStringLiteral("daily_loss_usdt")] =
+        leaderEntry.value(QStringLiteral("daily_loss_usdt")).toDouble();
+    summary[QStringLiteral("max_drawdown_usdt")] =
+        leaderEntry.value(QStringLiteral("max_drawdown_usdt")).toDouble();
+    summary[QStringLiteral("kill_usdt")] =
+        leaderEntry.value(QStringLiteral("kill_usdt")).toDouble();
+    summary[QStringLiteral("max_open_positions")] =
+        leaderEntry.value(QStringLiteral("max_open_positions")).toInt();
 
     m_teamRows = rows;
     m_teamSummary = summary;
@@ -1534,6 +1621,17 @@ void EngineController::clearStrategySelection()
 
 void EngineController::handleFailure(PollKind kind, const RpcError& error)
 {
+    // An engine built before P5 has no get_gt_status. That is a capability
+    // gap, not an engine failure: keep polling quiet and let the Team page
+    // hide its GT card (empty gtStatus + lastGtMs == 0).
+    if (PollKind::GtStatus == kind && -32601 == error.jsonRpcCode)
+    {
+        m_kindErrors.remove(static_cast<int>(kind));
+        m_kindErrorMs.remove(static_cast<int>(kind));
+        recomputeLastError();
+        return;
+    }
+
     // The last known data stays on screen; pages render it with a stale badge.
     // Storing the message per kind means a later success of an unrelated poll
     // cannot erase it: only the same kind succeeding clears its own error.
@@ -1618,6 +1716,7 @@ void EngineController::clearSessionData()
     m_teamSummary.clear();
     m_paperLedger.clear();
     m_goldTrader.clear();
+    m_gtStatus.clear();
     m_signalAggregate.clear();
     m_strategiesRaw = QJsonArray{};
     m_lastSuccessMs.clear();
@@ -1652,6 +1751,7 @@ void EngineController::clearSessionData()
     emit teamChanged();
     emit paperLedgerChanged();
     emit goldTraderChanged();
+    emit gtStatusChanged();
     emit signalAggregateChanged();
     emit freshnessChanged();
     emit lastErrorChanged();

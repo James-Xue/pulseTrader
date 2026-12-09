@@ -506,6 +506,14 @@ nlohmann::json McpServer::toolDefinitions()
         "mark, peak PnL, effective stop and exchange-side stop.",
         nlohmann::json::object(), {});
 
+    add("get_gt_status",
+        "Embedded GT runtime status (process-global, read-only): enabled/stack/"
+        "team/xau_pack configuration, running/stop_requested/finalized, "
+        "last_error, uptime, and the latest liveness snapshot published by the "
+        "Python runtime. available=false when the runtime is not embedded or "
+        "not enabled.",
+        nlohmann::json::object(), {});
+
     add("get_market",
         "Live market data for a symbol: ticker, top-of-book, klines.",
         nlohmann::json{
