@@ -49,9 +49,9 @@ Rectangle {
     // client uses.
     readonly property string direction: root.signalType.toLowerCase()
     readonly property string directionTone: "buy" === root.direction
-                                            ? "success"
+                                            ? "up"
                                             : ("sell" === root.direction
-                                               ? "danger" : "neutral")
+                                               ? "down" : "neutral")
 
     // Content-derived height: a verbose reason wraps instead of being clipped
     // by the old fixed 76 px row.

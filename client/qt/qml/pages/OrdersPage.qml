@@ -833,8 +833,8 @@ ColumnLayout {
                             }
                             SelectableText {
                                 text: root.sideLabel(model.side)
-                                color: "buy" === model.side ? Style.success
-                                                            : Style.danger
+                                color: "buy" === model.side ? Style.upColor
+                                                            : Style.downColor
                                 font.pixelSize: 12
                                 Layout.preferredWidth: 60
                             }
@@ -1329,7 +1329,7 @@ ColumnLayout {
                                 SelectableText {
                                     text: root.sideLabel(order.side)
                                     color: "buy" === String(order.side)
-                                           ? Style.success : Style.danger
+                                           ? Style.upColor : Style.downColor
                                     font.pixelSize: Style.fontSizeSmall
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2])
                                 }
@@ -1431,7 +1431,7 @@ ColumnLayout {
                                     SelectableText {
                                         text: root.sideLabel(modelData.side)
                                         color: "buy" === String(modelData.side)
-                                               ? Style.success : Style.danger
+                                               ? Style.upColor : Style.downColor
                                         font.pixelSize: Style.fontSizeSmall
                                         font.bold: true
                                         Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2])

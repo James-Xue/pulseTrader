@@ -290,7 +290,7 @@ Dialog {
     function cellColor(row, key) {
         switch (key) {
         case "side":
-            return "buy" === String(row.side) ? Style.success : Style.danger
+            return "buy" === String(row.side) ? Style.upColor : Style.downColor
         case "status":
             // A state, not an outcome: green would imply profit next to a
             // losing PnL. Open stays accent-coloured because it is live.

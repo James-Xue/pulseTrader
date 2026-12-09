@@ -382,7 +382,7 @@ Flickable {
                                     Layout.preferredWidth: 48
                                     text: model.side === undefined ? "" : model.side
                                     color: "buy" === model.side
-                                           ? Style.success : Style.danger
+                                           ? Style.upColor : Style.downColor
                                     font.pixelSize: Style.fontSizeSmall
                                 }
                                 SelectableText {

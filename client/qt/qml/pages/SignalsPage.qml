@@ -75,10 +75,10 @@ ColumnLayout {
         const type = root.hasConsensus
                      ? String(root.aggregate.type || "").toLowerCase() : ""
         if ("buy" === type) {
-            return "success"
+            return "up"
         }
         if ("sell" === type) {
-            return "danger"
+            return "down"
         }
         return "neutral"
     }

@@ -297,7 +297,8 @@ Dialog {
                         Layout.preferredWidth: root.columnWidth(2)
                         Layout.minimumWidth: 0
                         text: modelData.side || Format.dash
-                        color: Style.secondaryText
+                        color: "buy" === String(modelData.side).toLowerCase()
+                               ? Style.upColor : Style.downColor
                         font.pixelSize: Style.fontSizeSmall
                     }
                     SelectableText {

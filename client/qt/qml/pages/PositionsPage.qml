@@ -221,8 +221,8 @@ ColumnLayout {
                         }
                         SelectableText {
                             text: String(model.side || "").toUpperCase()
-                            color: "buy" === model.side ? Style.success
-                                                            : Style.danger
+                            color: "buy" === model.side ? Style.upColor
+                                                            : Style.downColor
                             font.pixelSize: 11
                             font.weight: Font.DemiBold
                             Layout.preferredWidth: root.columnWidth(0.07)

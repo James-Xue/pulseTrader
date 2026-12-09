@@ -12,7 +12,8 @@ Rectangle {
     id: root
 
     property string text: ""
-    /// neutral | success | warning | danger | accent | paper | testnet | live
+    /// neutral | success | warning | danger | accent | paper | testnet | live |
+    /// up | down (up/down follow the global red-up/green-down preference)
     property string tone: "neutral"
     property bool compact: false
 
@@ -25,6 +26,12 @@ Rectangle {
         }
         if ("danger" === root.tone) {
             return Style.danger
+        }
+        if ("up" === root.tone) {
+            return Style.upColor
+        }
+        if ("down" === root.tone) {
+            return Style.downColor
         }
         if ("accent" === root.tone) {
             return Style.accent
