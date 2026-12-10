@@ -46,36 +46,53 @@ PackControl::PackControl(QObject *parent)
 
 void PackControl::setReverse(bool enabled)
 {
-    if (enabled == m_reverse)
+    if (enabled == m_reverse && (!enabled || !m_syncReal))
     {
         return;
     }
 
-    const bool previous = m_reverse;
+    const bool previousReverse = m_reverse;
+    const bool previousSyncReal = m_syncReal;
     m_reverse = enabled;
+
+    // The switches are mutually exclusive: both place real orders, one in
+    // the strategy's direction and one opposite. Turning reverse on turns
+    // sync-real off so the control file can never ask for both.
+    if (m_reverse)
+    {
+        m_syncReal = false;
+    }
 
     // A failed write must not leave the checkbox claiming a state the
     // executor will never see; revert and let lastError explain it.
     if (!save())
     {
-        m_reverse = previous;
+        m_reverse = previousReverse;
+        m_syncReal = previousSyncReal;
     }
     emit changed();
 }
 
 void PackControl::setSyncReal(bool enabled)
 {
-    if (enabled == m_syncReal)
+    if (enabled == m_syncReal && (!enabled || !m_reverse))
     {
         return;
     }
 
-    const bool previous = m_syncReal;
+    const bool previousReverse = m_reverse;
+    const bool previousSyncReal = m_syncReal;
     m_syncReal = enabled;
+
+    if (m_syncReal)
+    {
+        m_reverse = false;
+    }
 
     if (!save())
     {
-        m_syncReal = previous;
+        m_reverse = previousReverse;
+        m_syncReal = previousSyncReal;
     }
     emit changed();
 }
@@ -117,18 +134,52 @@ void PackControl::load()
     }
 
     const QJsonObject object = document.object();
-    const bool reverse = object.value(QStringLiteral("reverse"))
-                             .toBool(m_reverse);
-    const bool syncReal = object.value(QStringLiteral("sync_real"))
-                              .toBool(m_syncReal);
+    const QString schema =
+        object.value(QStringLiteral("schema")).toString();
+    bool reverse = object.value(QStringLiteral("reverse")).toBool(m_reverse);
+    bool syncReal = object.value(QStringLiteral("sync_real")).toBool(m_syncReal);
 
     setError(QString());
+
+    // Migrate every older generation to the current semantics; the executor
+    // applies the same rules (see _migrate_control in the pack executor):
+    //   * version 1 both on   -> reverse (the old real mirror's orientation)
+    //   * version 1 reverse   -> both off (it never placed real orders)
+    //   * version 2 both on   -> reverse (mutual exclusion, reverse wins)
+    bool rewrite = false;
+
+    if (schema != QStringLiteral("gt.xau_pack.control/2"))
+    {
+        if (reverse && syncReal)
+        {
+            syncReal = false;
+        }
+        else if (reverse)
+        {
+            reverse = false;
+        }
+        rewrite = true;
+    }
+    else if (reverse && syncReal)
+    {
+        syncReal = false;
+        rewrite = true;
+    }
 
     if (reverse != m_reverse || syncReal != m_syncReal)
     {
         m_reverse = reverse;
         m_syncReal = syncReal;
         emit changed();
+    }
+
+    if (rewrite)
+    {
+        // A failed rewrite leaves lastError set; the poll retries it.
+        if (!save())
+        {
+            return;
+        }
     }
 }
 
@@ -144,7 +195,7 @@ bool PackControl::save()
 
     QJsonObject object;
     object[QStringLiteral("schema")] =
-        QStringLiteral("gt.xau_pack.control/1");
+        QStringLiteral("gt.xau_pack.control/2");
     object[QStringLiteral("reverse")] = m_reverse;
     object[QStringLiteral("sync_real")] = m_syncReal;
     object[QStringLiteral("updated_at")] =

@@ -78,8 +78,8 @@ Flickable {
         closeConfirm.open()
     }
 
-    /// The real-account switch must never flip on a single click: revert the
-    /// box and ask first. Disabling is immediate.
+    /// Both real-account switches must never flip on a single click: revert
+    /// the box and ask first. Disabling is immediate.
     function onSyncRealToggled(checked) {
         if (checked) {
             syncRealBox.checked = false
@@ -88,6 +88,18 @@ Flickable {
             // Q_PROPERTY WRITE accessors are not callable from QML as
             // methods; assign the property so the C++ setter runs.
             pack.syncReal = false
+        }
+    }
+
+    /// "Reverse" is the opposite-direction real mirror. It is mutually
+    /// exclusive with "Sync real" — the C++ setters clear the other switch
+    /// as well, but the boxes are updated here first for a single repaint.
+    function onReverseToggled(checked) {
+        if (checked) {
+            reverseBox.checked = false
+            reverseConfirm.open()
+        } else {
+            pack.reverse = false
         }
     }
 
@@ -188,8 +200,11 @@ Flickable {
         //
         // Both default OFF and write the executor's control file
         // (gold-trader-mind/data/xau_pack/control.json); the executor picks a
-        // change up within a second. "Sync real" mirrors orders onto the real
-        // account, so enabling it is confirmed first.
+        // change up within a second. The simulated account always follows the
+        // strategy; the switches only choose the real-account mirror: "Sync
+        // real" mirrors in the same direction, "Reverse" mirrors the opposite
+        // side. Both place real orders, so they are mutually exclusive and
+        // enabling either is confirmed first.
         RowLayout {
             Layout.fillWidth: true
             spacing: Style.gap
@@ -200,8 +215,8 @@ Flickable {
                 font.pixelSize: Style.fontSizeSmall
             }
 
-            // "Sync real" sits first (left) because it is the switch with the
-            // real-money consequence; "Reverse" is the pack-level mirror.
+            // Both switches place real orders, so each needs the same
+            // confirmation and they clear one another.
             MacCheckBox {
                 id: syncRealBox
                 text: qsTr("Sync real")
@@ -213,13 +228,13 @@ Flickable {
                 id: reverseBox
                 text: qsTr("Reverse")
                 font.pixelSize: Style.fontSizeSmall
-                onToggled: pack.reverse = checked
+                onToggled: root.onReverseToggled(checked)
             }
 
             Item { Layout.fillWidth: true }
 
             SelectableText {
-                visible: pack.syncReal
+                visible: pack.syncReal || pack.reverse
                 text: qsTr("Real orders will be placed")
                 color: Style.danger
                 font.pixelSize: Style.fontSizeSmall
@@ -566,14 +581,31 @@ Flickable {
         id: syncRealConfirm
         title: qsTr("Enable real-account sync?")
         message: qsTr("The XAU pack executor mirrors simulated opens, modifies "
-                      + "and closes onto the real account (8081). Real money "
-                      + "will be used.")
+                      + "and closes onto the real account (8081) in the SAME "
+                      + "direction. Real money will be used.")
         confirmText: qsTr("Enable")
         destructive: true
 
         onConfirmed: {
+            pack.reverse = false
             pack.syncReal = true
-            syncRealBox.checked = true
+        }
+    }
+
+    ConfirmDialog {
+        id: reverseConfirm
+        title: qsTr("Enable reverse opening?")
+        message: qsTr("The simulated account keeps following the strategy "
+                      + "unchanged. On the real account (8081) the XAU pack "
+                      + "executor opens the OPPOSITE side, with stop and "
+                      + "target reflected around the entry. Real money will "
+                      + "be used.")
+        confirmText: qsTr("Enable")
+        destructive: true
+
+        onConfirmed: {
+            pack.syncReal = false
+            pack.reverse = true
         }
     }
 }

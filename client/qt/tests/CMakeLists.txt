@@ -248,3 +248,20 @@ target_link_libraries(tst_accountservice PRIVATE
     Qt6::Test Qt6::Core OpenSSL::Crypto)
 
 add_test(NAME accountservice COMMAND tst_accountservice)
+
+# XAU pack dashboard switches: the two real-account toggles are mutually
+# exclusive and the control file is normalized on load. The test redirects the
+# control-file path with PULSE_XAU_PACK_CONTROL to a temporary directory.
+qt_add_executable(tst_packcontrol
+    tst_packcontrol.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/pack/PackControl.cpp
+)
+
+set_target_properties(tst_packcontrol PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_packcontrol PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+target_link_libraries(tst_packcontrol PRIVATE Qt6::Test Qt6::Core Qt6::Qml)
+
+add_test(NAME packcontrol COMMAND tst_packcontrol)

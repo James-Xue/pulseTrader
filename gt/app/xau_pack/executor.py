@@ -5,15 +5,23 @@ or the legacy ``external_signal.json``) into a shared ``sim_data`` directory
 and wait for an ack.  This executor consumes them and drives the pulseTrader
 **simulated account** (control socket 8082 by default).
 
-Two operator toggles, both default OFF:
+The simulated account ALWAYS follows the strategy unchanged: the signal's
+side, stop and target are the simulated order, and the pack keeps seeing its
+own orientation in ``external_state.json`` so its position manager keeps
+working.  Two mutually exclusive operator toggles decide the optional real
+mirror (control socket 8081), both default OFF:
 
-* ``reverse`` — open the opposite side and mirror the stop/target levels
-  around the entry (the strategy's stop becomes the actual take-profit and
-  vice versa).  The pack keeps seeing its original orientation in
-  ``external_state.json`` so its position manager keeps working.
 * ``sync_real`` — mirror every simulated open/modify/close onto the real
-  account (control socket 8081).  This places REAL orders and is off unless
-  explicitly enabled in the control file / UI.
+  account in the SAME direction, with the same stop/target.
+* ``reverse`` — mirror the simulated position onto the real account on the
+  OPPOSITE side, with stop/target reflected around the entry (the strategy's
+  stop becomes the real take-profit and vice versa).
+
+Both place REAL orders, so they may never be on together.  A control file
+that asks for both is normalized to ``reverse`` (that preserves what the old
+both-on combination did to the real account) and rewritten.  Only new opens
+are mirrored; flipping a switch never retro-opens or re-orients a position
+that is already live.
 
 The executor never imports or executes pack code; it only reads JSON signals.
 """
@@ -37,9 +45,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 STATE_SCHEMA = "gt.xau_pack.state/1"
 EXTERNAL_STATE_SCHEMA = "pulsetrader.external_state/1"
 ACK_SCHEMA = "gold.exec/1/ack"
-CONTROL_SCHEMA = "gt.xau_pack.control/1"
+CONTROL_SCHEMA = "gt.xau_pack.control/2"
+LEGACY_CONTROL_SCHEMA = "gt.xau_pack.control/1"
 MAX_PROCESSED_IDS = 200
 MAX_ACKS = 50
+# How long reconcile waits before retrying a real-account action that failed.
+# The executor polls at sub-second rate; without this an unavailable 8081
+# would be dialed twice per poll.
+REAL_RETRY_INTERVAL_MS = 5000
 
 
 def _resolve(path: str) -> Path:
@@ -61,6 +74,57 @@ def _load_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
         return data if isinstance(data, dict) else default
     except (OSError, json.JSONDecodeError):
         return default
+
+
+def _exclusive_toggles(reverse: bool,
+                       sync_real: bool) -> tuple[bool, bool, bool]:
+    """Enforce the one-real-mode rule on a pair of switch values.
+
+    Both switches place real orders (one same-direction, one opposite), so
+    they are mutually exclusive.  When a control file carries both, keep
+    ``reverse``: that is the orientation the old executor's real mirror had
+    when both were on, so the operator's real-account exposure is preserved
+    across the split.  Returns (reverse, sync_real, was_normalized).
+    """
+    if reverse and sync_real:
+        return True, False, True
+    return reverse, sync_real, False
+
+
+def _migrate_control(data: dict[str, Any]) -> tuple[bool, bool, bool, str]:
+    """Translate any control-file generation to the current semantics.
+
+    Version 1 predates the split: ``reverse`` flipped the SIMULATED position
+    and placed no real orders; ``sync_real`` mirrored to the real account;
+    both together mirrored the reversed side to the real account.  Carrying
+    those values into version 2 unchanged would silently arm real orders for
+    a reverse-only file, so version 1 is migrated explicitly:
+
+    * both on    -> reverse (preserves the old real-account orientation)
+    * reverse    -> both off (the old flag never placed real orders)
+    * sync_real  -> preserved (same-direction mirroring is unchanged)
+    * neither    -> preserved
+
+    Version 2 files only need the mutual-exclusion normalization.  Returns
+    (reverse, sync_real, rewrite_required, reason).
+    """
+    reverse = bool(data.get("reverse", False))
+    sync_real = bool(data.get("sync_real", False))
+    schema = str(data.get("schema") or "")
+
+    if schema == CONTROL_SCHEMA:
+        reverse, sync_real, normalized = _exclusive_toggles(reverse, sync_real)
+        return reverse, sync_real, normalized, (
+            "both switches were on" if normalized else "")
+
+    if reverse and sync_real:
+        return True, False, True, (
+            "legacy both-on file: keeping reverse (the old real mirror)")
+    if reverse:
+        return False, False, True, (
+            "legacy reverse-only file: old behavior placed no real orders, "
+            "so both switches are now off")
+    return reverse, sync_real, True, "upgrading the control-file schema"
 
 
 @dataclass
@@ -122,13 +186,20 @@ class XauPackExecutor:
         self.real = real_client
         self.owns_sim = sim_client is None
         self.owns_real = real_client is None
-        self.reverse = config.reverse_default
-        self.sync_real = config.sync_real_default
+        # Config defaults are a third writer of the pair; normalize them too
+        # so a legacy both-on config cannot seed a contradictory control file
+        # on the first run.
+        self.reverse, self.sync_real, _ = _exclusive_toggles(
+            config.reverse_default, config.sync_real_default)
         self.state: dict[str, Any] = _load_json(config.state_file, {})
         self.state.setdefault("schema", STATE_SCHEMA)
         self.state.setdefault("processed", [])
         self.state.setdefault("acks", {})
         self.state.setdefault("positions", {})
+        # Closes whose real leg could not be confirmed. Kept in a separate
+        # map so a same-strategy re-entry cannot overwrite the pending
+        # record before the real position is actually closed.
+        self.state.setdefault("pending_closes", {})
         self.state.setdefault("seq", 0)
         self.state.setdefault("last_processed_signal_id", "")
         self._control_mtime = 0.0
@@ -142,8 +213,12 @@ class XauPackExecutor:
                                        port=self.config.sim_port)
             self.sim.connect()
 
-    def connect_real(self) -> Any | None:
-        if not self.sync_real:
+    def connect_real(self, *, force: bool = False) -> Any | None:
+        # Either switch means the real mirror is active; reverse is not a
+        # modifier of sync_real any more. force=True is for managing an
+        # already-open mirror: that must keep working after the operator
+        # turns both switches off (see _mirror_modify/_mirror_close).
+        if not force and not (self.sync_real or self.reverse):
             return None
         if self.real is None:
             from app.pt_control import PtControlClient
@@ -178,10 +253,22 @@ class XauPackExecutor:
             mtime = -1.0
         if mtime != self._control_mtime:
             data = _load_json(path, {})
+            rewrite = False
+            reason = ""
             if data:
-                self.reverse = bool(data.get("reverse", self.reverse))
-                self.sync_real = bool(data.get("sync_real", self.sync_real))
-            self._control_mtime = mtime
+                reverse, sync_real, rewrite, reason = _migrate_control(data)
+                self.reverse = reverse
+                self.sync_real = sync_real
+            if rewrite:
+                # Rewrite so every reader (the dashboards poll the file)
+                # sees the mode the executor actually runs. set_control()
+                # also refreshes _control_mtime.
+                log.warning("control file normalized (%s); rewriting the "
+                            "file", reason)
+                self.set_control(reverse=self.reverse,
+                                 sync_real=self.sync_real)
+            else:
+                self._control_mtime = mtime
         if not path.exists():
             _atomic_write(path, {
                 "schema": CONTROL_SCHEMA,
@@ -192,10 +279,20 @@ class XauPackExecutor:
 
     def set_control(self, *, reverse: bool | None = None,
                     sync_real: bool | None = None) -> dict[str, Any]:
+        # Turning one switch on explicitly turns the other off: both place
+        # real orders (same direction vs opposite) and may never run
+        # together. Passing both as True is contradictory; reverse wins
+        # (see _exclusive_toggles).
+        if reverse is True and sync_real is None:
+            self.sync_real = False
+        if sync_real is True and reverse is None:
+            self.reverse = False
         if reverse is not None:
             self.reverse = bool(reverse)
         if sync_real is not None:
             self.sync_real = bool(sync_real)
+        self.reverse, self.sync_real, _ = _exclusive_toggles(
+            self.reverse, self.sync_real)
         payload = {
             "schema": CONTROL_SCHEMA,
             "reverse": self.reverse,
@@ -248,13 +345,81 @@ class XauPackExecutor:
             return None, None
         return float(price), int(stamp) if stamp else None
 
-    def _sim_positions(self) -> list[dict[str, Any]]:
+    def _sim_positions(self) -> list[dict[str, Any]] | None:
+        """Simulated position book, or None when the snapshot failed.
+
+        None is deliberately distinct from an empty list: a transport error
+        must never be mistaken for "the book is flat", which would make
+        reconcile() close real mirrors and drop their state records.
+        """
         try:
             result = self.sim.get_positions()
         except Exception as exc:  # noqa: BLE001
             log.debug("get_positions failed: %s", exc)
-            return []
+            return None
         return list((result or {}).get("positions") or [])
+
+    def _real_positions(self) -> list[dict[str, Any]] | None:
+        """Real-account position book, or None when it cannot be read."""
+        client = self.connect_real(force=True)
+        if client is None:
+            return None
+        try:
+            result = client.get_positions()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("real get_positions failed: %s", exc)
+            self._discard_real_client()
+            return None
+        return list((result or {}).get("positions") or [])
+
+    def _discard_real_client(self) -> None:
+        """Drop a dead real client so the next call reconnects.
+
+        PtControlClient documents that reconnection is the caller's job. Only
+        owned clients are touched: an injected client belongs to the caller
+        (the tests and the embedded bootstrap) and must never be closed here.
+        """
+        if self.real is None or not self.owns_real:
+            return
+        try:
+            self.real.close()
+        except Exception:  # noqa: BLE001 - closing a dead client is best effort
+            pass
+        self.real = None
+
+    @staticmethod
+    def _retry_due(view: PositionView) -> bool:
+        """True when a previously failed real action may be retried."""
+        now_ms = int(time.time() * 1000)
+        return now_ms >= int(view.extra.get("real_retry_next_ms") or 0)
+
+    @staticmethod
+    def _defer_retry(view: PositionView) -> None:
+        """Back off a failed real action for REAL_RETRY_INTERVAL_MS."""
+        view.extra["real_retry_next_ms"] = \
+            int(time.time() * 1000) + REAL_RETRY_INTERVAL_MS
+
+    def _call_real(self, action: Any) -> tuple[bool, Any]:
+        """Run one real-account action, reconnecting once if the socket died.
+
+        Returns (ok, value). The retry makes a mirror survive an engine
+        restart between two polls: the first call fails and discards the dead
+        client, the second opens a fresh connection.
+        """
+        client = self.connect_real(force=True)
+        for attempt in (0, 1):
+            if client is None:
+                return False, None
+            try:
+                return True, action(client)
+            except Exception as exc:  # noqa: BLE001 - reported to the caller
+                log.error("real mirror call failed (attempt %d): %s",
+                          attempt + 1, exc)
+                if attempt == 1:
+                    return False, None
+                self._discard_real_client()
+                client = self.connect_real(force=True)
+        return False, None
 
     @staticmethod
     def _find_position(rows: list[dict[str, Any]], prefix: str,
@@ -270,11 +435,50 @@ class XauPackExecutor:
                            timeout: float = 3.0) -> dict[str, Any] | None:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            row = self._find_position(self._sim_positions(), prefix, symbol)
+            rows = self._sim_positions()
+            row = (self._find_position(rows, prefix, symbol)
+                   if rows is not None else None)
             if row is not None:
                 return row
             time.sleep(0.15)
         return None
+
+    def _resolve_real_position(self, view: PositionView) -> str:
+        """Recover the real position id for a mirror whose open response was lost.
+
+        Returns "resolved" (id stored), "absent" (a successful snapshot shows
+        no live position for this client_order_id) or "unknown" (the snapshot
+        could not be read, or the retry throttle has not elapsed). The lookup
+        is throttled because a mirror whose open was actually rejected would
+        otherwise be queried on every poll.
+        """
+        client_id = str(view.extra.get("real_client_order_id") or "")
+        if not client_id:
+            return "absent"
+        now_ms = int(time.time() * 1000)
+        if now_ms < int(view.extra.get("real_resolve_next_ms") or 0):
+            return "unknown"
+        client = self.connect_real(force=True)
+        if client is None:
+            return "unknown"
+        try:
+            rows = list((client.get_positions() or {}).get("positions") or [])
+        except Exception as exc:  # noqa: BLE001 - retried on a later poll
+            log.warning("real position lookup failed: %s", exc)
+            self._discard_real_client()
+            view.extra["real_resolve_next_ms"] = now_ms + 5000
+            return "unknown"
+        matches = [row for row in rows
+                   if str(row.get("strategy_id") or "").startswith(client_id)]
+        if matches:
+            view.real_position_id = str(matches[-1].get("position_id") or "")
+            view.extra.pop("real_resolve_next_ms", None)
+            log.warning("REAL mirror %s resolved to real position %s",
+                        view.strategy_id, view.real_position_id)
+            return "resolved"
+        # The snapshot succeeded: no live real position carries this id.
+        view.extra["real_resolve_next_ms"] = now_ms + 5000
+        return "absent"
 
     # -- ack -------------------------------------------------------------
 
@@ -423,34 +627,48 @@ class XauPackExecutor:
                               f"price {price} drifted > {max_drift} from "
                               f"reference {reference}")
 
-        actual_side, actual_stop, actual_target = PositionView.actual_levels(
+        # 1. The simulated order always carries the strategy's own
+        #    orientation — the operator switches never touch it.
+        sim_side, sim_stop, sim_target = PositionView.mirror_levels(
+            price, False, stance, stop, target)
+
+        # 2. The real mirror is optional and decided per open: `reverse`
+        #    opens the opposite side with reflected levels, `sync_real`
+        #    opens the same side untouched. The two are mutually exclusive
+        #    (see _exclusive_toggles); an orientation is latched on the
+        #    position so later switch flips cannot re-orient it.
+        mirror_real = self.reverse or self.sync_real
+        real_side, real_stop, real_target = PositionView.mirror_levels(
             price, self.reverse, stance, stop, target)
 
         if self.dry_run:
+            message = (f"would open {sim_side} {lots} @~{price} "
+                       f"sl={sim_stop} tp={sim_target}")
+            if mirror_real:
+                message += (f"; real mirror {real_side} "
+                            f"sl={real_stop} tp={real_target}")
             return self._ack(
-                signal, "accepted", "DRY_RUN",
-                f"would open {actual_side} {lots} @~{price} "
-                f"sl={actual_stop} tp={actual_target}",
+                signal, "accepted", "DRY_RUN", message,
                 stance=stance, filled_price=price, risk_usd=abs(price - stop),
-                stop=actual_stop, targets=[actual_target])
+                stop=sim_stop, targets=[sim_target])
 
         seq = int(self.state.get("seq") or 0) + 1
         self.state["seq"] = seq
         client_id = f"xau_pack:{strategy}:{seq}"
         order = self.sim.open_order(
             self.config.symbol,
-            actual_side,
+            sim_side,
             lots,
             market_type="cfd",
             order_type="market",
             leverage=leverage,
             client_order_id=client_id,
             size_authority="caller",
-            sl_price=actual_stop,
-            tp_price=actual_target,
+            sl_price=sim_stop,
+            tp_price=sim_target,
         )
         log.warning("SIM open %s %s lots=%s sl=%s tp=%s id=%s",
-                    strategy, actual_side, lots, actual_stop, actual_target,
+                    strategy, sim_side, lots, sim_stop, sim_target,
                     client_id)
 
         row = self._wait_for_position(f"xau_pack:{strategy}:",
@@ -458,23 +676,35 @@ class XauPackExecutor:
         position_id = str((row or {}).get("position_id") or client_id)
         entry = float((row or {}).get("entry_price") or price)
         view = PositionView.from_open(
-            strategy, position_id, entry, lots, self.reverse, stance, stop,
-            target, opened_ms=int(time.time() * 1000))
+            strategy, position_id, entry, lots, stance=stance, stop=stop,
+            target=target, real_reversed=self.reverse,
+            opened_ms=int(time.time() * 1000))
         view.extra["client_order_id"] = client_id
         view.extra["order"] = order
 
-        if self.sync_real:
-            self._mirror_open(view, lot=len(self.state["positions"]) + 1)
+        mirror_status = ""
+        if mirror_real:
+            # The real order id is derived from the same persisted monotonic
+            # sequence as the sim id. Using the open-position count here
+            # would repeat after a close and collide with the engine's
+            # 600 s client_order_id idempotency cache.
+            mirror_status = self._mirror_open(view, seq=seq)
 
         self._store_position(view)
         self._save_state()
 
+        message = f"opened {sim_side} {lots} @ {entry}"
+        if mirror_real:
+            message += {
+                "ok": f"; real mirror {real_side}",
+                "unconfirmed": ("; real mirror unconfirmed (will reconcile)"),
+                "failed": "; REAL MIRROR FAILED",
+            }.get(mirror_status, "; real mirror unknown")
         return self._ack(
-            signal, "accepted", "OK",
-            f"opened {actual_side} {lots} @ {entry}",
+            signal, "accepted", "OK", message,
             stance=stance, filled_price=entry, position_id=position_id,
             risk_usd=abs(entry - stop) * lots * 100.0,
-            stop=actual_stop, targets=[actual_target])
+            stop=sim_stop, targets=[sim_target])
 
     def _handle_modify(self, signal: dict[str, Any]) -> dict[str, Any]:
         strategy = str(signal["strategy_id"])
@@ -487,29 +717,44 @@ class XauPackExecutor:
         target = (float(signal["targets"][0])
                   if signal.get("targets") else None)
         view.apply_view_levels(stop, target)
+        _, sim_stop, sim_target = view.sim_levels()
 
         if self.dry_run:
+            message = (f"would modify {view.position_id} sl={sim_stop} "
+                       f"tp={sim_target}")
+            if view.real_position_id:
+                _, real_stop, real_target = view.real_levels()
+                message += f"; real mirror sl={real_stop} tp={real_target}"
             return self._ack(
-                signal, "accepted", "DRY_RUN",
-                f"would modify {view.position_id} sl={view.actual_stop} "
-                f"tp={view.actual_target}",
+                signal, "accepted", "DRY_RUN", message,
                 stance=view.view_stance, position_id=view.position_id,
-                stop=view.actual_stop,
-                targets=[view.actual_target])
+                stop=sim_stop, targets=[sim_target])
 
         self.sim.modify_sl_tp(view.position_id,
-                              sl_price=view.actual_stop,
-                              tp_price=view.actual_target)
+                              sl_price=sim_stop,
+                              tp_price=sim_target)
         log.warning("SIM modify %s %s sl=%s tp=%s", strategy,
-                    view.position_id, view.actual_stop, view.actual_target)
-        if self.sync_real and view.real_position_id:
-            self._mirror_modify(view)
+                    view.position_id, sim_stop, sim_target)
+
+        # An existing real mirror always follows its simulated counterpart,
+        # even if the operator has switched the toggle off meanwhile: the
+        # mirror's orientation was latched at open, and leaving it behind
+        # would strand real money on stale levels.
+        if view.real_position_id:
+            # A failed mirror modify is retried by reconcile() from the
+            # persisted desired levels; never leave the exchange stop stale
+            # without a retry marker.
+            if self._mirror_modify(view):
+                view.extra.pop("real_dirty", None)
+            else:
+                view.extra["real_dirty"] = True
+                self._defer_retry(view)
         self._store_position(view)
         self._save_state()
         return self._ack(
             signal, "accepted", "OK", "modified",
             stance=view.view_stance, position_id=view.position_id,
-            stop=view.actual_stop, targets=[view.actual_target])
+            stop=sim_stop, targets=[sim_target])
 
     def _handle_close(self, signal: dict[str, Any]) -> dict[str, Any]:
         strategy = str(signal["strategy_id"])
@@ -518,8 +763,10 @@ class XauPackExecutor:
             raise SignalError("INVALID",
                               f"{strategy} has no open position to close")
         closed = self._close_record(view, reason="signal")
+        message = ("closed; real close pending"
+                   if view.extra.get("real_close_pending") else "closed")
         return self._ack(
-            signal, "accepted", "OK", "closed",
+            signal, "accepted", "OK", message,
             stance=view.view_stance, position_id=closed,
             closed_position_id=closed)
 
@@ -534,89 +781,228 @@ class XauPackExecutor:
             log.warning("SIM close %s (%s)", closed_id, reason)
         except Exception as exc:  # noqa: BLE001 - venue may have closed first
             log.info("close %s failed (already flat?): %s", closed_id, exc)
-        if self.sync_real and view.real_position_id:
-            self._mirror_close(view)
+        # Close the real mirror whenever one exists, regardless of the
+        # current toggle: the switch only decides whether NEW opens are
+        # mirrored, never whether an existing real position gets closed.
+        # A close that cannot be confirmed keeps the record (marked pending)
+        # so reconcile() retries; dropping it would orphan the real position.
+        if view.real_position_id:
+            if self._mirror_close(view):
+                view.extra.pop("real_close_pending", None)
+            else:
+                view.extra["real_close_pending"] = True
+                self._defer_retry(view)
+                self._move_to_pending(view)
+                self._save_state()
+                return closed_id
         self._drop_position(view)
         self._save_state()
         return closed_id
 
+    def _move_to_pending(self, view: PositionView) -> None:
+        """Park a close whose real leg is unconfirmed, keyed by position."""
+        pending = self.state.setdefault("pending_closes", {})
+        pending[f"{view.strategy_id}:{view.position_id}"] = view.to_dict()
+        self._drop_position(view)
+
     # -- real mirror -----------------------------------------------------
 
-    def _mirror_open(self, view: PositionView, *, lot: int) -> None:
+    def _mirror_open(self, view: PositionView, *, seq: int) -> str:
+        """Place the real mirror and try to resolve its position id.
+
+        Returns "ok" (order accepted and the position id is tracked),
+        "unconfirmed" (the order may exist but its id is not known yet;
+        reconcile() will retry the lookup by client_order_id) or "failed"
+        (no real connection, so no order was sent).
+        """
         client = self.connect_real()
         if client is None:
-            return
-        client_id = f"xau_pack:{view.strategy_id}:real:{lot}"
+            return "failed"
+        side, stop, target = view.real_levels()
+        client_id = f"xau_pack:{view.strategy_id}:real:{seq}"
+        # Persist the id BEFORE sending: if the response is lost, the lookup
+        # in reconcile() can still recover the real position instead of
+        # leaving it untracked.
+        view.extra["real_client_order_id"] = client_id
         try:
             client.open_order(
                 self.config.symbol,
-                view.actual_side,
+                side,
                 view.lots,
                 market_type="cfd",
                 order_type="market",
                 leverage=self.config.leverage,
                 client_order_id=client_id,
                 size_authority="caller",
-                sl_price=view.actual_stop,
-                tp_price=view.actual_target,
+                sl_price=stop,
+                tp_price=target,
             )
-            log.warning("REAL mirror open %s %s lots=%s sl=%s tp=%s id=%s",
-                        view.strategy_id, view.actual_side, view.lots,
-                        view.actual_stop, view.actual_target, client_id)
-            row = self._find_position(client.get_positions()
-                                      .get("positions") or [],
-                                      f"xau_pack:{view.strategy_id}:real:",
-                                      self.config.symbol)
-            if row is not None:
-                view.real_position_id = str(row.get("position_id") or "")
         except Exception as exc:  # noqa: BLE001 - sim must keep running
             log.error("REAL mirror open failed for %s: %s",
                       view.strategy_id, exc)
+            self._discard_real_client()
+            return "unconfirmed"
+        log.warning("REAL mirror open %s %s lots=%s sl=%s tp=%s id=%s",
+                    view.strategy_id, side, view.lots, stop, target,
+                    client_id)
+        return "ok" if self._resolve_real_position(view) == "resolved" \
+            else "unconfirmed"
 
-    def _mirror_modify(self, view: PositionView) -> None:
-        client = self.connect_real()
-        if client is None or not view.real_position_id:
-            return
-        try:
-            client.modify_sl_tp(view.real_position_id,
-                                sl_price=view.actual_stop,
-                                tp_price=view.actual_target)
+    def _mirror_modify(self, view: PositionView) -> bool:
+        """Push the latched real levels; False means reconcile must retry."""
+        if not view.real_position_id:
+            return True
+        _, stop, target = view.real_levels()
+        ok, _ = self._call_real(
+            lambda client: client.modify_sl_tp(view.real_position_id,
+                                               sl_price=stop,
+                                               tp_price=target))
+        if ok:
             log.warning("REAL mirror modify %s %s sl=%s tp=%s",
                         view.strategy_id, view.real_position_id,
-                        view.actual_stop, view.actual_target)
-        except Exception as exc:  # noqa: BLE001
-            log.error("REAL mirror modify failed for %s: %s",
-                      view.strategy_id, exc)
+                        stop, target)
+        return ok
 
-    def _mirror_close(self, view: PositionView) -> None:
-        client = self.connect_real()
-        if client is None or not view.real_position_id:
-            return
-        try:
-            client.close_position(view.real_position_id)
+    def _mirror_close(self, view: PositionView) -> bool:
+        """Close the real mirror; False means the record must stay tracked."""
+        if not view.real_position_id:
+            return True
+        ok, _ = self._call_real(
+            lambda client: client.close_position(view.real_position_id))
+        if ok:
             log.warning("REAL mirror close %s %s",
                         view.strategy_id, view.real_position_id)
-        except Exception as exc:  # noqa: BLE001
-            log.error("REAL mirror close failed for %s: %s",
-                      view.strategy_id, exc)
+            return True
+        # A close that failed because the position is already gone (venue
+        # SL/TP or a manual close) counts as done. Only a successful
+        # snapshot is evidence: a failed query proves nothing.
+        rows = self._real_positions()
+        if rows is not None and not any(
+                str(row.get("position_id")) == view.real_position_id
+                for row in rows):
+            log.info("real mirror %s is already flat; dropping it",
+                     view.real_position_id)
+            return True
+        log.error("REAL mirror close pending for %s (%s)",
+                  view.strategy_id, view.real_position_id)
+        return False
 
     # -- reconciliation / external state ---------------------------------
 
     def reconcile(self) -> None:
-        """Drop records the venue already closed (SL/TP) and mirror the close."""
+        """Reconcile tracked positions with the sim venue and the real mirror.
+
+        Steps per tracked position:
+        1. Recover a real position id whose open response was lost.
+        2. Retry a real modify that failed while the sim position is open.
+        3. Retry a pending real close (and, if it is still open, the sim leg).
+        4. A sim position the venue already closed (SL/TP) drops its record,
+           but only after the real mirror is confirmed closed.
+
+        A failed sim snapshot is NOT an empty book: the pass is skipped so a
+        transport error can never close real positions or delete state.
+        """
         rows = self._sim_positions()
+        if rows is None:
+            log.debug("reconcile skipped: sim position snapshot unavailable")
+            return
         by_id = {str(row.get("position_id")): row for row in rows}
         changed = False
         for strategy, raw in list(self.state["positions"].items()):
             view = PositionView.from_dict(raw)
-            if view.position_id in by_id:
+
+            # A record left with the old in-place pending flag (written by an
+            # earlier build) moves to the dedicated pending map.
+            if view.extra.get("real_close_pending"):
+                self._move_to_pending(view)
+                changed = True
                 continue
-            log.info("position %s (%s) is flat at the venue; dropping",
-                     view.position_id, strategy)
-            if self.sync_real and view.real_position_id:
-                self._mirror_close(view)
-            self.state["positions"].pop(strategy, None)
+
+            # 1. Recover a real position id whose open response was lost.
+            if not view.real_position_id and view.extra.get(
+                    "real_client_order_id"):
+                if "resolved" == self._resolve_real_position(view):
+                    self._store_position(view)
+                    changed = True
+
+            sim_present = view.position_id in by_id
+
+            # 2. Retry a mirror modify that failed earlier.
+            if (sim_present and view.extra.get("real_dirty")
+                    and self._retry_due(view)):
+                if self._mirror_modify(view):
+                    view.extra.pop("real_dirty", None)
+                else:
+                    self._defer_retry(view)
+                self._store_position(view)
+                changed = True
+
+            # 3. The venue closed the sim leg (SL/TP): mirror the exit.
+            if not sim_present:
+                log.info("position %s (%s) is flat at the venue",
+                         view.position_id, strategy)
+                if not view.real_position_id and view.extra.get(
+                        "real_client_order_id"):
+                    status = self._resolve_real_position(view)
+                    if "unknown" == status:
+                        view.extra["real_close_pending"] = True
+                        self._move_to_pending(view)
+                        changed = True
+                        continue
+                if view.real_position_id and not self._mirror_close(view):
+                    view.extra["real_close_pending"] = True
+                    self._defer_retry(view)
+                    self._move_to_pending(view)
+                    changed = True
+                    continue
+                self.state["positions"].pop(strategy, None)
+                changed = True
+
+        # Pending closes are retried until the real leg is confirmed closed
+        # (or absent). The simulated leg, if still open, is retried first.
+        for key, raw in list(self.state.get("pending_closes", {}).items()):
+            view = PositionView.from_dict(raw)
+            if not self._retry_due(view):
+                continue
+
+            if not view.real_position_id and view.extra.get(
+                    "real_client_order_id"):
+                status = self._resolve_real_position(view)
+                if "unknown" == status:
+                    continue
+                if "resolved" == status:
+                    self.state["pending_closes"][key] = view.to_dict()
+
+            if view.position_id in by_id:
+                try:
+                    self.sim.close_position(view.position_id)
+                    log.warning("SIM retry close %s", view.position_id)
+                except Exception as exc:  # noqa: BLE001
+                    log.info("sim retry close %s failed: %s",
+                             view.position_id, exc)
+                    self._defer_retry(view)
+                    self.state["pending_closes"][key] = view.to_dict()
+                    changed = True
+                    continue
+                refreshed = self._sim_positions()
+                if refreshed is None:
+                    continue
+                by_id = {str(row.get("position_id")): row
+                         for row in refreshed}
+                if view.position_id in by_id:
+                    self._defer_retry(view)
+                    self.state["pending_closes"][key] = view.to_dict()
+                    changed = True
+                    continue
+
+            if view.real_position_id and not self._mirror_close(view):
+                self._defer_retry(view)
+                self.state["pending_closes"][key] = view.to_dict()
+                changed = True
+                continue
+            self.state["pending_closes"].pop(key, None)
             changed = True
+
         if changed:
             self._save_state()
 
@@ -634,8 +1020,13 @@ class XauPackExecutor:
         balance = float(cfd.get("total") or paper.get("cash_usdt") or 0.0)
         equity = float(cfd.get("total") or paper.get("equity_usdt") or 0.0)
 
-        rows = {str(row.get("position_id")): row
-                for row in self._sim_positions()}
+        snapshot = self._sim_positions()
+        if snapshot is None:
+            # Keep the last published file: reporting an empty book on a
+            # transport error would tell the pack every position is gone.
+            log.debug("external_state not written: sim snapshot unavailable")
+            return {}
+        rows = {str(row.get("position_id")): row for row in snapshot}
         positions = []
         for raw in self.state["positions"].values():
             view = PositionView.from_dict(raw)

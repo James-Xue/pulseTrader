@@ -207,13 +207,23 @@
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="390"/>
-        <source>The XAU pack executor mirrors simulated opens, modifies and closes onto the real account (8081). Real money will be used.</source>
-        <translation>XAU 策略包执行器会把模拟账户的开仓、改单与平仓同步到真实账户（8081），将使用真实资金。</translation>
+        <source>The XAU pack executor mirrors simulated opens, modifies and closes onto the real account (8081) in the SAME direction. Real money will be used.</source>
+        <translation>XAU 策略包执行器会把模拟账户的开仓、改单与平仓以相同方向镜像到真实账户（8081），将使用真实资金。</translation>
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="393"/>
         <source>Enable</source>
         <translation>开启</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="401"/>
+        <source>Enable reverse opening?</source>
+        <translation>开启反向开仓？</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="402"/>
+        <source>The simulated account keeps following the strategy unchanged. On the real account (8081) the XAU pack executor opens the OPPOSITE side, with stop and target reflected around the entry. Real money will be used.</source>
+        <translation>模拟账户继续按策略原方向运行；XAU 策略包执行器在真实账户（8081）开反向仓位，止损与止盈以开仓价为轴镜像。将使用真实资金。</translation>
     </message>
     <message>
         <source>Market</source>

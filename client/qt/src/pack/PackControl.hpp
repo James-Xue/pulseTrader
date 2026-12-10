@@ -16,8 +16,12 @@ namespace pulse::client
 /// rewrites it atomically on every toggle, and polls it so a change made by
 /// the executor's CLI or the GT desktop app is reflected here as well.
 ///
-/// Both switches default OFF. `syncReal` mirrors orders onto the REAL account
-/// (8081); the dashboard asks for confirmation before enabling it.
+/// Both switches default OFF and are mutually exclusive: `syncReal` mirrors
+/// the simulated orders onto the REAL account (8081) in the same direction,
+/// while `reverse` mirrors them onto the REAL account on the opposite side
+/// (stop/target reflected). The simulated account always follows the strategy
+/// unchanged. Either switch places real orders, so the dashboard asks for
+/// confirmation before enabling it, and turning one on clears the other.
 class PackControl : public QObject
 {
     Q_OBJECT
