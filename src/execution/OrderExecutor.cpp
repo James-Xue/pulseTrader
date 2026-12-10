@@ -270,6 +270,21 @@ nlohmann::json OrderExecutor::buildOrderBody(MarketType mt, const OrderRequest &
         body["side"] = (Side::Buy == req.side) ? 2 : 1;
         body["volume"] = std::to_string(req.quantity);
 
+        // Per-order leverage (TradFiOrderRequest.leverage). Gate exposes no
+        // account-level leverage endpoint: the rung chosen here decides the
+        // position's margin, so omitting it silently used the MT5 account
+        // default. That default made a 0.01-lot XAUUSD order unaffordable on
+        // a small balance (HTTP 400 MARGIN_FREE_NOT_ENOUGH, 2026-12-10).
+        // `req.leverage == 0` means "caller did not choose a rung" (the
+        // OrderRequest default), so the field is left out entirely; the
+        // value must be one of the symbol's leverages[] entries (20..500 for
+        // XAUUSD).
+        if (req.leverage > 0.0)
+        {
+            body["leverage"] =
+                static_cast<long long>(std::llround(req.leverage));
+        }
+
         // price_type: "market" for market orders, "trigger" for limit orders.
         body["price_type"] = (OrderType::Market == req.type) ? "market" : "trigger";
         if (OrderType::Market != req.type)

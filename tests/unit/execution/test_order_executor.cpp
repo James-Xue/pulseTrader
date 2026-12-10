@@ -102,6 +102,39 @@ TEST(OrderExecutor, BuildOrderBodyCfdOmitsClientText)
     EXPECT_FALSE(body.contains("text"));
 }
 
+TEST(OrderExecutor, BuildOrderBodyCfdSendsPerOrderLeverage)
+{
+    // Gate has no account-level CFD leverage endpoint: the rung in the order
+    // body decides the position's margin. Omitting it used the MT5 account
+    // default, which rejected a 0.01-lot XAUUSD order on a small balance
+    // (MARGIN_FREE_NOT_ENOUGH, 2026-12-10).
+    OrderRequest req;
+    req.symbol = "XAUUSD";
+    req.side = Side::Buy;
+    req.type = OrderType::Market;
+    req.quantity = 0.01;
+    req.leverage = 500.0;
+
+    const auto body = OrderExecutor::buildOrderBody(MarketType::Cfd, req);
+    ASSERT_TRUE(body.contains("leverage"));
+    EXPECT_EQ(500, body["leverage"].get<long long>());
+    EXPECT_TRUE(body["leverage"].is_number_integer());
+}
+
+TEST(OrderExecutor, BuildOrderBodyCfdOmitsLeverageWhenUnset)
+{
+    // OrderRequest.leverage defaults to 0 = "caller did not choose a rung";
+    // sending leverage 0 would be rejected by the exchange.
+    OrderRequest req;
+    req.symbol = "XAUUSD";
+    req.side = Side::Buy;
+    req.type = OrderType::Market;
+    req.quantity = 0.01;
+
+    const auto body = OrderExecutor::buildOrderBody(MarketType::Cfd, req);
+    EXPECT_FALSE(body.contains("leverage"));
+}
+
 TEST(OrderExecutor, BuildOrderBodyFuturesRegression)
 {
     // Futures body must be unchanged after the static refactor (M15).

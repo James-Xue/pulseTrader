@@ -189,7 +189,9 @@ class OrderExecutor
     ///   "side": 2,
     ///   "volume": "0.01",
     ///   "price_type": "market" | "trigger",
-    ///   "price": "3000"            (trigger only)
+    ///   "price": "3000",           (trigger only)
+    ///   "leverage": 500            (only when req.leverage > 0; one of the
+    ///                               symbol's leverages[] rungs, 20..500)
     /// }
     [[nodiscard]] static nlohmann::json buildOrderBody(MarketType mt,
                                                        const OrderRequest &req);
