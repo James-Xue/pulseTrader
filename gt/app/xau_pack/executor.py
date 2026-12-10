@@ -53,12 +53,11 @@ MAX_ACKS = 50
 # The executor polls at sub-second rate; without this an unavailable 8081
 # would be dialed twice per poll.
 REAL_RETRY_INTERVAL_MS = 5000
-# Leverage the real mirror is sized against. The configured 1000x is the
-# PAPER ladder (xau_pack.json); Gate TradFi offers 20 / 50 / 100 / 200 / 500,
-# so real orders use the venue's top rung. The number never reaches the
-# exchange (CFD order bodies carry no leverage field): it feeds the engine's
-# margin estimate and its [risk] max_leverage gate.
-REAL_CFD_LEVERAGE = 500.0
+# Leverage the real mirror is sized against. Gate TradFi's XAUUSD ladder is
+# 5 / 10 / 20 / 50 / 100 / 200 / 500 / 1000 (verified 2026-12-10 against the
+# public symbol list; the engine now sends this rung in the CFD order body),
+# so the mirror uses the top rung. It must stay <= [risk] max_leverage.
+REAL_CFD_LEVERAGE = 1000.0
 
 
 def _resolve(path: str) -> Path:

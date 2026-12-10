@@ -148,7 +148,7 @@ class SymbolRegistry
     ///   "step_order_volume": "0.01",
     ///   "price_precision": 2,
     ///   "leverage": "500",
-    ///   "leverages": ["20", "50", "100", "200", "500"],
+    ///   "leverages": ["5", "10", "20", "50", "100", "200", "500", "1000"],
     ///   "settlement_currency": "USD"
     /// }
     /// contract_volume plays the quanto_multiplier role in risk math

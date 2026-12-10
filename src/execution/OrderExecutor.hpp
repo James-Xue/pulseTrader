@@ -190,8 +190,9 @@ class OrderExecutor
     ///   "volume": "0.01",
     ///   "price_type": "market" | "trigger",
     ///   "price": "3000",           (trigger only)
-    ///   "leverage": 500            (only when req.leverage > 0; one of the
-    ///                               symbol's leverages[] rungs, 20..500)
+    ///   "leverage": 1000           (only when req.leverage > 0; one of the
+    ///                               symbol's leverages[] rungs; XAUUSD offers
+    ///                               5/10/20/50/100/200/500/1000)
     /// }
     [[nodiscard]] static nlohmann::json buildOrderBody(MarketType mt,
                                                        const OrderRequest &req);

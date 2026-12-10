@@ -39,7 +39,7 @@ product line from spot / USDT perpetual futures, with:
 | XAUUSD (Gold) | listed, `is_base: true`, status `open`, category Metals, settlement USD |
 | XAUUSD price | ~4348 USD/oz (bid 4348.28 / ask 4348.38, 2026-08-14) |
 | Contract spec | 1 lot = **100 oz**; min volume **0.01** lot; step 0.01; max 15 lots |
-| Leverage options | 20 / 50 / 100 / 200 / 500 |
+| Leverage options | **5 / 10 / 20 / 50 / 100 / 200 / 500 / 1000** (verified 2026-12-10 against `/tradfi/symbols`; the 2026-08-14 survey recorded 20–500) — a separate `XAUUSD1000` contract is fixed at 1000x |
 
 Notional math: `0.01 lot × 100 oz × 4348 = 4,348 USD`; margin at 500× ≈ **8.7 USD**
 per 0.01-lot position → the current 81.86 USD balance supports ~9 × 0.01-lot
@@ -182,7 +182,7 @@ Verification run with `tools/test_gate_rest --tradfi` (signed requests, mainnet 
 | Response wrapper | All responses wrapped: `{"data": {...}}`; lists under `{"data": {"list": [...]}}` (`list` may be `null` when empty). |
 | Ticker fields | `data.last_price / bid_price / ask_price / highest_price / lowest_price / price_change` (all strings), `status`, `open_time`/`close_time`, `next_open_time`. |
 | Kline fields | `data.list[] = {o, h, l, c, t}` (strings, `t` Unix seconds). |
-| Contract detail | `data.list[] = {symbol, contract_volume: "100", min_order_volume: "0.01", max_order_volume: "15", step_order_volume: "0.01", price_precision: 2, leverage: "500", leverages: ["20","50","100","200","500"], settlement_currency: "USD", commission: "6", hedged_margin, trade_mode: "4"}`. `commission: "6"` = 6 USDT per full lot. |
+| Contract detail | `data.list[] = {symbol, contract_volume: "100", min_order_volume: "0.01", max_order_volume: "15", step_order_volume: "0.01", price_precision: 2, leverage: "500", leverages: ["5","10","20","50","100","200","500","1000"], settlement_currency: "USD", commission: "6", hedged_margin, trade_mode: "4"}`. Leverage ladders expand over time (2026-12-10 added 5/10/1000); read the live `leverages[]` instead of assuming. `commission: "6"` = 6 USDT per full lot. |
 
 ## Cost model (record-only — verified 2026-08-17, NOT enforced by the engine)
 

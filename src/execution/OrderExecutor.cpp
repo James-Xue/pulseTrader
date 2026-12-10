@@ -277,8 +277,8 @@ nlohmann::json OrderExecutor::buildOrderBody(MarketType mt, const OrderRequest &
         // a small balance (HTTP 400 MARGIN_FREE_NOT_ENOUGH, 2026-12-10).
         // `req.leverage == 0` means "caller did not choose a rung" (the
         // OrderRequest default), so the field is left out entirely; the
-        // value must be one of the symbol's leverages[] entries (20..500 for
-        // XAUUSD).
+        // value must be one of the symbol's leverages[] entries (XAUUSD:
+        // 5 / 10 / 20 / 50 / 100 / 200 / 500 / 1000 as of 2026-12-10).
         if (req.leverage > 0.0)
         {
             body["leverage"] =
