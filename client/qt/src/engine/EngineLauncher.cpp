@@ -309,24 +309,25 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
     //     defaults). The defaults (maxSymbolNotional 500, maxPositionNotional
     //     1000) reject every 0.01-lot XAUUSD CFD order (0.01 lot = 1 oz at
     //     ~3.8k USDT notional), so the external sim->real mirror could never
-    //     place one. The notional/count caps follow the historical
-    //     trading.toml envelope; the drawdown guard is widened to 10% / 20%
-    //     because the live CFD balance (~71 USD) would otherwise halt new
-    //     entries after the first ~1.4 USD loss while mirrored strategies
-    //     risk up to 5 USD per trade. max_leverage 1000 admits the paper
-    //     ladder value the pack mirror passes; the account mirror itself
-    //     sizes at 500x (the TradFi CFD ladder). protective_exit_enabled
-    //     matches the live account's historical posture (false): every
-    //     mirrored position carries its exchange-native SL/TP, so the engine
-    //     must not invent exits.
+    //     place one. The notional caps admit THREE concurrent 0.01-lot
+    //     XAUUSD positions (3 x ~3.8k = ~11.3k) so the account mirror can
+    //     follow the team's multi-position book (operator decision
+    //     2026-12-10; 6000 held only one). The drawdown guard is widened to
+    //     20% / 40% for the ~70 USD CFD balance: 10% is ~7 USD, one normal
+    //     0.01-lot swing, and it halted trading on 2026-12-10 at 11%.
+    //     max_leverage 1000 admits the paper ladder value the pack mirror
+    //     passes; the account mirror itself sizes at 500x. protective_exit_-
+    //     enabled matches the live account's historical posture (false):
+    //     every mirrored position carries its exchange-native SL/TP, so the
+    //     engine must not invent exits.
     if (!testnet && cfdMarket)
     {
         out << "\n[risk]\n"
-            << "maxPositionNotionalCfd = 6000\n"
-            << "maxSymbolNotional = 6500\n"
+            << "maxPositionNotionalCfd = 12000\n"
+            << "maxSymbolNotional = 12000\n"
             << "maxOpenPositions = 20\n"
-            << "maxDailyDrawdown = 0.10\n"
-            << "maxDrawdown = 0.20\n"
+            << "maxDailyDrawdown = 0.20\n"
+            << "maxDrawdown = 0.40\n"
             << "max_leverage = 1000\n"
             << "minAvailableAfterStopUsd = 6.0\n"
             << "protective_exit_enabled = false\n"
