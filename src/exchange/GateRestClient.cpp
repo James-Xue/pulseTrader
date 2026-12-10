@@ -590,6 +590,22 @@ Result<nlohmann::json> GateRestClient::getCfdOrders()
     return request("GET", EndpointRouter::ordersPath(MarketType::Cfd));
 }
 
+Result<nlohmann::json> GateRestClient::getCfdOrderHistory(
+    const std::string &symbol, int page, int limit)
+{
+    if (!hasCredentials())
+    {
+        return PulseError{ErrorCode::HttpError,
+                          "Missing API key/secret — cannot query CFD order history"};
+    }
+    const std::string query = "symbol=" + symbol
+        + "&page=" + std::to_string(page)
+        + "&limit=" + std::to_string(limit);
+    return request("GET",
+                   EndpointRouter::ordersPath(MarketType::Cfd) + "/history",
+                   query);
+}
+
 Result<nlohmann::json> GateRestClient::cancelCfdOrder(const std::string &order_id)
 {
     if (!hasCredentials())

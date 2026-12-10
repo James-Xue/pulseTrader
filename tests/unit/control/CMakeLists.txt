@@ -188,3 +188,15 @@ target_link_libraries(test_decision_intake
 )
 include(GoogleTest)
 gtest_discover_tests(test_decision_intake)
+
+add_executable(test_control_cfd_ticket
+    test_cfd_ticket_resolver.cpp
+)
+target_link_libraries(test_control_cfd_ticket
+    PRIVATE
+        pulse::control
+        pulse::core
+        GTest::gtest_main
+)
+include(GoogleTest)
+gtest_discover_tests(test_control_cfd_ticket)

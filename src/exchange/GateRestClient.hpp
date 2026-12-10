@@ -275,6 +275,16 @@ class GateRestClient
     /// id resolution and status polling (the single-order GET does not exist).
     [[nodiscard]] Result<nlohmann::json> getCfdOrders();
 
+    /// Recent CFD order history: GET /api/v4/tradfi/orders/history.
+    ///
+    /// Needed because the live positions list reports a position-RECORD id
+    /// while positions/history (and the close endpoint) key on the OPENING
+    /// ORDER id — the MT5 position ticket. A close sent with the record id is
+    /// rejected with HTTP 400 "Record not found" (probed 2026-12-10). The
+    /// caller matches the position to its filled open order here.
+    [[nodiscard]] Result<nlohmann::json> getCfdOrderHistory(
+        const std::string &symbol, int page = 1, int limit = 20);
+
     /// DELETE /api/v4/tradfi/orders/{order_id} — cancel a CFD order.
     [[nodiscard]] Result<nlohmann::json> cancelCfdOrder(const std::string &order_id);
 

@@ -600,14 +600,14 @@ Flickable {
     /// locks the LIVE/SIM polls together.
     Connections {
         target: root.liveController
-        onConnectionStateChanged: root.alignAccountPolling()
-        onPollingEnabledChanged: root.alignAccountPolling()
+        function onConnectionStateChanged() { root.alignAccountPolling() }
+        function onPollingEnabledChanged() { root.alignAccountPolling() }
     }
 
     Connections {
         target: root.paperController
-        onConnectionStateChanged: root.alignAccountPolling()
-        onPollingEnabledChanged: root.alignAccountPolling()
+        function onConnectionStateChanged() { root.alignAccountPolling() }
+        function onPollingEnabledChanged() { root.alignAccountPolling() }
     }
 
     Component.onCompleted: {

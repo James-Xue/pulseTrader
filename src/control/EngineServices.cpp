@@ -2,6 +2,8 @@
 
 #include "control/EngineServices.hpp"
 
+#include "control/CfdTicketResolver.hpp"
+
 #include "control/OrderFlowExecutor.hpp"
 #include "control/OrderIdempotency.hpp"
 #include "grid/GridManager.hpp"
@@ -2103,10 +2105,33 @@ EngineServices::closePosition(const nlohmann::json &params)
         else
         {
             const int close_type = (close_qty >= pos.quantity - 1e-9) ? 2 : 1;
+            // Gate's close endpoint keys on the OPENING ORDER ticket, while
+            // the positions list reports a position-record id (probed
+            // 2026-12-10: an open position rejected the record id with HTTP
+            // 400 "Record not found" and was later closed by its exchange
+            // SL/TP). Resolve the ticket from the recent order history; fall
+            // back to the record id when no unambiguous open order matches.
+            std::string close_id = exchange_pid;
             Result<nlohmann::json> res;
             {
                 std::lock_guard lock(m_restMutex);
-                res = m_cfdRest->postCfdPositionClose(exchange_pid, close_type, close_qty);
+                if (const auto history = m_cfdRest->getCfdOrderHistory(pos.symbol);
+                    ok(history))
+                {
+                    const auto open_ms = std::chrono::duration_cast<
+                        std::chrono::milliseconds>(
+                        pos.open_time.time_since_epoch()).count();
+                    const auto ticket = resolveCfdOpeningTicket(
+                        value(history), pos.symbol,
+                        (Side::Buy == pos.side) ? "buy" : "sell",
+                        pos.quantity, open_ms);
+                    if (!ticket.empty())
+                    {
+                        close_id = ticket;
+                    }
+                }
+                res = m_cfdRest->postCfdPositionClose(close_id, close_type,
+                                                      close_qty);
             }
             if (!ok(res))
             {
