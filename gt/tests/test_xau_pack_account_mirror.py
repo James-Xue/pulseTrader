@@ -1,0 +1,242 @@
+"""Account-level real-mirror tests for the XAU pack executor.
+
+The pack's own signal positions keep their dedicated mirror.  This module
+covers the second path: every OTHER simulated position (the GT team, manual
+flow) follows the operator's sync_real / reverse switch onto the real
+account.
+
+Run:
+    python3 -m unittest tests.test_xau_pack_account_mirror -v
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.xau_pack import PackConfig, XauPackExecutor
+from app.xau_pack.mapping import PositionView
+
+
+class FakeBook:
+    """Duck-typed PtControlClient with an in-memory position book."""
+
+    def __init__(self, prefix: str) -> None:
+        self.prefix = prefix
+        self.positions: list[dict] = []
+        self.calls: list[tuple] = []
+        self._seq = 0
+
+    def connect(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def get_positions(self) -> dict:
+        return {"positions": [dict(row) for row in self.positions]}
+
+    def open_order(self, symbol: str, side: str, quantity: float,
+                   **kwargs) -> dict:
+        self._seq += 1
+        position_id = f"{self.prefix}-{self._seq}"
+        self.calls.append((
+            "open", side, quantity, kwargs.get("sl_price"),
+            kwargs.get("tp_price"), kwargs.get("client_order_id"),
+        ))
+        self.positions.append({
+            "position_id": position_id,
+            "strategy_id": kwargs.get("client_order_id") or "",
+            "symbol": symbol,
+            "side": side,
+            "quantity": quantity,
+            "entry_price": 3800.0,
+            "sl_price": kwargs.get("sl_price"),
+            "tp_price": kwargs.get("tp_price"),
+        })
+        return {"position_id": position_id}
+
+    def modify_sl_tp(self, position_id: str, sl_price: float | None = None,
+                     tp_price: float | None = None) -> dict:
+        self.calls.append(("modify", position_id, sl_price, tp_price))
+        for row in self.positions:
+            if row["position_id"] == position_id:
+                row["sl_price"] = sl_price
+                row["tp_price"] = tp_price
+        return {}
+
+    def close_position(self, position_id: str) -> dict:
+        self.calls.append(("close", position_id))
+        self.positions = [row for row in self.positions
+                          if row["position_id"] != position_id]
+        return {}
+
+
+def team_row(position_id: str = "pp-900", *, side: str = "buy",
+             entry: float = 3800.0, sl: float = 3795.0,
+             tp: float = 3812.0, lots: float = 0.01) -> dict:
+    return {
+        "position_id": position_id,
+        "strategy_id": f"xau_team:{position_id}",
+        "symbol": "XAUUSD",
+        "side": side,
+        "quantity": lots,
+        "entry_price": entry,
+        "sl_price": sl,
+        "tp_price": tp,
+    }
+
+
+class AccountMirrorTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def make_executor(self, *, reverse: bool = False,
+                      sync_real: bool = False) -> XauPackExecutor:
+        config = PackConfig(
+            control_file=self.root / "control.json",
+            state_file=self.root / "state.json",
+            sim_data_dir=self.root / "sim_data",
+            reverse_default=reverse,
+            sync_real_default=sync_real,
+            poll_interval_ms=50,
+        )
+        config.sim_data_dir.mkdir(exist_ok=True)
+        self.sim = FakeBook("sim")
+        self.real = FakeBook("real")
+        return XauPackExecutor(config, sim_client=self.sim,
+                               real_client=self.real)
+
+    @staticmethod
+    def calls(client: FakeBook, kind: str) -> list[tuple]:
+        return [call for call in client.calls if call[0] == kind]
+
+    def arm(self, executor: XauPackExecutor) -> None:
+        """First pass over an empty book: arms the switch without opens."""
+        executor.run_once()
+
+    def test_position_opened_after_arming_is_mirrored(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row())
+
+        executor.run_once()
+
+        opens = self.calls(self.real, "open")
+        self.assertEqual(1, len(opens))
+        self.assertEqual(("open", "buy", 0.01, 3795.0, 3812.0,
+                          "sim_mirror:pp-900"), opens[0])
+        record = executor.state["account_mirror"]["pp-900"]
+        self.assertEqual("real-1", record["real_position_id"])
+
+    def test_arming_never_retro_opens_existing_positions(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.sim.positions.append(team_row())
+
+        executor.run_once()
+
+        self.assertEqual([], self.calls(self.real, "open"))
+        self.assertTrue(
+            executor.state["account_mirror"]["pp-900"]["ignored"])
+
+    def test_sl_change_is_pushed_to_the_real_mirror(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row())
+        executor.run_once()
+
+        self.sim.positions[0]["sl_price"] = 3793.0
+        executor.run_once()
+
+        modifies = self.calls(self.real, "modify")
+        self.assertEqual(1, len(modifies))
+        self.assertEqual(("modify", "real-1", 3793.0, 3812.0), modifies[0])
+
+    def test_sim_close_closes_the_real_mirror(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row())
+        executor.run_once()
+
+        self.sim.positions.clear()
+        executor.run_once()
+
+        closes = self.calls(self.real, "close")
+        self.assertEqual(1, len(closes))
+        self.assertNotIn("pp-900", executor.state["account_mirror"])
+
+    def test_reverse_flips_the_account_mirror(self) -> None:
+        executor = self.make_executor(reverse=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row())
+
+        executor.run_once()
+
+        opens = self.calls(self.real, "open")
+        self.assertEqual(1, len(opens))
+        # Long sim -> short real; stop/target reflected around the entry.
+        self.assertEqual(("open", "sell", 0.01, 3805.0, 3788.0,
+                          "sim_mirror:pp-900"), opens[0])
+
+    def test_pack_owned_position_is_not_account_mirrored(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        view = PositionView.from_open(
+            "v10_1m", "pp-pack", 3800.0, 0.01, stance="long",
+            stop=3790.0, target=3820.0)
+        executor._store_position(view)
+        # The pack position must exist in the venue book before the first
+        # pass, otherwise reconcile() correctly drops the stale record.
+        self.sim.positions.append(team_row("pp-pack"))
+        self.arm(executor)
+        self.sim.positions.append(team_row("pp-901"))
+
+        executor.run_once()
+
+        opens = self.calls(self.real, "open")
+        self.assertEqual(1, len(opens))
+        self.assertEqual("sim_mirror:pp-901", opens[0][5])
+
+    def test_position_without_a_stop_is_skipped(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row(sl=0.0))
+
+        executor.run_once()
+
+        self.assertEqual([], self.calls(self.real, "open"))
+        self.assertTrue(
+            executor.state["account_mirror"]["pp-900"]["ignored"])
+
+    def test_switch_off_still_closes_an_open_mirror(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row())
+        executor.run_once()
+
+        executor.set_control(sync_real=False)
+        self.sim.positions.clear()
+        executor.run_once()
+
+        self.assertEqual(1, len(self.calls(self.real, "close")))
+        self.assertNotIn("pp-900", executor.state["account_mirror"])
+
+    def test_switch_off_does_not_open_new_positions(self) -> None:
+        executor = self.make_executor()
+        self.sim.positions.append(team_row())
+
+        executor.run_once()
+
+        self.assertEqual([], self.calls(self.real, "open"))
+        self.assertEqual({}, executor.state["account_mirror"])
+
+
+if __name__ == "__main__":
+    unittest.main()

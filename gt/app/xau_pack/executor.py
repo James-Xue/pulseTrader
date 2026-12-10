@@ -53,6 +53,12 @@ MAX_ACKS = 50
 # The executor polls at sub-second rate; without this an unavailable 8081
 # would be dialed twice per poll.
 REAL_RETRY_INTERVAL_MS = 5000
+# Leverage the real mirror is sized against. The configured 1000x is the
+# PAPER ladder (xau_pack.json); Gate TradFi offers 20 / 50 / 100 / 200 / 500,
+# so real orders use the venue's top rung. The number never reaches the
+# exchange (CFD order bodies carry no leverage field): it feeds the engine's
+# margin estimate and its [risk] max_leverage gate.
+REAL_CFD_LEVERAGE = 500.0
 
 
 def _resolve(path: str) -> Path:
@@ -202,6 +208,13 @@ class XauPackExecutor:
         self.state.setdefault("pending_closes", {})
         self.state.setdefault("seq", 0)
         self.state.setdefault("last_processed_signal_id", "")
+        # Account-level real mirror (operator sync_real / reverse): every
+        # simulated position the pack does not own — the GT team and any
+        # manual/REPL flow — is mirrored onto the real account. Keyed by the
+        # simulated position id; an `ignored` record marks a position that
+        # was already open when a switch was armed (never retro-opened).
+        self.state.setdefault("account_mirror", {})
+        self.state.setdefault("account_mirror_armed", False)
         self._control_mtime = 0.0
 
     # -- lifecycle -------------------------------------------------------
@@ -831,7 +844,7 @@ class XauPackExecutor:
                 view.lots,
                 market_type="cfd",
                 order_type="market",
-                leverage=self.config.leverage,
+                leverage=REAL_CFD_LEVERAGE,
                 client_order_id=client_id,
                 size_authority="caller",
                 sl_price=stop,
@@ -1006,6 +1019,277 @@ class XauPackExecutor:
         if changed:
             self._save_state()
 
+    # -- account-level real mirror ---------------------------------------
+    #
+    # The pack's own positions keep the dedicated mirror above: their real
+    # levels derive from the signal and are latched per position. This pass
+    # mirrors the REST of the simulated account — the GT team, manual/REPL
+    # order flow — so an operator switch means "the real account follows the
+    # simulated account", not "the pack mirrors itself".
+
+    def _account_active(self) -> bool:
+        """True while an operator switch asks the real account to follow."""
+        return self.reverse or self.sync_real
+
+    @staticmethod
+    def _account_levels(row: dict[str, Any], reversed_: bool
+                        ) -> tuple[str, float, float]:
+        """Real side/stop/target for one simulated position row.
+
+        The simulated row already carries its native levels (``sl_price`` /
+        ``tp_price``). Reversing opens the opposite side with both levels
+        reflected around the entry — the same transformation the pack's own
+        mirror applies to its signals.
+        """
+        side = str(row.get("side") or "buy")
+        entry = float(row.get("entry_price") or 0.0)
+        sl = float(row.get("sl_price") or 0.0)
+        tp = float(row.get("tp_price") or 0.0)
+        if not reversed_:
+            return side, sl, tp
+        return (
+            "sell" if side == "buy" else "buy",
+            mapping.reflection(sl, entry) if sl > 0.0 else 0.0,
+            mapping.reflection(tp, entry) if tp > 0.0 else 0.0,
+        )
+
+    @staticmethod
+    def _account_retry_due(rec: dict[str, Any]) -> bool:
+        """True when a previously failed real action may be retried."""
+        return int(time.time() * 1000) >= int(rec.get("retry_next_ms") or 0)
+
+    @staticmethod
+    def _account_defer(rec: dict[str, Any]) -> None:
+        """Back off a failed real action for REAL_RETRY_INTERVAL_MS."""
+        rec["retry_next_ms"] = int(time.time() * 1000) + \
+            REAL_RETRY_INTERVAL_MS
+
+    def _account_resolve(self, rec: dict[str, Any]) -> str:
+        """Recover the real position id of a mirror whose open may have landed.
+
+        Returns "resolved" (id stored), "absent" (a successful snapshot shows
+        no real position carrying this client_order_id) or "unknown" (no
+        connection, or the lookup throttle has not elapsed).
+        """
+        client_id = str(rec.get("client_order_id") or "")
+        if not client_id:
+            return "absent"
+        now_ms = int(time.time() * 1000)
+        if now_ms < int(rec.get("resolve_next_ms") or 0):
+            return "unknown"
+        client = self.connect_real(force=True)
+        if client is None:
+            return "unknown"
+        try:
+            rows = list((client.get_positions() or {}).get("positions") or [])
+        except Exception as exc:  # noqa: BLE001 - retried on a later poll
+            log.warning("account mirror position lookup failed: %s", exc)
+            self._discard_real_client()
+            rec["resolve_next_ms"] = now_ms + REAL_RETRY_INTERVAL_MS
+            return "unknown"
+        matches = [row for row in rows
+                   if str(row.get("strategy_id") or "").startswith(client_id)]
+        if matches:
+            rec["real_position_id"] = str(matches[-1].get("position_id") or "")
+            rec.pop("resolve_next_ms", None)
+            log.warning("account mirror resolved %s -> real position %s",
+                        client_id, rec["real_position_id"])
+            return "resolved"
+        rec["resolve_next_ms"] = now_ms + REAL_RETRY_INTERVAL_MS
+        return "absent"
+
+    def _account_open(self, row: dict[str, Any]) -> dict[str, Any]:
+        """Place the real mirror for one pack-unowned simulated position."""
+        sim_id = str(row.get("position_id") or "")
+        side, sl, tp = self._account_levels(row, self.reverse)
+        rec: dict[str, Any] = {
+            "strategy_id": str(row.get("strategy_id") or ""),
+            "side": str(row.get("side") or "buy"),
+            "lots": float(row.get("quantity") or 0.0),
+            "reversed": bool(self.reverse),
+            "real_sl": sl,
+            "real_tp": tp,
+        }
+        if sl <= 0.0:
+            # Caller-authoritative CFD opens must carry an exchange-native
+            # stop (protection floor); without one the engine refuses them,
+            # so the mirror would only retry forever.
+            log.warning("account mirror %s skipped: no stop-loss to mirror",
+                        sim_id)
+            rec["ignored"] = True
+            return rec
+        client = self.connect_real(force=True)
+        if client is None:
+            self._account_defer(rec)
+            return rec
+        client_id = f"sim_mirror:{sim_id}"
+        # Persist the id BEFORE sending: a lost response is recovered by
+        # reconcile from the real position book, keyed on this id.
+        rec["client_order_id"] = client_id
+        try:
+            client.open_order(
+                self.config.symbol,
+                side,
+                rec["lots"],
+                market_type="cfd",
+                order_type="market",
+                leverage=REAL_CFD_LEVERAGE,
+                client_order_id=client_id,
+                size_authority="caller",
+                sl_price=sl,
+                tp_price=tp,
+            )
+        except Exception as exc:  # noqa: BLE001 - the sim must keep running
+            log.error("account REAL mirror open failed for %s (%s): %s",
+                      sim_id, rec.get("strategy_id"), exc)
+            self._discard_real_client()
+            self._account_defer(rec)
+            return rec
+        log.warning("account REAL mirror open %s %s lots=%s sl=%s tp=%s id=%s",
+                    rec.get("strategy_id"), side, rec["lots"], sl, tp,
+                    client_id)
+        rec["applied_sl"] = sl
+        rec["applied_tp"] = tp
+        if "resolved" != self._account_resolve(rec):
+            self._account_defer(rec)
+        return rec
+
+    def _account_sync(self, rec: dict[str, Any],
+                      row: dict[str, Any]) -> bool:
+        """Keep one mirrored real position in step with its simulated leg."""
+        changed = False
+        if not rec.get("client_order_id") and not rec.get("real_position_id"):
+            # The open never reached the real client (no connection at the
+            # time). Retry it, but only while a switch still asks for one.
+            if self._account_active() and self._account_retry_due(rec):
+                fresh = self._account_open(row)
+                rec.clear()
+                rec.update(fresh)
+                return True
+            return False
+        if not rec.get("real_position_id"):
+            if "resolved" == self._account_resolve(rec):
+                changed = True
+        reversed_ = bool(rec.get("reversed", False))
+        _, sl, tp = self._account_levels(row, reversed_)
+        rec["real_sl"], rec["real_tp"] = sl, tp
+        real_id = str(rec.get("real_position_id") or "")
+        if not real_id:
+            return changed
+        if (sl, tp) == (rec.get("applied_sl"), rec.get("applied_tp")):
+            return changed
+        if not self._account_retry_due(rec):
+            return changed
+        ok, _ = self._call_real(
+            lambda client: client.modify_sl_tp(real_id, sl_price=sl,
+                                               tp_price=tp))
+        if ok:
+            rec["applied_sl"], rec["applied_tp"] = sl, tp
+            log.warning("account REAL mirror modify %s sl=%s tp=%s",
+                        real_id, sl, tp)
+        else:
+            self._account_defer(rec)
+        return True
+
+    def _account_close(self, rec: dict[str, Any]) -> bool:
+        """Close one real mirror after its simulated leg disappeared.
+
+        Returns True when the record may be dropped (closed, or proven never
+        placed) and False when it must stay for a later retry.
+        """
+        if not rec.get("real_position_id") and rec.get("client_order_id"):
+            status = self._account_resolve(rec)
+            if "unknown" == status:
+                return False
+            if "absent" == status:
+                # The open was definitively never placed (or already gone).
+                return True
+        real_id = str(rec.get("real_position_id") or "")
+        if not real_id:
+            return True
+        if not self._account_retry_due(rec):
+            return False
+        ok, _ = self._call_real(lambda client: client.close_position(real_id))
+        if ok:
+            log.warning("account REAL mirror close %s", real_id)
+            return True
+        rows = self._real_positions()
+        if rows is not None and not any(
+                str(row.get("position_id")) == real_id for row in rows):
+            log.info("account real mirror %s is already flat; dropping it",
+                     real_id)
+            return True
+        self._account_defer(rec)
+        return False
+
+    def reconcile_account(self) -> None:
+        """Mirror every simulated position the pack does not own onto real.
+
+        Rules:
+        1. Only new opens are mirrored: arming a switch (or the first pass
+           after a restart that finds it armed) seeds the positions already
+           open as ignored. Flipping a switch never retro-opens.
+        2. A failed sim snapshot is not an empty book: the pass is skipped so
+           a transport error can never close real positions or drop state.
+        3. Pack-owned positions are skipped here; their dedicated mirror
+           path above owns them.
+        """
+        active = self._account_active()
+        mirrors: dict[str, Any] = self.state.setdefault("account_mirror", {})
+        if not active and not mirrors:
+            if self.state.get("account_mirror_armed"):
+                self.state["account_mirror_armed"] = False
+                self._save_state()
+            return
+        rows = self._sim_positions()
+        if rows is None:
+            log.debug("account mirror skipped: sim snapshot unavailable")
+            return
+        by_id = {str(row.get("position_id") or ""): row for row in rows}
+        changed = False
+
+        if active and not self.state.get("account_mirror_armed"):
+            # Off -> on edge: never retro-open real positions for a book
+            # that was already running.
+            for pid in by_id:
+                mirrors.setdefault(pid, {"ignored": True})
+            self.state["account_mirror_armed"] = True
+            changed = True
+        elif not active and self.state.get("account_mirror_armed"):
+            # Persist the off state: otherwise a restart while the switch is
+            # off would load a stale "armed" flag and the next arming would
+            # skip the no-retro seeding.
+            self.state["account_mirror_armed"] = False
+            changed = True
+
+        owned = {str(raw.get("position_id") or "")
+                 for raw in self.state["positions"].values()}
+        owned |= {str(raw.get("position_id") or "")
+                  for raw in (self.state.get("pending_closes") or {}).values()}
+
+        if active:
+            for pid, row in by_id.items():
+                if not pid or pid in owned or pid in mirrors:
+                    continue
+                mirrors[pid] = self._account_open(row)
+                changed = True
+
+        for pid, rec in list(mirrors.items()):
+            if rec.get("ignored"):
+                if pid not in by_id:
+                    mirrors.pop(pid, None)
+                    changed = True
+                continue
+            row = by_id.get(pid)
+            if row is not None:
+                changed |= self._account_sync(rec, row)
+            elif self._account_close(rec):
+                mirrors.pop(pid, None)
+                changed = True
+
+        if changed:
+            self._save_state()
+
     def write_external_state(self) -> dict[str, Any]:
         price, stamp = self._last_price()
         now_ms = int(time.time() * 1000)
@@ -1059,6 +1343,7 @@ class XauPackExecutor:
         self.connect()
         acks = self.process_pending()
         self.reconcile()
+        self.reconcile_account()
         self.write_external_state()
         return acks
 
@@ -1070,6 +1355,7 @@ class XauPackExecutor:
                 self.refresh_control()
                 self.process_pending()
                 self.reconcile()
+                self.reconcile_account()
                 self.write_external_state()
             except Exception:  # noqa: BLE001 - keep the executor alive
                 log.exception("executor loop iteration failed")
