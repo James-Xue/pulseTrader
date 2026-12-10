@@ -801,6 +801,10 @@ QVariantList EngineController::mergedTradeHistory() const
                             : QStringLiteral("closed");
         order[QStringLiteral("strategy")] =
             entry.value(QStringLiteral("strategy"));
+        // The entry leg carries the leverage the position was opened with;
+        // legacy rows have none and the UI renders a dash instead of 0x.
+        order[QStringLiteral("leverage")] =
+            entry.value(QStringLiteral("leverage"));
         order[QStringLiteral("client_order_id")] =
             entry.value(QStringLiteral("client_order_id"));
         order[QStringLiteral("sort_ms")] = exits.isEmpty() ? entryMs : exitMs;

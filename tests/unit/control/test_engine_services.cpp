@@ -2403,6 +2403,10 @@ TEST_F(PaperEngineServicesTest, TradeHistoryReturnsNewestPageAndTimeFilter)
     EXPECT_EQ("hist-1", rows[1].at("order_id"));
     EXPECT_EQ("pp-hist-2", rows[0].at("exchange_position_id"));
     EXPECT_EQ(0, rows[0].at("epoch"));
+    // The leverage captured on the trade row must survive into the history
+    // reply so the client can show "0.01 ×1000" per round trip.
+    EXPECT_DOUBLE_EQ(1000.0, rows[0].at("leverage").get<double>());
+    EXPECT_DOUBLE_EQ(1000.0, rows[1].at("leverage").get<double>());
 
     // Time window around the middle row: only it is returned.
     const auto middle_ns = std::chrono::duration_cast<std::chrono::milliseconds>(

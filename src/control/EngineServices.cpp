@@ -1151,6 +1151,9 @@ Result<nlohmann::json> EngineServices::tradeHistory(
             { "status", it->final_status },
             { "strategy", it->strategy_name },
             { "market_type", it->market_type },
+            // Persisted since schema v1 (0 = legacy row with no leverage
+            // captured); the history table shows it next to the quantity.
+            { "leverage", it->leverage },
             { "exchange_position_id", it->exchange_position_id },
             { "epoch", it->epoch },
             { "mfe_usd", it->mfe_usd ? nlohmann::json(*it->mfe_usd)

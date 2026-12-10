@@ -1342,7 +1342,15 @@ ColumnLayout {
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2])
                                 }
                                 SelectableText {
-                                    text: Format.qty(order.quantity)
+                                    // Quantity and the leverage recorded on
+                                    // the entry leg ("0.01 ×1000"); legacy
+                                    // rows without a captured leverage show
+                                    // the bare quantity.
+                                    text: {
+                                        const qty = Format.qty(order.quantity)
+                                        const lev = Number(order.leverage || 0)
+                                        return lev > 0 ? qty + " ×" + lev : qty
+                                    }
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
