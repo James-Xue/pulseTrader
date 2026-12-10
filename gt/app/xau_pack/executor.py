@@ -1098,6 +1098,27 @@ class XauPackExecutor:
             matches = [row for row in rows
                        if str(row.get("exchange_position_id") or "")
                        == exchange_id]
+        # Last resort: the engine rebuilds local ids on restart and a CFD fill
+        # stores the opening ORDER ticket, not the venue position-record id.
+        # Adopt the single same-symbol/side/lots position; an ambiguous book
+        # (two strategies holding the same side and size) is left alone.
+        if not matches:
+            reversed_ = bool(rec.get("reversed", False))
+            want_side = str(rec.get("side") or "")
+            if reversed_:
+                want_side = "sell" if want_side == "buy" else "buy"
+            want_lots = float(rec.get("lots") or 0.0)
+            candidates = [
+                row for row in rows
+                if str(row.get("symbol") or "") == self.config.symbol
+                and str(row.get("side") or "") == want_side
+                and abs(float(row.get("quantity") or 0.0) - want_lots) < 1e-9
+            ]
+            if len(candidates) == 1:
+                log.warning(
+                    "account mirror %s adopted the only matching real position",
+                    client_id)
+                matches = candidates
         if matches:
             rec["real_position_id"] = str(matches[-1].get("position_id") or "")
             rec["real_exchange_position_id"] = str(

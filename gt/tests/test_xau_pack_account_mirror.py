@@ -228,6 +228,31 @@ class AccountMirrorTest(unittest.TestCase):
                          self.calls(self.real, "close")[-1])
         self.assertNotIn("pp-900", executor.state["account_mirror"])
 
+    def test_resolve_adopts_the_only_matching_position(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row())
+        executor.run_once()
+        record = executor.state["account_mirror"]["pp-900"]
+
+        # Simulate a restart where both id links are gone but exactly one
+        # real position matches symbol/side/lots (CFD fills store the order
+        # ticket, the venue book the position-record id).
+        row = self.real.positions[0]
+        row["position_id"] = "real-sync-1"
+        row["strategy_id"] = ""
+        row["exchange_position_id"] = "ex-rebuilt"
+        record["real_position_id"] = ""
+        record["real_exchange_position_id"] = "ex-stale"
+        self.sim.positions[0]["sl_price"] = 3790.0
+        record["retry_next_ms"] = 0
+
+        executor.run_once()
+
+        self.assertEqual("real-sync-1", record["real_position_id"])
+        self.assertEqual(("modify", "real-sync-1", 3790.0, 3812.0),
+                         self.calls(self.real, "modify")[-1])
+
     def test_reverse_flips_the_account_mirror(self) -> None:
         executor = self.make_executor(reverse=True)
         self.arm(executor)
