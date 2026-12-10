@@ -89,6 +89,7 @@ class PackControlTest : public QObject
     void loadNormalizesCurrentSchemaBothOn();
     void memberModesRoundTrip();
     void memberModesIgnoreInvalidValues();
+    void staleInstanceDoesNotClobberTheOtherSurface();
 
   private:
     QTemporaryDir *m_dir{ nullptr };
@@ -252,6 +253,32 @@ void PackControlTest::memberModesIgnoreInvalidValues()
     QCOMPARE(pack.memberModes()
                  .value(QStringLiteral("good")).toString(),
              QStringLiteral("sync"));
+}
+
+void PackControlTest::staleInstanceDoesNotClobberTheOtherSurface()
+{
+    // Two UI surfaces (the Dashboard and the Team page/popup) each own a
+    // PackControl. Their 2 s polls drift, so one may write while the other's
+    // cache is stale. A whole-file overwrite from the stale cache used to
+    // resurrect the global switch the first surface had just turned off.
+    QVERIFY(!writeControlFile(*m_dir, false, true).isEmpty());
+    pulse::client::PackControl dashboard;
+    pulse::client::PackControl teamPage;
+    QVERIFY(dashboard.syncReal());
+    QVERIFY(teamPage.syncReal());
+
+    dashboard.setSyncReal(false);
+
+    // teamPage's cache still says sync_real=true; this member write must not
+    // write that stale value back.
+    teamPage.setMemberMode(QStringLiteral("xau_bouncy_1m"),
+                           QStringLiteral("reverse"));
+
+    const QJsonObject stored = readControlFile(m_path);
+    QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
+    QCOMPARE(stored.value(QStringLiteral("members")).toObject()
+                 .value(QStringLiteral("xau_bouncy_1m")).toString(),
+             QStringLiteral("reverse"));
 }
 
 QTEST_GUILESS_MAIN(PackControlTest)

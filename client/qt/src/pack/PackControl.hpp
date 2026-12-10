@@ -1,10 +1,13 @@
 #pragma once
 
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QTimer>
 #include <QVariant>
 #include <QtQml/qqmlregistration.h>
+
+#include <functional>
 
 namespace pulse::client
 {
@@ -66,8 +69,20 @@ class PackControl : public QObject
   private:
     /// Read the file and update the properties when they differ.
     void load();
-    /// Write the current values atomically. Returns false with lastError set.
+    /// Write the current cache atomically (migration rewrites only; normal
+    /// edits go through commit()). Returns false with lastError set.
     [[nodiscard]] bool save();
+    /// Read-modify-write one change: re-read the file as it is NOW, apply
+    /// `mutate` to that fresh object, normalise the exclusivity rule, then
+    /// commit atomically. The cache is adopted from the committed payload.
+    ///
+    /// Whole-file writes from a cached copy are wrong here: the Dashboard,
+    /// the Team page (and its popup window) and the external Python writers
+    /// all edit this one file, and a 2 s stale cache would silently discard
+    /// whichever change landed last (2026-12-10 review).
+    [[nodiscard]] bool commit(const std::function<void(QJsonObject &)> &mutate);
+    /// Atomic replace guarded by a lock file. No state is adopted here.
+    [[nodiscard]] bool writeObject(const QJsonObject &object);
     void setError(const QString &message);
 
     QString m_path;

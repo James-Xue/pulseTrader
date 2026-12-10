@@ -1492,8 +1492,15 @@ class XauPackExecutor:
         active = self._account_active()
         mirrors: dict[str, Any] = self.state.setdefault("account_mirror", {})
         if not active and not mirrors:
-            if self.state.get("account_mirror_armed"):
+            # Nothing is mirrored and nothing is open, so every persisted
+            # arming flag is stale. Clear both: otherwise a member re-enabled
+            # after an off period would skip its no-retro seeding and open a
+            # real order for a position that was live while it was disabled
+            # (2026-12-10 review).
+            if (self.state.get("account_mirror_armed")
+                    or self.state.get("member_armed")):
                 self.state["account_mirror_armed"] = False
+                self.state["member_armed"] = []
                 self._save_state()
             return
         rows = self._sim_positions()
@@ -1520,7 +1527,13 @@ class XauPackExecutor:
         # global-on would back-fill instead of seeding.
         global_on = self.reverse or self.sync_real
         if global_on and not self.state.get("account_mirror_armed"):
-            for key in by_key:
+            for key, row in by_key.items():
+                member = _member_of_strategy(str(row.get("strategy_id") or ""))
+                if member and member in self.member_modes:
+                    # An explicit member policy owns its own arming edge
+                    # below. Seeding here would swallow a fresh open of a
+                    # member that is already armed (2026-12-10 review).
+                    continue
                 mirrors.setdefault(key, {"ignored": True})
             self.state["account_mirror_armed"] = True
             changed = True
@@ -1538,6 +1551,13 @@ class XauPackExecutor:
         # it back on re-seeds instead of back-filling. The armed set is
         # persisted to keep that rule across restarts.
         armed = {str(member) for member in (self.state.get("member_armed") or [])}
+        # A member that disappears from the map (entry removed, or dropped as
+        # invalid) inherits the globals again. Its stale arming flag must not
+        # survive, or re-adding it would skip the no-retro seeding.
+        for member in list(armed):
+            if member not in self.member_modes:
+                armed.discard(member)
+                changed = True
         for member, mode in self.member_modes.items():
             if "off" == mode:
                 if member in armed:
@@ -1550,7 +1570,20 @@ class XauPackExecutor:
                 if _member_of_strategy(str(row.get("strategy_id") or "")) != member:
                     continue
                 key = self._sim_identity(row)
-                if key:
+                if not key:
+                    continue
+                rec = mirrors.get(key)
+                deferred = (rec is not None
+                            and not rec.get("ignored")
+                            and not rec.get("client_order_id")
+                            and not rec.get("real_position_id"))
+                if deferred:
+                    # A deferred open (the real client was unreachable) from an
+                    # earlier on-window never reached the account. Arming
+                    # again must not turn it into a real order after the
+                    # member spent time disabled (2026-12-10 review).
+                    mirrors[key] = {"ignored": True}
+                else:
                     mirrors.setdefault(key, {"ignored": True})
             armed.add(member)
             changed = True

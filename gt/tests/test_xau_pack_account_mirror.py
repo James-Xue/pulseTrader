@@ -502,6 +502,88 @@ class AccountMirrorTest(unittest.TestCase):
         self.assertEqual({"xau_bouncy_1m": "reverse",
                           "xau_v10_5m_1m": "off"}, fresh.member_modes)
 
+    def test_re_enabling_after_off_with_no_mirrors_does_not_retro_open(self) -> None:
+        # Regression (2026-12-10 review): the inactive early return used to
+        # leave member_armed behind, so a member re-enabled after an off
+        # period back-filled a position that opened while it was disabled.
+        executor = self.make_executor()
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.run_once()                     # arm on an empty book
+        executor.set_control(members={"xau_bouncy_1m": "off"})
+        executor.run_once()                     # inactive: clear the arming
+
+        self.sim.positions.append(team_row("pp-901", member="xau_bouncy_1m"))
+        executor.run_once()                     # opened while off: not mirrored
+
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.run_once()                     # re-arm: seed, never back-fill
+
+        self.assertEqual([], self.calls(self.real, "open"))
+        self.assertTrue(
+            executor.state["account_mirror"]["pp-901"]["ignored"])
+
+    def test_removed_member_entry_rearms(self) -> None:
+        # Regression (2026-12-10 review): a member dropped from the map kept
+        # its arming flag, so re-adding it skipped the no-retro seeding.
+        executor = self.make_executor()
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.run_once()                     # arm on an empty book
+        self.sim.positions.append(team_row("pp-901", member="xau_bouncy_1m"))
+        executor.run_once()
+        self.assertEqual(1, len(self.calls(self.real, "open")))
+
+        executor.set_control(members={})        # inherits the off globals
+        self.sim.positions.append(team_row("pp-902", member="xau_bouncy_1m"))
+        executor.run_once()
+
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.run_once()
+
+        self.assertEqual(1, len(self.calls(self.real, "open")))
+        self.assertTrue(
+            executor.state["account_mirror"]["pp-902"]["ignored"])
+
+    def test_global_edge_does_not_skip_an_armed_members_new_open(self) -> None:
+        # Regression (2026-12-10 review): the global off->on seeding used to
+        # ignore every row, including a fresh open of a member whose explicit
+        # mode was already armed.
+        executor = self.make_executor()
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.run_once()                     # arm the member
+        self.sim.positions.append(team_row("pp-901", member="xau_bouncy_1m"))
+        executor.set_control(sync_real=True)    # global edge in the same pass
+
+        executor.run_once()
+
+        opens = self.calls(self.real, "open")
+        self.assertEqual(1, len(opens))
+        self.assertEqual("sim_mirror:pp-901", opens[0][5])
+
+    def test_deferred_open_is_not_retried_after_an_off_on_cycle(self) -> None:
+        # Regression (2026-12-10 review): a deferred open (no client_order_id
+        # because the real client was unreachable) used to survive an off/on
+        # cycle and then place a real order for a position that was live
+        # while the member was disabled.
+        executor = self.make_executor()
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.run_once()                     # arm on an empty book
+
+        saved_connect = executor.connect_real
+        executor.connect_real = lambda *, force=False: None
+        self.sim.positions.append(team_row("pp-901", member="xau_bouncy_1m"))
+        executor.run_once()
+        self.assertEqual([], self.calls(self.real, "open"))
+        self.assertNotIn("client_order_id",
+                         executor.state["account_mirror"]["pp-901"])
+
+        executor.set_control(members={"xau_bouncy_1m": "off"})
+        executor.run_once()
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.connect_real = saved_connect
+        executor.run_once()
+
+        self.assertEqual([], self.calls(self.real, "open"))
+
     def test_invalid_member_mode_is_dropped(self) -> None:
         executor = self.make_executor(sync_real=True)
         (self.root / "control.json").write_text(json.dumps({
