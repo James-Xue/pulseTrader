@@ -58,7 +58,9 @@ symbol, side, quantity, type, price, market_type, leverage, reduce_only,
   shown against the strategy that opened it. It is excluded from the
   idempotency fingerprint: `strategy_id` on the position keeps the client
   order id (reconciliation and replay depend on it) and `get_positions`
-  returns `attribution` next to it.
+  returns `attribution` next to it. The trade recorder also writes it as the
+  fill's strategy name, so `get_trade_history` attributes the round trip to
+  the source strategy as well.
 
 ### 2. `size_authority` — who decides the quantity
 
