@@ -1879,8 +1879,27 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             }
         };
 
+        // Shared marks: the simulated account copies the LIVE CFD feed's
+        // ticker into its own cache every tick, so the dashboard's LIVE and
+        // SIM cards show the same price / floating PnL. Only meaningful when
+        // the live stack runs a CFD feed; otherwise the sim keeps its own
+        // public REST ticker poll.
+        pulse::control::SimTickerSource live_ticker;
+        if (cfd_feed)
+        {
+            live_ticker = [&cfd_feed](const pulse::Symbol &symbol)
+                -> std::optional<pulse::market::Ticker>
+            {
+                if (nullptr == cfd_feed)
+                {
+                    return std::nullopt;
+                }
+                return cfd_feed->tickerCache().get(symbol);
+            };
+        }
+
         sim_runtime = std::make_unique<pulse::control::SimAccountRuntime>(
-            cfg, std::move(live_seed));
+            cfg, std::move(live_seed), std::move(live_ticker));
         std::string sim_error;
 
         if (!sim_runtime->start(sim_error))
@@ -2828,6 +2847,28 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                     std::chrono::system_clock::now().time_since_epoch())
                     .count();
             services.tickPaperVenue(now_ms);
+        }
+
+        // Live CFD marks, every 200 ms. The simulated account mirrors this
+        // same ticker cache (SimAccountRuntime::m_tickerSource), so both
+        // engines must re-mark at the same cadence or the two dashboard cards
+        // still show different "current" prices: without this the live mark
+        // only moved on the ~10 s exchange sync (2026-12-10: SIM 3777.19 vs
+        // LIVE 3776.69 while the shared ticker was 3777.19).
+        if (cfd_feed)
+        {
+            for (const auto &pos : position_mgr.getAllPositions())
+            {
+                if (pulse::MarketType::Cfd != pos.market_type)
+                {
+                    continue;
+                }
+                const auto ticker = cfd_feed->tickerCache().get(pos.symbol);
+                if (ticker.has_value() && ticker->last > 0.0)
+                {
+                    position_mgr.updatePrice(pos.position_id, ticker->last);
+                }
+            }
         }
 
         // Maker-first sweep: cancel expired post-only attempts and re-issue

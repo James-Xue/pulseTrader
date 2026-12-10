@@ -100,10 +100,12 @@ std::optional<SimSeedBalances> seedBalancesFromAccountJson(
 }
 
 SimAccountRuntime::SimAccountRuntime(const PulseConfig &live_cfg,
-                                     SimSeedProvider seed_provider)
+                                     SimSeedProvider seed_provider,
+                                     SimTickerSource ticker_source)
     : m_sim(live_cfg.sim_account)
     , m_paper(live_cfg.sim_account.paper)
     , m_seedProvider(std::move(seed_provider))
+    , m_tickerSource(std::move(ticker_source))
     , m_cfg(live_cfg)
 {
     // 1. Build the sim-scoped config handed to EngineServices. The live
@@ -171,6 +173,16 @@ void SimAccountRuntime::build()
         m_cfg.exchange, MarketType::Cfd);
     m_feed = std::make_unique<pulse::market::MarketFeed>(
         nullptr, *m_rest, MarketType::Cfd, &m_restMutex);
+
+    // The sim account may mark against the LIVE stack's quote instead of its
+    // own REST poll. Disabling the poll here is what makes the two caches
+    // identical: the tick loop below is then the only ticker writer, and it
+    // copies the live ticker verbatim. K-line polling stays on.
+    if (m_tickerSource)
+    {
+        m_feed->setTickerPollingEnabled(false);
+        log->info("[sim] marks mirror the live CFD feed (ticker poll off)");
+    }
 
     // 2. The ledger and venue. Declaration order in the header is
     //    account -> venue -> store so destruction runs store -> venue ->
@@ -325,6 +337,16 @@ void SimAccountRuntime::build()
         /*param_change_log=*/nullptr,
         recorder_ptr,
         m_venue.get());
+
+    // The sim's get_positions snapshot re-marks CFD positions from the LIVE
+    // ticker cache, the same object the live stack serializes from. Both
+    // replies therefore carry the SAME current price even between their
+    // independent 200 ms mark loops — the dashboard's LIVE/SIM cards compare
+    // them side by side.
+    if (m_tickerSource)
+    {
+        m_services->setMarkSource(m_tickerSource);
+    }
 
     auto registry = pulse::control::makeMethodRegistry(*m_services);
     m_server = std::make_unique<pulse::control::JsonRpcServer>(
@@ -639,6 +661,21 @@ void SimAccountRuntime::tickLoop(std::stop_token stop)
 {
     while (!stop.stop_requested())
     {
+        // 0. Mirror the LIVE quote into the sim cache BEFORE the venue ticks.
+        //    Both dashboard cards then mark positions against the exact same
+        //    price, and the paper venue's fills/stops use it too. The sim
+        //    feed's own ticker poll is disabled when this source is present.
+        if (m_tickerSource)
+        {
+            for (const auto &symbol : m_sim.symbols)
+            {
+                if (auto ticker = m_tickerSource(symbol); ticker.has_value())
+                {
+                    m_feed->tickerCache().update(symbol, *ticker);
+                }
+            }
+        }
+
         // 1. Advance matching, fills, protective stops and the stop-out check
         //    against the freshest marks.
         m_services->tickPaperVenue(nowMs());

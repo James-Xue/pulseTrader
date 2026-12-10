@@ -92,6 +92,14 @@ class MarketFeed
     /// Access the ticker cache (read-only for strategy threads).
     [[nodiscard]] TickerCache &tickerCache();
 
+    /// Enable/disable the CFD REST ticker poll (default enabled).
+    ///
+    /// The co-hosted simulated account calls this with `false` and feeds its
+    /// ticker cache from the LIVE stack's cache instead, so both accounts mark
+    /// positions against the exact same quote. K-line polling is unaffected:
+    /// the sim stack still owns its bar history.
+    void setTickerPollingEnabled(bool enabled);
+
     /// Access the symbol registry (read-only after start()).
     [[nodiscard]] SymbolRegistry &symbolRegistry();
 
@@ -192,6 +200,9 @@ class MarketFeed
     std::atomic<std::uint64_t> m_tickerCount{ 0 };
     std::atomic<std::uint64_t> m_orderbookCount{ 0 };
     std::atomic<std::uint64_t> m_klineCount{ 0 };
+    /// CFD poll loop: fetch tickers? The sim stack disables this and mirrors
+    /// the live stack's ticker cache so both accounts share one mark.
+    std::atomic<bool> m_tickerPollingEnabled{ true };
 
     MarketDataSink *m_dataSink{ nullptr }; ///< Optional event consumer (not owned).
 

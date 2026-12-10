@@ -886,6 +886,31 @@ nlohmann::json EngineServices::positions(bool reconcile) const
     {
         reconcileTrackersThrottled();
     }
+
+    // Re-mark CFD positions from the shared quote BEFORE serializing. Each
+    // engine's own mark loop runs on its own cadence, so two stacks reading
+    // the same feed can still snapshot prices from different ticks. The sim
+    // account installs the live feed's cache as its mark source, which makes
+    // both get_positions replies carry the same current price — the dashboard
+    // compares the two cards side by side.
+    if (nullptr != m_markSource || nullptr != m_cfdFeed)
+    {
+        for (const auto &pos : m_positionMgr.getAllPositions())
+        {
+            if (MarketType::Cfd != pos.market_type)
+            {
+                continue;
+            }
+            std::optional<market::Ticker> ticker =
+                m_markSource ? m_markSource(pos.symbol)
+                             : m_cfdFeed->tickerCache().get(pos.symbol);
+            if (ticker.has_value() && ticker->last > 0.0)
+            {
+                m_positionMgr.updatePrice(pos.position_id, ticker->last);
+            }
+        }
+    }
+
     nlohmann::json j;
     j["positions"] = m_positionMgr.getAllPositions();
     j["portfolio"] = m_positionMgr.portfolioSummary();
@@ -1373,6 +1398,12 @@ void EngineServices::setGtStatusProvider(std::function<nlohmann::json()> provide
 void EngineServices::setOrderEventSink(OrderEventSink sink)
 {
     m_orderEventSink = std::move(sink);
+}
+
+void EngineServices::setMarkSource(
+    std::function<std::optional<market::Ticker>(const Symbol &)> source)
+{
+    m_markSource = std::move(source);
 }
 
 void EngineServices::publishOrderSubmitted(

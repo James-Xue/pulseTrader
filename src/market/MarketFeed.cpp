@@ -151,6 +151,11 @@ TickerCache &MarketFeed::tickerCache()
     return m_tickerCache;
 }
 
+void MarketFeed::setTickerPollingEnabled(bool enabled)
+{
+    m_tickerPollingEnabled.store(enabled, std::memory_order_relaxed);
+}
+
 SymbolRegistry &MarketFeed::symbolRegistry()
 {
     return m_symbolRegistry;
@@ -842,18 +847,23 @@ void MarketFeed::pollLoop(std::stop_token stoken)
 
     while (!stoken.stop_requested())
     {
-        // Ticker: ~1s cadence.
-        for (const auto &symbol : m_subscribedSymbols)
+        // Ticker: ~1s cadence. A feed that mirrors another stack's cache (the
+        // co-hosted simulated account) disables this, so the two accounts
+        // mark against one shared quote. K-lines still poll below.
+        if (m_tickerPollingEnabled.load(std::memory_order_relaxed))
         {
-            fetch_ticker(symbol);
+            for (const auto &symbol : m_subscribedSymbols)
+            {
+                fetch_ticker(symbol);
+                if (stoken.stop_requested())
+                {
+                    break;
+                }
+            }
             if (stoken.stop_requested())
             {
                 break;
             }
-        }
-        if (stoken.stop_requested())
-        {
-            break;
         }
 
         // Klines: once per wall-clock minute (see the alignment note above).

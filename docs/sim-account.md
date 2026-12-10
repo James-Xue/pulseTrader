@@ -97,6 +97,29 @@ stack has no live placer at all, so a misrouted sim order fails closed with
    with `apiKey`/`apiSecret` cleared; only public market-data endpoints are
    reachable.
 
+### 4.1 Shared market data (2026-12-10)
+
+The dashboard renders the LIVE (8081) and SIM (8082) accounts side by side.
+Each stack used to poll Gate's CFD ticker independently, so the two cards'
+prices and floating PnL drifted apart by a poll phase. The live engine now
+owns the only CFD ticker poll:
+
+1. `SimAccountRuntime` receives a `SimTickerSource` (the live feed's
+   `TickerCache`) and disables its own REST ticker poll
+   (`MarketFeed::setTickerPollingEnabled(false)`) — K-line polling is
+   untouched, the sim stack still owns its bar history.
+2. Every 200 ms the sim tick loop copies the live ticker into the sim cache,
+   so PaperVenue fills/stops and the GT runtime mark against the live quote.
+3. The same source is installed with `EngineServices::setMarkSource`, so both
+   `get_positions` replies re-mark CFD positions from the live cache at
+   serialization time and carry the SAME current price.
+4. The live engine also refreshes its CFD position marks from that cache every
+   200 ms; the exchange sync alone only re-marks every ~10 s.
+
+The Qt client additionally phase-locks the two controllers' poll timers
+(`EngineController::alignPolling`). Result: the LIVE and SIM cards update on
+the same tick and show identical market prices.
+
 ## 5. Configuration
 
 ```toml

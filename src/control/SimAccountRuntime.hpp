@@ -20,6 +20,7 @@
 // the account-store writer run their own threads.
 
 #include "core/config.hpp"
+#include "market/TickerCache.hpp"
 
 #include <nlohmann/json_fwd.hpp>
 
@@ -61,6 +62,17 @@ struct SimSeedBalances
 /// live account cannot be read; runs on the engine's startup thread only.
 using SimSeedProvider = std::function<std::optional<SimSeedBalances>()>;
 
+/// Live-quote source for the simulated stack.
+///
+/// When supplied, the sim tick loop copies this ticker into the sim feed's
+/// cache every 200 ms and the sim feed's own REST ticker poll is disabled.
+/// Both accounts then mark positions against the exact same quote, so the
+/// dashboard's LIVE and SIM cards show identical prices and floating PnL.
+/// K-line polling is untouched: the sim stack still owns its bar history.
+/// Return nullopt while the live feed has no usable quote.
+using SimTickerSource =
+    std::function<std::optional<pulse::market::Ticker>(const pulse::Symbol &)>;
+
 /// Parse the live get_account snapshot into first-run seed balances.
 ///
 /// Requires ALL THREE wallet legs: the futures `available` flag and top-level
@@ -78,7 +90,8 @@ class SimAccountRuntime
     /// started and no lock is taken until start(). `seed_provider` is only
     /// consulted on a first run with [sim_account].seed_from_live enabled.
     explicit SimAccountRuntime(const PulseConfig &live_cfg,
-                               SimSeedProvider seed_provider = {});
+                               SimSeedProvider seed_provider = {},
+                               SimTickerSource ticker_source = {});
     ~SimAccountRuntime();
 
     SimAccountRuntime(const SimAccountRuntime &) = delete;
@@ -120,6 +133,9 @@ class SimAccountRuntime
     PaperConfig m_paper;
     /// Live-balance source for a first-run seed (may be empty).
     SimSeedProvider m_seedProvider;
+    /// Live-quote source; when set, the sim marks mirror the live stack and
+    /// its own REST ticker poll is disabled (may be empty).
+    SimTickerSource m_tickerSource;
     /// Sim-scoped config handed to EngineServices (credentials cleared,
     /// sqlite/control/paper fields pointed at the sim stack).
     PulseConfig m_cfg;

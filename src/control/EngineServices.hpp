@@ -213,6 +213,18 @@ class EngineServices
     /// error reply.
     void setOrderEventSink(OrderEventSink sink);
 
+    /// Install a CFD mark source (nullable). When set, positions() re-marks
+    /// every CFD position from this provider just before serializing, so the
+    /// snapshot carries the freshest shared quote instead of whenever this
+    /// engine last ran its own mark loop. The co-hosted simulated account
+    /// installs the LIVE feed's ticker cache here: both 8081 and 8082
+    /// get_positions replies then carry the SAME current price, which is what
+    /// the dashboard's LIVE/SIM cards compare. Null = use the engine's own
+    /// CFD feed cache. Install once at startup; the provider must be
+    /// thread-safe (TickerCache::get is).
+    void setMarkSource(
+        std::function<std::optional<market::Ticker>(const Symbol &)> source);
+
     /// Snapshot for the Gold Traders page status card.
     [[nodiscard]] nlohmann::json goldTraderStatus() const;
     /// Embedded GT runtime status (see setGtStatusProvider). Always returns a
@@ -522,6 +534,9 @@ class EngineServices
     std::function<nlohmann::json()> m_gtStatusProvider;
     /// Push sink for `open_order` events (nullable; see setOrderEventSink).
     OrderEventSink m_orderEventSink;
+    /// Shared CFD mark source (nullable; see setMarkSource). Read on control
+    /// session threads after startup; never reassigned at runtime.
+    std::function<std::optional<market::Ticker>(const Symbol &)> m_markSource;
     strategy::SignalBoard &m_signalBoard;
     std::mutex &m_restMutex;
     core::ParamChangeLog *m_paramChangeLog{ nullptr }; ///< Audit (nullable).
