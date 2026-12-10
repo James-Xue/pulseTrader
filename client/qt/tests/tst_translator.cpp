@@ -196,12 +196,18 @@ void TstTranslator::catalogMatchesTheTsFile()
             }
             else if (xml.name() == u"translation")
             {
-                // lrelease drops both unfinished and vanished entries from the
-                // .qm, so the comparison below must ignore them too. A
-                // vanished entry is a string the UI no longer references
-                // (lupdate keeps it for translators, not for the runtime).
+                // lrelease drops unfinished, vanished AND obsolete entries
+                // from the .qm, so the comparison below must ignore all three.
+                // A vanished/obsolete entry is a string the UI no longer
+                // references (lupdate keeps it for translators, not for the
+                // runtime). Obsolescence is what lupdate writes when a string
+                // disappears from the sources; excluding only "vanished" let
+                // an edited dashboard leave a translated-but-unshipped entry
+                // in the .ts and failed the whole catalog check (2026-12-10).
                 const auto type = xml.attributes().value("type");
-                const bool excluded = (type == u"unfinished") || (type == u"vanished");
+                const bool excluded = (type == u"unfinished")
+                                      || (type == u"vanished")
+                                      || (type == u"obsolete");
                 translation = xml.readElementText();
 
                 if (excluded)

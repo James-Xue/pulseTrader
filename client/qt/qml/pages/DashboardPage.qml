@@ -27,6 +27,50 @@ Flickable {
     property string closeStatus: ""
     property bool closeStatusOk: false
 
+    /// Live quote for the instrument the operator is actually trading.
+    ///
+    /// The operator asked that the gold price NOT be identifiable at a glance
+    /// on this page (a labelled card, a large price and a LIVE pill all read
+    /// as "this person is watching gold"). The stream itself is the LIVE
+    /// controller's MarketStream — the same one the Market page uses, so this
+    /// costs no extra control-socket connection. The UI deliberately renders
+    /// only the bare number as muted metadata (see the page header); this page
+    /// makes sure the stream is running while visible and never stops it on
+    /// hide, because navigating between pages must not tear down the other
+    /// page's feed.
+    readonly property var quoteStream: root.liveController
+                                      ? root.liveController.marketStream : null
+    readonly property bool quoteHasPrice: root.quoteStream !== null
+                                          && root.quoteStream.lastPrice > 0
+
+    /// Start the shared quote stream once the LIVE controller is Ready and
+    /// polling is on. The symbol comes from the engine's own symbol list, so
+    /// the dashboard follows the configured instrument instead of hardcoding
+    /// it; "cfd" is explicit because this page is CFD-only.
+    function ensureQuoteStream() {
+        if (!root.visible || !root.quoteStream || !root.liveController) {
+            return
+        }
+        if (!root.liveController.pollingEnabled) {
+            return
+        }
+        if (root.liveController.connectionState !== EngineController.Ready) {
+            return
+        }
+        if (root.quoteStream.streaming) {
+            return
+        }
+        let symbol = ""
+        if (root.liveController.symbols
+            && root.liveController.symbols.length > 0) {
+            symbol = root.liveController.symbols[0]
+        }
+        if (symbol.length === 0) {
+            return
+        }
+        root.quoteStream.start(symbol, "cfd")
+    }
+
     contentWidth: width
     contentHeight: content.implicitHeight + 2 * Style.pad
     clip: true
@@ -155,6 +199,21 @@ Flickable {
                                 root.controller.activeMarket),
                               tone: "neutral" } ] : [])
                     : []
+
+            // Discreet live quote. The operator asked that the gold price not
+            // be identifiable at a glance: no instrument label, no card, no
+            // change colour, no status pill — just one muted monospace number
+            // among the header's metadata. It is still one glance away for the
+            // operator, which is why it stays on screen instead of hiding
+            // behind a hover or a click.
+            SelectableText {
+                visible: root.quoteHasPrice
+                text: root.quoteHasPrice
+                      ? Format.price(root.quoteStream.lastPrice) : ""
+                color: Style.tertiaryText
+                font.pixelSize: Style.fontSizeSmall
+                font.family: Style.monoFamily
+            }
 
             FreshnessLabel {
                 lastUpdatedMs: root.controller
@@ -661,8 +720,21 @@ Flickable {
     /// locks the LIVE/SIM polls together.
     Connections {
         target: root.liveController
-        function onConnectionStateChanged() { root.alignAccountPolling() }
-        function onPollingEnabledChanged() { root.alignAccountPolling() }
+        function onConnectionStateChanged() {
+            root.alignAccountPolling()
+            root.ensureQuoteStream()
+        }
+        function onPollingEnabledChanged() {
+            root.alignAccountPolling()
+            if (!root.liveController) {
+                return
+            }
+            if (root.liveController.pollingEnabled) {
+                root.ensureQuoteStream()
+            } else if (root.quoteStream) {
+                root.quoteStream.stop()
+            }
+        }
         // The gate switch mirrors the engine, not the click. Skip the sync
         // while a write is in flight so a status poll that still carries the
         // old value cannot flip the box back under the operator's finger;
@@ -674,6 +746,9 @@ Flickable {
                 externalOrdersBox.checked =
                     root.liveController.externalOrdersEnabled
             }
+            // The symbol list arrives with the first status reply; retry the
+            // lazy start here in case the page appeared before it was known.
+            root.ensureQuoteStream()
         }
     }
 
@@ -690,6 +765,17 @@ Flickable {
                                     ? root.liveController.externalOrdersEnabled
                                     : false
         root.alignAccountPolling()
+        root.ensureQuoteStream()
+    }
+
+    /// Returning to the dashboard must restore the quote even if the user had
+    /// pressed Stop on the Market page: the dashboard's job is to show the
+    /// instrument while it is on screen. Leaving explicitly does NOT stop the
+    /// stream — that would tear down the Market page's chart on navigation.
+    onVisibleChanged: {
+        if (root.visible) {
+            root.ensureQuoteStream()
+        }
     }
 
     ConfirmDialog {

@@ -80,6 +80,55 @@
     </message>
 </context>
 <context>
+    <name>ChangePasswordDialog</name>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="30"/>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="137"/>
+        <source>Change password</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="71"/>
+        <source>Changing the password re-encrypts the local vault. Your Gate.io API key, secret and profile are kept. Minimum 2 characters.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="78"/>
+        <source>Current password</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="86"/>
+        <source>current vault password</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="91"/>
+        <source>New password</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="99"/>
+        <source>at least 2 characters</source>
+        <translation type="unfinished">至少 2 个字符</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="104"/>
+        <source>Confirm new password</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="112"/>
+        <source>repeat the new password</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/ChangePasswordDialog.qml" line="132"/>
+        <source>Cancel</source>
+        <translation type="unfinished">取消</translation>
+    </message>
+</context>
+<context>
     <name>ConfirmDialog</name>
     <message>
         <location filename="../qml/components/ConfirmDialog.qml" line="17"/>
@@ -93,9 +142,67 @@
     </message>
 </context>
 <context>
+    <name>DailyPnlDialog</name>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="25"/>
+        <source>Daily P&amp;L · %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="88"/>
+        <source>One row per local calendar day. Net P&amp;L counts closed round trips only; open trips are counted separately and carry no realised result.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="101"/>
+        <source>Day</source>
+        <translation type="unfinished">日期</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="107"/>
+        <source>Closed</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="114"/>
+        <source>Open</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="121"/>
+        <source>Win rate</source>
+        <translation type="unfinished">胜率</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="128"/>
+        <source>Net P&amp;L</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="135"/>
+        <source>Fees</source>
+        <translation type="unfinished">手续费</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="231"/>
+        <source>No trades in the selected window</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="252"/>
+        <source>All days · %1 closed · %2 open · win rate %3 · net %4 · fees %5</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="263"/>
+        <source>Close</source>
+        <translation type="unfinished">关闭</translation>
+    </message>
+</context>
+<context>
     <name>DashboardPage</name>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="59"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="191"/>
         <source>Live and paper CFD accounts</source>
         <translation>实盘与模拟盘 CFD 账户</translation>
     </message>
@@ -148,7 +255,7 @@
         <translation type="vanished">现货</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="245"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="442"/>
         <source>CFD</source>
         <translation>CFD</translation>
     </message>
@@ -157,87 +264,181 @@
         <translation type="vanished">合约</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="109"/>
-        <location filename="../qml/pages/DashboardPage.qml" line="114"/>
-        <location filename="../qml/pages/DashboardPage.qml" line="199"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="272"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="277"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="391"/>
         <source>LIVE</source>
         <translation>实盘</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="112"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="275"/>
         <source>Start the live engine from the connection profile.</source>
         <translation>请从连接配置页启动实盘引擎。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="122"/>
-        <location filename="../qml/pages/DashboardPage.qml" line="127"/>
-        <location filename="../qml/pages/DashboardPage.qml" line="201"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="285"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="290"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="393"/>
         <source>SIM</source>
         <translation>模拟</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="125"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="288"/>
         <source>Runs inside the live engine on port 8082.</source>
         <translation>内置于实盘引擎（端口 8082）。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="143"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="309"/>
         <source>XAU strategy pack</source>
         <translation>XAU 策略包</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="159"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="325"/>
         <source>Reverse</source>
         <translation>反向开仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="152"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="318"/>
         <source>Sync real</source>
         <translation>同步真实仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="168"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="350"/>
         <source>Real orders will be placed</source>
         <translation>将产生真实订单</translation>
     </message>
     <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="335"/>
         <source>External orders</source>
         <translation>外部下单</translation>
     </message>
     <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="351"/>
         <source>External orders are OFF — mirror opens will be rejected</source>
         <translation>外部下单已关闭——镜像开仓将被拒绝</translation>
     </message>
     <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="819"/>
         <source>Enable external orders?</source>
         <translation>开启外部下单？</translation>
     </message>
     <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="820"/>
         <source>Allow caller-sized external orders on the real account (8081): the GT runtime and the simulated-account mirror will place REAL orders. Manual engine-sized orders and position closes keep working either way.</source>
         <translation>允许真实账户（8081）接受调用方自定义手数的外部订单：GT 运行时与模拟账户镜像将下真实订单。手动按引擎手数下的订单与平仓不受影响。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="389"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="783"/>
         <source>Enable real-account sync?</source>
         <translation>开启真实账户同步？</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="390"/>
+        <source>OFFLINE</source>
+        <translation type="vanished">离线</translation>
+    </message>
+    <message>
+        <source>FAILED</source>
+        <translation type="obsolete">失败</translation>
+    </message>
+    <message>
+        <source>STOPPED</source>
+        <translation type="obsolete">已停止</translation>
+    </message>
+    <message>
+        <source>CONNECTING</source>
+        <translation type="obsolete">连接中</translation>
+    </message>
+    <message>
+        <source>STALE</source>
+        <translation type="obsolete">已过期</translation>
+    </message>
+    <message>
+        <source>WAITING</source>
+        <translation type="vanished">等待行情</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="238"/>
+        <source>Team</source>
+        <translation type="unfinished">团队</translation>
+    </message>
+    <message>
+        <source>Live ticker from the engine&apos;s CFD feed</source>
+        <translation type="vanished">引擎 CFD 行情的实时报价</translation>
+    </message>
+    <message>
+        <source>LAST</source>
+        <translation type="vanished">最新价</translation>
+    </message>
+    <message>
+        <source>CHANGE</source>
+        <translation type="vanished">涨跌幅</translation>
+    </message>
+    <message>
+        <source>BID</source>
+        <translation type="vanished">买价</translation>
+    </message>
+    <message>
+        <source>ASK</source>
+        <translation type="vanished">卖价</translation>
+    </message>
+    <message>
+        <source>quotes</source>
+        <translation type="vanished">行情</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="513"/>
+        <source>Action</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="588"/>
+        <source>Closing…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="588"/>
+        <source>Close</source>
+        <translation type="unfinished">关闭</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="643"/>
+        <source>Close position?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="654"/>
+        <source>Send a market close for %1 %2 (qty %3, uPnL %4) on the LIVE account. Real money: the position closes immediately and cannot be restored.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="657"/>
+        <source>Close %1 %2 (qty %3, uPnL %4) on the SIM account? Only the simulated ledger is affected.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="660"/>
+        <source>Close position</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="784"/>
         <source>The XAU pack executor mirrors simulated opens, modifies and closes onto the real account (8081) in the SAME direction. Real money will be used.</source>
         <translation>XAU 策略包执行器会把模拟账户的开仓、改单与平仓以相同方向镜像到真实账户（8081），将使用真实资金。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="393"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="787"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="804"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="824"/>
         <source>Enable</source>
         <translation>开启</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="401"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="798"/>
         <source>Enable reverse opening?</source>
         <translation>开启反向开仓？</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="402"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="799"/>
         <source>The simulated account keeps following the strategy unchanged. On the real account (8081) the XAU pack executor opens the OPPOSITE side, with stop and target reflected around the entry. Real money will be used.</source>
         <translation>模拟账户继续按策略原方向运行；XAU 策略包执行器在真实账户（8081）开反向仓位，止损与止盈以开仓价为轴镜像。将使用真实资金。</translation>
     </message>
@@ -274,7 +475,7 @@
         <translation type="vanished">未实现盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="58"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="190"/>
         <source>Dashboard</source>
         <translation>仪表盘</translation>
     </message>
@@ -283,23 +484,23 @@
         <translation type="vanished">按市场查看余额、持仓与订单</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="66"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="198"/>
         <source>Active %1</source>
         <translation>活动 %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="74"/>
-        <location filename="../qml/pages/DashboardPage.qml" line="258"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="221"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="455"/>
         <source>positions</source>
         <translation>持仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="83"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="230"/>
         <source>balances</source>
         <translation>余额</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="88"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="245"/>
         <source>Refresh</source>
         <translation>刷新</translation>
     </message>
@@ -340,37 +541,37 @@
         <translation type="vanished">引擎尚未上报 %1 余额。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="244"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="441"/>
         <source>Positions · %1 (%2)</source>
         <translation>持仓 · %1(%2)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="270"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="467"/>
         <source>Symbol</source>
         <translation>交易对</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="276"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="483"/>
         <source>Side</source>
         <translation>方向</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="282"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="489"/>
         <source>Qty</source>
         <translation>数量</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="289"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="496"/>
         <source>Entry</source>
         <translation>开仓价</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="296"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="503"/>
         <source>uPnL</source>
         <translation>未实现盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="356"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="604"/>
         <source>No open positions on this market</source>
         <translation>该市场暂无持仓</translation>
     </message>
@@ -447,7 +648,7 @@
         <translation type="vanished">%1 条资本事件 · 最近:%2</translation>
     </message>
     <message>
-        <location filename="../qml/pages/DashboardPage.qml" line="437"/>
+        <location filename="../qml/pages/DashboardPage.qml" line="477"/>
         <source>Strategy</source>
         <translation>策略</translation>
     </message>
@@ -1091,77 +1292,77 @@
 <context>
     <name>GtHistoryDialog</name>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="38"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="110"/>
         <source>No closed GT trades yet</source>
         <translation>暂无已平仓的 GT 交易</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="41"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="113"/>
         <source>%1 closed · %2% win · net %3 USDT · fees %4 USDT</source>
         <translation>已平 %1 笔 · 胜率 %2% · 净额 %3 USDT · 手续费 %4 USDT</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="75"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="147"/>
         <source>GT ledger history</source>
         <translation>GT 账本历史</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="89"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="161"/>
         <source>Close</source>
         <translation>关闭</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="104"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="182"/>
         <source>Member</source>
         <translation>成员</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="104"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="182"/>
         <source>Symbol</source>
         <translation>标的</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="104"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="182"/>
         <source>Side</source>
         <translation>方向</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="105"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="183"/>
         <source>Qty</source>
         <translation>数量</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="105"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="183"/>
         <source>Entry</source>
         <translation>开仓价</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="105"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="183"/>
         <source>Exit</source>
         <translation>平仓价</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="106"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="184"/>
         <source>Opened</source>
         <translation>开仓时间</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="106"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="184"/>
         <source>Closed</source>
         <translation>平仓时间</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="106"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="184"/>
         <source>Fees</source>
         <translation>手续费</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="107"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="185"/>
         <source>Net PnL</source>
         <translation>净盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/components/GtHistoryDialog.qml" line="247"/>
+        <location filename="../qml/components/GtHistoryDialog.qml" line="384"/>
         <source>Read-only · closed trips from the GT ledger, net of fees · newest 20</source>
         <translation>只读 · 来自 GT 账本的已平仓交易,已扣手续费 · 最新 20 条</translation>
     </message>
@@ -1481,7 +1682,7 @@
 <context>
     <name>OrdersPage</name>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="538"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="649"/>
         <source>Orders</source>
         <translation>订单</translation>
     </message>
@@ -1490,37 +1691,37 @@
         <translation type="vanished">%1 个活动 · %2 条最近</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="577"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="688"/>
         <source>All (%1)</source>
         <translation>全部 (%1)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="578"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="689"/>
         <source>Spot (%1)</source>
         <translation>现货 (%1)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="579"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="690"/>
         <source>CFD (%1)</source>
         <translation>CFD (%1)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="580"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="691"/>
         <source>Futures (%1)</source>
         <translation>合约 (%1)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="589"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="700"/>
         <source>Active (%1)</source>
         <translation>活动 (%1)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="590"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="701"/>
         <source>Recent (%1)</source>
         <translation>最近 (%1)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="551"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="662"/>
         <source>Refresh</source>
         <translation>刷新</translation>
     </message>
@@ -1529,317 +1730,348 @@
         <translation type="vanished">历史</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="680"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="806"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="1043"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="791"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="917"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1206"/>
         <source>Symbol</source>
         <translation>交易对</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="681"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="792"/>
         <source>Side</source>
         <translation>方向</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="682"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="793"/>
         <source>Type</source>
         <translation>类型</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="684"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="795"/>
         <source>Filled / qty</source>
         <translation>成交 / 委托</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="690"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="807"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="1065"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="801"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="918"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1224"/>
         <source>Status</source>
         <translation>状态</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="342"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="691"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="815"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="386"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="802"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="926"/>
         <source>Market</source>
         <translation>市场</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="89"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="349"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="97"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="393"/>
         <source>Spot</source>
         <translation>现货</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="90"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="350"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="98"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="394"/>
         <source>CFD</source>
         <translation>CFD</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="91"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="351"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="99"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="395"/>
         <source>Futures</source>
         <translation>合约</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="92"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="100"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1137"/>
         <source>All</source>
         <translation>全部</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="298"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="306"/>
         <source>strategy %1</source>
         <translation>策略 %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="302"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="310"/>
         <source>market %1</source>
         <translation>市场 %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="307"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="315"/>
         <source>, </source>
         <translation>、</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="341"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="385"/>
         <source>Post-only</source>
         <translation>只做 Maker</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="343"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="387"/>
         <source>Limit</source>
         <translation>限价</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="357"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="401"/>
         <source>Open</source>
         <translation>挂单中</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="358"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="402"/>
         <source>New</source>
         <translation>新建</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="359"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="403"/>
         <source>Pending</source>
         <translation>待处理</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="360"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="404"/>
         <source>Partial</source>
         <translation>部分成交</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="361"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="405"/>
         <source>Filled</source>
         <translation>已成交</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="362"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="406"/>
         <source>Closed</source>
         <translation>已平仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="364"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="408"/>
         <source>Cancelled</source>
         <translation>已取消</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="366"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="410"/>
         <source>Rejected</source>
         <translation>已拒绝</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="404"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="448"/>
         <source>No engine controller</source>
         <translation>无引擎控制器</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="408"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="452"/>
         <source>%1 active · %2 recent · %3 fills · net %4</source>
         <translation>活动 %1 · 最近 %2 · 成交 %3 · 净额 %4</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="421"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="465"/>
         <source>Window totals are unavailable until the trade-history reply arrives</source>
         <translation>收到交易历史回复前无法显示窗口总计</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="426"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="470"/>
         <source>Window totals</source>
         <translation>窗口总计</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="427"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="471"/>
         <source>All recorded</source>
         <translation>全部已记录</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="429"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="473"/>
         <source>%1 (all strategies and markets)</source>
         <translation>%1（全部策略与市场）</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="431"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="475"/>
         <source>%1 · %2 fills · win rate %3 · net %4 · fees %5</source>
         <translation>%1 · 成交 %2 · 胜率 %3 · 净额 %4 · 手续费 %5</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="445"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="489"/>
         <source>This page · no loaded round trips match the current view</source>
         <translation>本页 · 当前视图没有匹配的已加载往返</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="451"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="495"/>
         <source>This page · %1 of %2 loaded round trips shown · %3 closed · net %4 · fees %5</source>
         <translation>本页 · 显示已加载往返 %1 / %2 · 已平 %3 · 净额 %4 · 手续费 %5</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="458"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="502"/>
         <source>This page · %1 loaded fills → %2 round trips · %3 closed · %4 open · round-trip win rate %5 · net %6 · fees %7</source>
         <translation>本页 · 已加载成交 %1 → 往返 %2 · 已平 %3 · 未平 %4 · 往返胜率 %5 · 净额 %6 · 手续费 %7</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="470"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="514"/>
         <source> · older rows available</source>
         <translation> · 还有更早的记录</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="547"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="658"/>
         <source>orders</source>
         <translation>订单</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="591"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="702"/>
         <source>History (%1)</source>
         <translation>历史 (%1)</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="633"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="744"/>
         <source>Day</source>
         <translation>日期</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="657"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="1325"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="768"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1558"/>
         <source>Clear filters</source>
         <translation>清除筛选</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="774"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="885"/>
         <source>Loading active orders…</source>
         <translation>正在加载活动订单…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="775"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="886"/>
         <source>Active orders are unavailable</source>
         <translation>活动订单不可用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="776"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="887"/>
         <source>No active orders</source>
         <translation>暂无活动订单</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="780"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="891"/>
         <source>Waiting for the first orders reply.</source>
         <translation>正在等待首次订单数据。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="786"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="906"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="1315"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="897"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1017"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1548"/>
         <source>The control socket is disconnected.</source>
         <translation>控制连接已断开。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="788"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="899"/>
         <source>Orders resting on the book appear here; place and cancel them in the Gate app or the engine REPL.</source>
         <translation>挂单会显示在这里；请在 Gate App 或引擎 REPL 中下单与撤单。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="790"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="910"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="1324"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="901"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1021"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1557"/>
         <source>Retry</source>
         <translation>重试</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="809"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="920"/>
         <source>Fill price</source>
         <translation>成交价</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="816"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="927"/>
         <source>Filled at</source>
         <translation>成交时间</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="894"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1005"/>
         <source>Loading recent fills…</source>
         <translation>正在加载最近成交…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="895"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1006"/>
         <source>Recent fills are unavailable</source>
         <translation>最近成交不可用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="896"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1007"/>
         <source>No recent fills</source>
         <translation>暂无最近成交</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1301"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1117"/>
+        <source>Quick range</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/OrdersPage.qml" line="1122"/>
+        <source>Today</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/OrdersPage.qml" line="1127"/>
+        <source>7D</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/OrdersPage.qml" line="1132"/>
+        <source>30D</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/OrdersPage.qml" line="1145"/>
+        <source>Daily P&amp;L</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/OrdersPage.qml" line="1534"/>
         <source>Loading trade history…</source>
         <translation>正在加载交易历史…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1302"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1535"/>
         <source>Trade history is unavailable</source>
         <translation>交易历史不可用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1304"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1537"/>
         <source>No trades match these filters</source>
         <translation>没有符合筛选条件的交易</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1305"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1538"/>
         <source>No trades recorded yet</source>
         <translation>尚无交易记录</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1309"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1542"/>
         <source>Waiting for the first trade-history reply.</source>
         <translation>正在等待首次交易历史数据。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1318"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1551"/>
         <source>Filters: %1. Clearing them shows every loaded row.</source>
         <translation>筛选条件：%1。清除后将显示所有已加载记录。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1321"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1554"/>
         <source>Fills appear here once the engine records a trade.</source>
         <translation>引擎记录成交后，成交明细会显示在这里。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="616"/>
-        <location filename="../qml/pages/OrdersPage.qml" line="1068"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1662"/>
+        <source>all loaded trades</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/OrdersPage.qml" line="727"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1231"/>
         <source>Strategy</source>
         <translation>策略</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="70"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="77"/>
         <source>All strategies</source>
         <translation>全部策略</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="72"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="79"/>
         <source>Venue exits</source>
         <translation>交易所平仓</translation>
     </message>
@@ -1848,7 +2080,7 @@
         <translation type="vanished">显示 %3 的 %1 / %2 笔成交</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="133"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="141"/>
         <source>All dates</source>
         <translation>全部日期</translation>
     </message>
@@ -1857,67 +2089,67 @@
         <translation type="vanished">显示 %2 的 %1 笔成交</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="334"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="378"/>
         <source>Buy</source>
         <translation>买入</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="335"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="379"/>
         <source>Sell</source>
         <translation>卖出</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="900"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1011"/>
         <source>Waiting for the first execution report.</source>
         <translation>正在等待第一条成交回报。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="908"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1019"/>
         <source>Gated fill reports are kept for the latest few orders; older fills are under History.</source>
         <translation>Gate 仅保留最近若干订单的成交回报；更早的成交见“历史”。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="989"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1100"/>
         <source>Clear range</source>
         <translation>清除区间</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1040"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1203"/>
         <source>Time</source>
         <translation>时间</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1046"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1209"/>
         <source>Entry side</source>
         <translation>入场方向</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1049"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1212"/>
         <source>Entry qty</source>
         <translation>入场数量</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1053"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1216"/>
         <source>Last price</source>
         <translation>最新价</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1057"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1220"/>
         <source>Net PnL</source>
         <translation>净盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1061"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1227"/>
         <source>Fees</source>
         <translation>手续费</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1167"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1387"/>
         <source>closed</source>
         <translation>已平</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1167"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1387"/>
         <source>open</source>
         <translation>持仓中</translation>
     </message>
@@ -1946,17 +2178,17 @@
         <translation type="vanished">跳转</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1343"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1576"/>
         <source>Load older</source>
         <translation>加载更早</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1165"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1385"/>
         <source>unpaired</source>
         <translation>未配对</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="1276"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1509"/>
         <source>Legacy fill without a venue id — cannot be paired</source>
         <translation>旧成交没有场地 id,无法配对</translation>
     </message>
@@ -1969,12 +2201,12 @@
         <translation type="vanished">%1 笔订单 · 已平 %2 · 胜率 %3% · 净额 %4 · 费用 %5</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="953"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1064"/>
         <source>From</source>
         <translation>起始</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="973"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1084"/>
         <source>To</source>
         <translation>终止</translation>
     </message>
@@ -1983,17 +2215,17 @@
         <translation type="vanished">清除</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="132"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="140"/>
         <source>Custom range</source>
         <translation>自定义区间</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="148"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="156"/>
         <source>from %1</source>
         <translation>自 %1 起</translation>
     </message>
     <message>
-        <location filename="../qml/pages/OrdersPage.qml" line="150"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="158"/>
         <source>until %1</source>
         <translation>截至 %1</translation>
     </message>
@@ -2002,6 +2234,8 @@
         <translation type="vanished">显示 %2 的 %1 笔订单 · 已平 %3 · 净额 %4 · 费用 %5</translation>
     </message>
     <message>
+        <location filename="../qml/pages/OrdersPage.qml" line="80"/>
+        <location filename="../qml/pages/OrdersPage.qml" line="1415"/>
         <source>Manual order</source>
         <translation>手动单</translation>
     </message>
@@ -2448,12 +2682,12 @@
 <context>
     <name>SelectableText</name>
     <message>
-        <location filename="../qml/components/SelectableText.qml" line="87"/>
+        <location filename="../qml/components/SelectableText.qml" line="85"/>
         <source>Copy</source>
         <translation>复制</translation>
     </message>
     <message>
-        <location filename="../qml/components/SelectableText.qml" line="92"/>
+        <location filename="../qml/components/SelectableText.qml" line="90"/>
         <source>Select All</source>
         <translation>全选</translation>
     </message>
@@ -2547,7 +2781,7 @@
     </message>
     <message>
         <location filename="../qml/pages/SettingsPage.qml" line="104"/>
-        <location filename="../qml/pages/SettingsPage.qml" line="256"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="290"/>
         <source>stopped</source>
         <translation>已停止</translation>
     </message>
@@ -2563,7 +2797,7 @@
     </message>
     <message>
         <location filename="../qml/pages/SettingsPage.qml" line="120"/>
-        <location filename="../qml/pages/SettingsPage.qml" line="275"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="309"/>
         <source>ready</source>
         <translation>就绪</translation>
     </message>
@@ -2578,157 +2812,182 @@
         <translation>无控制器</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="146"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="144"/>
+        <source>Local account</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="145"/>
+        <source>Password for the encrypted vault on this machine</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="154"/>
+        <source>Vault user: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="155"/>
+        <source>No local account</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="161"/>
+        <source>Change password</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/SettingsPage.qml" line="180"/>
         <source>Paper engine</source>
         <translation>模拟引擎</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="147"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="181"/>
         <source>Simulated venue on 127.0.0.1:8082, beside the live engine.</source>
         <translation>位于 127.0.0.1:8082 的模拟交易所，可与实盘引擎并行。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="175"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="209"/>
         <source>Start paper engine</source>
         <translation>启动模拟引擎</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="182"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="216"/>
         <source>Stop paper engine</source>
         <translation>停止模拟引擎</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="200"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="234"/>
         <source>Uses trading.paper.toml; live credentials are never written for it. Closing the client stops an engine it started.</source>
         <translation>使用 trading.paper.toml；不会写入实盘密钥。关闭客户端会停止由它启动的引擎。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="243"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="277"/>
         <source>Data server</source>
         <translation>数据服务</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="253"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="287"/>
         <source>unavailable</source>
         <translation>不可用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="255"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="289"/>
         <source>listening on 127.0.0.1:%1</source>
         <translation>监听 127.0.0.1:%1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="269"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="303"/>
         <source>Engine feed</source>
         <translation>引擎数据</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="275"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="309"/>
         <source>waiting</source>
         <translation>等待中</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="281"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="315"/>
         <source>Consumers</source>
         <translation>下游连接</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="287"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="321"/>
         <source>%1 / %2</source>
         <translation>%1 / %2</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="297"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="331"/>
         <source>XAUUSD · CFD · 1m · 500 candles · updates at 2 Hz</source>
         <translation>XAUUSD · CFD · 1 分钟 · 500 根 K 线 · 2 Hz 刷新</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="327"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="361"/>
         <source>(no strategy)</source>
         <translation>（无策略）</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="332"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="366"/>
         <source>last seen %1</source>
         <translation>最后活跃 %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="345"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="379"/>
         <source>No consumers connected.</source>
         <translation>暂无下游连接。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="360"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="394"/>
         <source>Alt-coin spot holdings</source>
         <translation>小币现货持仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="371"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="405"/>
         <source>Prices every held coin with extra REST calls; turn off for faster balance updates.</source>
         <translation>对每个持有的币种额外发起 REST 询价；关闭可加快余额刷新。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="421"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="455"/>
         <source>Polling</source>
         <translation>轮询</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="428"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="462"/>
         <source>Turning polling off freezes every page; ages in the headers keep counting so stale data stays obvious.</source>
         <translation>关闭轮询会冻结所有页面；页头的时间仍在累计，数据过期会一目了然。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="445"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="479"/>
         <source>Keyboard shortcuts</source>
         <translation>键盘快捷键</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="446"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="480"/>
         <source>Select Change, then press the new combination. Escape cancels.</source>
         <translation>选择「更改」，然后按下新的组合键。按 Esc 取消。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="478"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="512"/>
         <source>Disabled</source>
         <translation>已禁用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="487"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="521"/>
         <source>Change</source>
         <translation>更改</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="493"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="527"/>
         <source>Reset</source>
         <translation>重置</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="506"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="540"/>
         <source>Reset all</source>
         <translation>全部重置</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="521"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="555"/>
         <source>Switch engine…</source>
         <translation>切换引擎…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="530"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="564"/>
         <source>Sign out…</source>
         <translation>退出登录…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="546"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="585"/>
         <source>Sign out?</source>
         <translation>退出登录？</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="547"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="586"/>
         <source>This stops the local engine, detaches the sockets and locks the account vault. Open exchange positions are not closed and remain visible in the Gate app.</source>
         <translation>这会停止本地引擎、断开连接并锁定账户保险库。交易所持仓不会被平掉，仍可在 Gate App 中查看。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="548"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="587"/>
         <source>Sign out</source>
         <translation>退出登录</translation>
     </message>
@@ -2737,12 +2996,12 @@
         <translation type="vanished">停止引擎并退出登录</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="387"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="421"/>
         <source>Red = up, green = down</source>
         <translation>红涨绿跌</translation>
     </message>
     <message>
-        <location filename="../qml/pages/SettingsPage.qml" line="394"/>
+        <location filename="../qml/pages/SettingsPage.qml" line="428"/>
         <source>Colours price direction and PnL for the Chinese convention; uncheck for green-up / red-down.</source>
         <translation>上涨/盈利显示红色、下跌/亏损显示绿色；取消勾选则相反（绿涨红跌）。</translation>
     </message>
@@ -3204,6 +3463,19 @@
     </message>
 </context>
 <context>
+    <name>TeamDialog</name>
+    <message>
+        <location filename="../qml/components/TeamDialog.qml" line="22"/>
+        <source>Team</source>
+        <translation type="unfinished">团队</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/TeamDialog.qml" line="55"/>
+        <source>Close</source>
+        <translation type="unfinished">关闭</translation>
+    </message>
+</context>
+<context>
     <name>TeamMemberDialog</name>
     <message>
         <location filename="../qml/components/TeamMemberDialog.qml" line="58"/>
@@ -3261,32 +3533,38 @@
 <context>
     <name>TeamPage</name>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="237"/>
+        <location filename="../qml/pages/TeamPage.qml" line="281"/>
         <source>Team</source>
         <translation>团队</translation>
     </message>
     <message>
+        <location filename="../qml/pages/TeamPage.qml" line="381"/>
         <source>Real mirror</source>
         <translation>实盘跟单</translation>
     </message>
     <message>
+        <location filename="../qml/pages/TeamPage.qml" line="522"/>
         <source>Sync</source>
         <translation>同向</translation>
     </message>
     <message>
+        <location filename="../qml/pages/TeamPage.qml" line="552"/>
         <source>Reverse</source>
         <translation>反向</translation>
     </message>
     <message>
+        <location filename="../qml/pages/TeamPage.qml" line="1064"/>
         <source>Enable reverse opening for %1?</source>
         <translation>为 %1 开启反向开单？</translation>
     </message>
     <message>
+        <location filename="../qml/pages/TeamPage.qml" line="1065"/>
         <source>Enable same-direction mirroring for %1?</source>
         <translation>为 %1 开启同向跟单？</translation>
     </message>
     <message>
-        <source>From this member's next open, the real account (8081) will mirror its simulated orders. Positions already mirrored keep their current direction. Real money will be used.</source>
+        <location filename="../qml/pages/TeamPage.qml" line="1067"/>
+        <source>From this member&apos;s next open, the real account (8081) will mirror its simulated orders. Positions already mirrored keep their current direction. Real money will be used.</source>
         <translation>从该成员下一笔开仓起，真实账户（8081）将镜像其模拟订单。已经镜像的持仓保持当前方向。将使用真实资金。</translation>
     </message>
     <message>
@@ -3294,7 +3572,7 @@
         <translation type="vanished">%1 位成员 · %2 个持仓 · %3 笔入场</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="283"/>
+        <location filename="../qml/pages/TeamPage.qml" line="327"/>
         <source>Refresh</source>
         <translation>刷新</translation>
     </message>
@@ -3319,12 +3597,12 @@
         <translation type="vanished">总名义</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="752"/>
+        <location filename="../qml/pages/TeamPage.qml" line="416"/>
         <source>uPnL</source>
         <translation>浮动盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="709"/>
+        <location filename="../qml/pages/TeamPage.qml" line="365"/>
         <source>Member</source>
         <translation>成员</translation>
     </message>
@@ -3337,12 +3615,12 @@
         <translation type="vanished">单笔风险</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="106"/>
+        <location filename="../qml/pages/TeamPage.qml" line="150"/>
         <source>not in roster</source>
         <translation>不在名单</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="138"/>
+        <location filename="../qml/pages/TeamPage.qml" line="182"/>
         <source>risk %1</source>
         <translation>风险 %1</translation>
     </message>
@@ -3351,293 +3629,298 @@
         <translation type="vanished">%1 · 已用 %2</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="158"/>
-        <location filename="../qml/pages/TeamPage.qml" line="418"/>
+        <location filename="../qml/pages/TeamPage.qml" line="202"/>
+        <location filename="../qml/pages/TeamPage.qml" line="787"/>
         <source>not reported</source>
         <translation>未上报</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="239"/>
+        <location filename="../qml/pages/TeamPage.qml" line="283"/>
         <source>%1 members · %2 open · %3 entries</source>
         <translation>%1 名成员 · %2 个持仓 · %3 次入场</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="244"/>
+        <location filename="../qml/pages/TeamPage.qml" line="288"/>
         <source>%1 members · waiting for positions</source>
         <translation>%1 名成员 · 等待持仓数据</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="246"/>
+        <location filename="../qml/pages/TeamPage.qml" line="290"/>
         <source>Waiting for the first positions reply</source>
         <translation>正在等待首次持仓数据</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="265"/>
+        <location filename="../qml/pages/TeamPage.qml" line="309"/>
         <source>positions</source>
         <translation>持仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="272"/>
+        <location filename="../qml/pages/TeamPage.qml" line="316"/>
         <source>history</source>
         <translation>历史</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="478"/>
+        <location filename="../qml/pages/TeamPage.qml" line="847"/>
         <source>Team ledger &amp; exposure</source>
         <translation>团队账本与敞口</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="305"/>
-        <location filename="../qml/pages/TeamPage.qml" line="480"/>
+        <location filename="../qml/pages/TeamPage.qml" line="674"/>
+        <location filename="../qml/pages/TeamPage.qml" line="849"/>
         <source>Waiting for the engine status</source>
         <translation>正在等待引擎状态</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="142"/>
+        <location filename="../qml/pages/TeamPage.qml" line="186"/>
         <source>, free %1</source>
         <translation>,可用 %1</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="148"/>
+        <location filename="../qml/pages/TeamPage.qml" line="192"/>
         <source>%1 · %2 used%3</source>
         <translation>%1 · 已用 %2%3</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="181"/>
+        <location filename="../qml/pages/TeamPage.qml" line="225"/>
         <source>GT running</source>
         <translation>GT 运行中</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="183"/>
+        <location filename="../qml/pages/TeamPage.qml" line="227"/>
         <source>GT stopped</source>
         <translation>GT 已停止</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="185"/>
+        <location filename="../qml/pages/TeamPage.qml" line="229"/>
         <source>GT failed</source>
         <translation>GT 启动失败</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="187"/>
+        <location filename="../qml/pages/TeamPage.qml" line="231"/>
         <source>GT disabled</source>
         <translation>GT 已禁用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="189"/>
+        <location filename="../qml/pages/TeamPage.qml" line="233"/>
         <source>GT unknown</source>
         <translation>GT 状态未知</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="207"/>
+        <location filename="../qml/pages/TeamPage.qml" line="251"/>
         <source>enabled</source>
         <translation>已启用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="207"/>
+        <location filename="../qml/pages/TeamPage.qml" line="251"/>
         <source>disabled</source>
         <translation>已禁用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="278"/>
+        <location filename="../qml/pages/TeamPage.qml" line="322"/>
         <source>GT</source>
         <translation>GT</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="302"/>
+        <location filename="../qml/pages/TeamPage.qml" line="671"/>
         <source>GT runtime</source>
         <translation>GT 运行时</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="304"/>
+        <location filename="../qml/pages/TeamPage.qml" line="673"/>
         <source>Embedded Python team and XAU pack executor — process-global, simulated account</source>
         <translation>内嵌 Python 团队与 XAU 策略包执行器（进程级，模拟账户）</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="318"/>
+        <location filename="../qml/pages/TeamPage.qml" line="687"/>
         <source>Runtime</source>
         <translation>状态</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="338"/>
+        <location filename="../qml/pages/TeamPage.qml" line="707"/>
         <source>Stack</source>
         <translation>账户栈</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="356"/>
+        <location filename="../qml/pages/TeamPage.qml" line="725"/>
         <source>Uptime</source>
         <translation>运行时长</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="363"/>
+        <location filename="../qml/pages/TeamPage.qml" line="732"/>
         <source> s</source>
         <translation> 秒</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="376"/>
+        <location filename="../qml/pages/TeamPage.qml" line="745"/>
         <source>Team runner</source>
         <translation>团队运行器</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="393"/>
+        <location filename="../qml/pages/TeamPage.qml" line="762"/>
         <source>XAU pack</source>
         <translation>XAU 策略包</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="410"/>
+        <location filename="../qml/pages/TeamPage.qml" line="779"/>
         <source>Snapshot age</source>
         <translation>快照时长</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="417"/>
+        <location filename="../qml/pages/TeamPage.qml" line="786"/>
         <source> ms</source>
         <translation> 毫秒</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="433"/>
+        <location filename="../qml/pages/TeamPage.qml" line="802"/>
         <source>Components</source>
         <translation>组件</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="445"/>
+        <location filename="../qml/pages/TeamPage.qml" line="814"/>
         <source>alive</source>
         <translation>运行中</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="445"/>
+        <location filename="../qml/pages/TeamPage.qml" line="814"/>
         <source>down</source>
         <translation>已停止</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="464"/>
+        <location filename="../qml/pages/TeamPage.qml" line="833"/>
         <source>GT history</source>
         <translation>GT 历史</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="482"/>
+        <location filename="../qml/pages/TeamPage.qml" line="851"/>
         <source>Paper ledger</source>
         <translation>模拟账本</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="483"/>
+        <location filename="../qml/pages/TeamPage.qml" line="852"/>
         <source>Paper ledger not reported by this engine</source>
         <translation>此引擎未上报模拟账本</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="498"/>
+        <location filename="../qml/pages/TeamPage.qml" line="867"/>
         <source>Paper equity</source>
         <translation>模拟权益</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="516"/>
+        <location filename="../qml/pages/TeamPage.qml" line="885"/>
         <source>Paper cash</source>
         <translation>模拟现金</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="534"/>
+        <location filename="../qml/pages/TeamPage.qml" line="903"/>
         <source>Fees paid</source>
         <translation>已付手续费</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="552"/>
+        <location filename="../qml/pages/TeamPage.qml" line="921"/>
         <source>Team notional</source>
         <translation>团队名义价值</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="570"/>
+        <location filename="../qml/pages/TeamPage.qml" line="939"/>
         <source>Team uPnL</source>
         <translation>团队未实现盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="593"/>
+        <location filename="../qml/pages/TeamPage.qml" line="962"/>
         <source>Open positions</source>
         <translation>未平仓持仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="612"/>
+        <location filename="../qml/pages/TeamPage.qml" line="981"/>
         <source>Margin used</source>
         <translation>已用保证金</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="630"/>
+        <location filename="../qml/pages/TeamPage.qml" line="999"/>
         <source>Team capital</source>
         <translation>团队资金</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="649"/>
+        <location filename="../qml/pages/TeamPage.qml" line="1018"/>
         <source>Risk envelope</source>
         <translation>风险包络</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="656"/>
+        <location filename="../qml/pages/TeamPage.qml" line="1025"/>
         <source>DL %1 · DD %2 · Kill %3</source>
         <translation>日亏 %1 · 回撤 %2 · 熔断 %3</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="675"/>
+        <location filename="../qml/pages/TeamPage.qml" line="1044"/>
         <source>Amounts in USDT. Used compares open notional with the member budget; Free = budget − used. The risk envelope is the leader&apos;s daily-loss / peak-drawdown / kill brakes.</source>
         <translation>金额单位 USDT。已用 = 持仓名义价值对成员预算;可用 = 预算 − 已用。风险包络是组长的日亏 / 峰值回撤 / 熔断闸门。</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/TeamPage.qml" line="1071"/>
+        <source>Enable</source>
+        <translation type="unfinished">开启</translation>
     </message>
     <message>
         <source>Amounts in USDT. Used compares open notional with the member budget. Select a member name for details.</source>
         <translation type="vanished">金额单位为 USDT。“已用”比较未平仓名义与成员预算。选择成员名称查看详情。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="717"/>
+        <location filename="../qml/pages/TeamPage.qml" line="373"/>
         <source>Budget / risk</source>
         <translation>预算 / 风险</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="725"/>
+        <location filename="../qml/pages/TeamPage.qml" line="389"/>
         <source>Open</source>
         <translation>持仓</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="734"/>
+        <location filename="../qml/pages/TeamPage.qml" line="398"/>
         <source>Entries</source>
         <translation>入场次数</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="743"/>
+        <location filename="../qml/pages/TeamPage.qml" line="407"/>
         <source>Notional</source>
         <translation>名义价值</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="761"/>
+        <location filename="../qml/pages/TeamPage.qml" line="425"/>
         <source>Last entry</source>
         <translation>最近入场</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="908"/>
+        <location filename="../qml/pages/TeamPage.qml" line="634"/>
         <source>Loading team rows…</source>
         <translation>正在加载团队数据…</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="911"/>
+        <location filename="../qml/pages/TeamPage.qml" line="637"/>
         <source>Team data is unavailable</source>
         <translation>团队数据不可用</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="913"/>
+        <location filename="../qml/pages/TeamPage.qml" line="639"/>
         <source>No attributed team entries</source>
         <translation>没有可归因的团队入场</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="917"/>
+        <location filename="../qml/pages/TeamPage.qml" line="643"/>
         <source>Waiting for the first positions reply from the engine.</source>
         <translation>正在等待引擎返回首次持仓数据。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="922"/>
+        <location filename="../qml/pages/TeamPage.qml" line="648"/>
         <source>The control socket is disconnected.</source>
         <translation>控制连接已断开。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="924"/>
+        <location filename="../qml/pages/TeamPage.qml" line="650"/>
         <source>Orders tagged xau_team:&lt;member&gt;:&lt;seq&gt; appear here once the GT runtime trades.</source>
         <translation>GT 运行时交易后，带有 xau_team:&lt;member&gt;:&lt;seq&gt; 标记的订单会显示在这里。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="926"/>
+        <location filename="../qml/pages/TeamPage.qml" line="652"/>
         <source>Retry</source>
         <translation>重试</translation>
     </message>
@@ -3646,7 +3929,7 @@
         <translation type="vanished">标的</translation>
     </message>
     <message>
-        <location filename="../qml/pages/TeamPage.qml" line="93"/>
+        <location filename="../qml/pages/TeamPage.qml" line="137"/>
         <source>Leader</source>
         <translation>组长</translation>
     </message>
@@ -3713,26 +3996,27 @@
         <translation>策略</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeDetailDialog.qml" line="50"/>
+        <location filename="../qml/components/TradeDetailDialog.qml" line="56"/>
         <source>Team member</source>
         <translation>团队成员</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeDetailDialog.qml" line="51"/>
+        <location filename="../qml/components/TradeDetailDialog.qml" line="57"/>
         <source>Order ID</source>
         <translation>订单 ID</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeDetailDialog.qml" line="52"/>
+        <location filename="../qml/components/TradeDetailDialog.qml" line="58"/>
         <source>Client order ID</source>
         <translation>客户端订单 ID</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeDetailDialog.qml" line="89"/>
+        <location filename="../qml/components/TradeDetailDialog.qml" line="95"/>
         <source>Close</source>
         <translation>关闭</translation>
     </message>
     <message>
+        <location filename="../qml/components/TradeDetailDialog.qml" line="54"/>
         <source>Manual order</source>
         <translation>手动单</translation>
     </message>
@@ -3740,34 +4024,34 @@
 <context>
     <name>TradeHistoryDialog</name>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="25"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="26"/>
         <source>%1 · CFD trade history</source>
         <translation>%1 · CFD 交易历史</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="291"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="493"/>
         <source>history</source>
         <translation>历史</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="304"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="521"/>
         <source>Round trips</source>
         <translation>回合数</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="176"/>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="310"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="289"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="548"/>
         <source>Net PnL</source>
         <translation>净盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="184"/>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="319"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="297"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="575"/>
         <source>Fees</source>
         <translation>手续费</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="327"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="602"/>
         <source>Win rate</source>
         <translation>胜率</translation>
     </message>
@@ -3776,47 +4060,47 @@
         <translation type="vanished">时间</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="172"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="285"/>
         <source>Side</source>
         <translation>方向</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="174"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="287"/>
         <source>Status</source>
         <translation>状态</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="138"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="239"/>
         <source>Buy</source>
         <translation>买入</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="141"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="242"/>
         <source>Sell</source>
         <translation>卖出</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="208"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="387"/>
         <source>Open</source>
         <translation>未平仓</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="208"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="387"/>
         <source>Closed</source>
         <translation>已平仓</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="182"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="295"/>
         <source>Qty</source>
         <translation>数量</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="178"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="291"/>
         <source>Entry</source>
         <translation>开仓价</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="180"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="293"/>
         <source>Exit</source>
         <translation>平仓价</translation>
     </message>
@@ -3825,51 +4109,78 @@
         <translation type="vanished">盈亏</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="186"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="304"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="472"/>
         <source>Strategy</source>
         <translation>策略</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="168"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="281"/>
         <source>Open time</source>
         <translation>开仓时间</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="170"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="283"/>
         <source>Close time</source>
         <translation>平仓时间</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="477"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="302"/>
+        <source>MFE / MAE</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="481"/>
+        <source>All strategies</source>
+        <translation type="unfinished">全部策略</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="803"/>
+        <source>%1 trips · net %2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="877"/>
         <source>Loading trade history…</source>
         <translation>正在加载交易历史…</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="478"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="879"/>
+        <source>No CFD trades for %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="881"/>
         <source>No CFD trades recorded</source>
         <translation>暂无 CFD 成交记录</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="491"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="894"/>
         <source>Refresh</source>
         <translation>刷新</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="496"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="899"/>
         <source>Load older</source>
         <translation>加载更早</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="504"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="905"/>
+        <source>Daily P&amp;L</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="913"/>
         <source>Close</source>
         <translation>关闭</translation>
     </message>
     <message>
-        <location filename="../qml/components/TradeHistoryDialog.qml" line="21"/>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="22"/>
         <source>LIVE</source>
         <translation>实盘</translation>
     </message>
     <message>
+        <location filename="../qml/components/TradeHistoryDialog.qml" line="264"/>
         <source>Manual order</source>
         <translation>手动单</translation>
     </message>
@@ -3890,62 +4201,78 @@
     </message>
     <message>
         <location filename="../src/account/AccountService.cpp" line="158"/>
+        <location filename="../src/account/AccountService.cpp" line="215"/>
         <location filename="../src/account/AccountService.cpp" line="158"/>
+        <location filename="../src/account/AccountService.cpp" line="215"/>
         <source>Password must be at least %1 characters.</source>
         <translation>密码至少需要 %1 个字符。</translation>
     </message>
     <message>
         <location filename="../tests/tst_translator.cpp" line="87"/>
         <location filename="../src/account/AccountService.cpp" line="164"/>
+        <location filename="../src/account/AccountService.cpp" line="221"/>
         <location filename="../src/account/AccountService.cpp" line="164"/>
+        <location filename="../src/account/AccountService.cpp" line="221"/>
         <source>The two passwords do not match.</source>
         <translation>两次输入的密码不一致。</translation>
     </message>
     <message>
-        <location filename="../src/account/AccountService.cpp" line="204"/>
-        <location filename="../src/account/AccountService.cpp" line="204"/>
+        <location filename="../src/account/AccountService.cpp" line="207"/>
+        <location filename="../src/account/AccountService.cpp" line="207"/>
+        <source>Unlock the vault before changing its password.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../src/account/AccountService.cpp" line="235"/>
+        <location filename="../src/account/AccountService.cpp" line="235"/>
+        <source>Wrong current password.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../src/account/AccountService.cpp" line="262"/>
+        <location filename="../src/account/AccountService.cpp" line="262"/>
         <source>No local account exists yet.</source>
         <translation>尚未创建本地账户。</translation>
     </message>
     <message>
-        <location filename="../src/account/AccountService.cpp" line="225"/>
-        <location filename="../src/account/AccountService.cpp" line="225"/>
+        <location filename="../src/account/AccountService.cpp" line="283"/>
+        <location filename="../src/account/AccountService.cpp" line="283"/>
         <source>Wrong account name for this vault.</source>
         <translation>账户名与该档案库不匹配。</translation>
     </message>
     <message>
-        <location filename="../src/account/AccountService.cpp" line="260"/>
-        <location filename="../src/account/AccountService.cpp" line="260"/>
+        <location filename="../src/account/AccountService.cpp" line="318"/>
+        <location filename="../src/account/AccountService.cpp" line="318"/>
         <source>Unlock the local account first.</source>
         <translation>请先解锁本地账户。</translation>
     </message>
     <message>
-        <location filename="../src/account/AccountService.cpp" line="268"/>
-        <location filename="../src/account/AccountService.cpp" line="268"/>
+        <location filename="../src/account/AccountService.cpp" line="326"/>
+        <location filename="../src/account/AccountService.cpp" line="326"/>
         <source>Network must be mainnet or testnet.</source>
         <translation>网络必须是主网或测试网。</translation>
     </message>
     <message>
-        <location filename="../src/account/AccountService.cpp" line="275"/>
-        <location filename="../src/account/AccountService.cpp" line="275"/>
+        <location filename="../src/account/AccountService.cpp" line="333"/>
+        <location filename="../src/account/AccountService.cpp" line="333"/>
         <source>Market must be spot, futures or cfd.</source>
         <translation>市场必须是现货、期货或 CFD。</translation>
     </message>
     <message>
-        <location filename="../src/account/AccountService.cpp" line="281"/>
-        <location filename="../src/account/AccountService.cpp" line="281"/>
+        <location filename="../src/account/AccountService.cpp" line="339"/>
+        <location filename="../src/account/AccountService.cpp" line="339"/>
         <source>API key and secret are required.</source>
         <translation>必须填写 API 密钥与私钥。</translation>
     </message>
     <message>
-        <location filename="../src/account/AccountService.cpp" line="292"/>
-        <location filename="../src/account/AccountService.cpp" line="292"/>
+        <location filename="../src/account/AccountService.cpp" line="350"/>
+        <location filename="../src/account/AccountService.cpp" line="350"/>
         <source>Enter at least one watch symbol, e.g. XAUUSD.</source>
         <translation>请至少输入一个观察交易对，例如 XAUUSD。</translation>
     </message>
     <message>
-        <location filename="../src/account/AccountService.cpp" line="293"/>
-        <location filename="../src/account/AccountService.cpp" line="293"/>
+        <location filename="../src/account/AccountService.cpp" line="351"/>
+        <location filename="../src/account/AccountService.cpp" line="351"/>
         <source>Enter at least one watch symbol, e.g. BTC_USDT.</source>
         <translation>请至少填写一个自选交易对，例如 BTC_USDT。</translation>
     </message>
@@ -3953,19 +4280,22 @@
 <context>
     <name>pulse::client::EngineController</name>
     <message>
-        <location filename="../src/engine/EngineController.cpp" line="1186"/>
-        <location filename="../src/engine/EngineController.cpp" line="1186"/>
+        <location filename="../src/engine/EngineController.cpp" line="1532"/>
+        <location filename="../src/engine/EngineController.cpp" line="1532"/>
         <source>Leader: capital allocation, conflict arbitration and team-level risk; does not trade.</source>
         <translation>组长:资金分配、同品种冲突仲裁与团队级风控;不交易。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineController.cpp" line="1191"/>
-        <location filename="../src/engine/EngineController.cpp" line="1191"/>
+        <location filename="../src/engine/EngineController.cpp" line="1537"/>
+        <location filename="../src/engine/EngineController.cpp" line="1537"/>
         <source>The leader owns the team budget, arbitrates same-symbol conflicts, enforces the daily-loss, peak-drawdown and kill brakes, and attributes every fill to a member. It never places an order of its own.</source>
         <translation>组长管理团队预算、仲裁同品种冲突、执行日亏/峰值回撤/熔断闸门,并把每笔成交归因到成员;它从不自己下单。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineController.cpp" line="979"/>
+        <location filename="../tests/tst_enginecontroller.cpp" line="300"/>
+        <location filename="../src/engine/EngineController.cpp" line="1019"/>
+        <location filename="../tests/tst_translator.cpp" line="250"/>
+        <location filename="../src/engine/EngineController.cpp" line="1019"/>
         <source>SIM mirror</source>
         <translation>模拟镜像</translation>
     </message>
@@ -3973,102 +4303,102 @@
 <context>
     <name>pulse::client::EngineLauncher</name>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="592"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="592"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="616"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="616"/>
         <source>The engine is already running.</source>
         <translation>引擎已在运行。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="598"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="598"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="622"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="622"/>
         <source>Invalid control port.</source>
         <translation>控制端口无效。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="611"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="789"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="611"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="789"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="635"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="813"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="635"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="813"/>
         <source>The in-process engine is already running (live or paper).</source>
         <translation>进程内引擎已在运行(实盘或模拟)。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="620"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="862"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="620"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="862"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="644"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="886"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="644"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="886"/>
         <source>Engine binary not found. Set PULSE_ENGINE_BIN or build apps/pulsetrader.</source>
         <translation>找不到引擎可执行文件。请设置 PULSE_ENGINE_BIN 或构建 apps/pulsetrader。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="646"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="646"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="670"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="670"/>
         <source>Cannot write the engine config: </source>
         <translation>无法写入引擎配置：</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="679"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="679"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="703"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="703"/>
         <source>The in-process engine exited (code %1). See the client log.</source>
         <translation>进程内引擎已退出（代码 %1）。请查看客户端日志。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="689"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="689"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="713"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="713"/>
         <source>The in-process engine failed to start.</source>
         <translation>进程内引擎启动失败。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="749"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="749"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="773"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="773"/>
         <source>The engine failed to start: </source>
         <translation>引擎启动失败：</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="777"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="777"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="801"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="801"/>
         <source>The paper engine is already running.</source>
         <translation>模拟引擎已在运行。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="799"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="799"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="823"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="823"/>
         <source>Cannot locate the repository root for the paper profile.</source>
         <translation>无法定位模拟配置所需的仓库根目录。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="812"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="812"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="836"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="836"/>
         <source>Cannot write the paper engine config: </source>
         <translation>无法写入模拟引擎配置:</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="833"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="833"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="857"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="857"/>
         <source>The in-process paper engine exited (code %1). See the client log.</source>
         <translation>进程内模拟引擎已退出(代码 %1)。请查看客户端日志。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="840"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="840"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="864"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="864"/>
         <source>The in-process paper engine failed to start.</source>
         <translation>进程内模拟引擎启动失败。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="902"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="902"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="926"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="926"/>
         <source>trading.paper.toml not found; start the paper engine with ./run.sh paper.</source>
         <translation>未找到 trading.paper.toml；请用 ./run.sh paper 启动模拟引擎。</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="946"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="946"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="970"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="970"/>
         <source>The paper engine failed to start: </source>
         <translation>模拟引擎启动失败：</translation>
     </message>
     <message>
-        <location filename="../src/engine/EngineLauncher.cpp" line="1016"/>
-        <location filename="../src/engine/EngineLauncher.cpp" line="1016"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="1040"/>
+        <location filename="../src/engine/EngineLauncher.cpp" line="1040"/>
         <source>The engine exited (code %1). See the runtime log.</source>
         <translation>引擎已退出（代码 %1）。请查看运行日志。</translation>
     </message>
@@ -4076,27 +4406,46 @@
 <context>
     <name>pulse::client::PackControl</name>
     <message>
-        <location filename="../src/pack/PackControl.cpp" line="107"/>
+        <location filename="../src/pack/PackControl.cpp" line="138"/>
+        <location filename="../src/pack/PackControl.cpp" line="138"/>
+        <source>Invalid mirror mode for %1: %2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../src/pack/PackControl.cpp" line="185"/>
+        <location filename="../src/pack/PackControl.cpp" line="288"/>
+        <location filename="../src/pack/PackControl.cpp" line="185"/>
+        <location filename="../src/pack/PackControl.cpp" line="288"/>
         <source>Cannot read %1: %2</source>
         <translation>无法读取 %1：%2</translation>
     </message>
     <message>
-        <location filename="../src/pack/PackControl.cpp" line="115"/>
+        <location filename="../src/pack/PackControl.cpp" line="193"/>
+        <location filename="../src/pack/PackControl.cpp" line="193"/>
         <source>%1 is not a JSON object</source>
         <translation>%1 不是 JSON 对象</translation>
     </message>
     <message>
-        <location filename="../src/pack/PackControl.cpp" line="141"/>
+        <location filename="../src/pack/PackControl.cpp" line="351"/>
+        <location filename="../src/pack/PackControl.cpp" line="351"/>
         <source>Cannot create %1</source>
         <translation>无法创建 %1</translation>
     </message>
     <message>
-        <location filename="../src/pack/PackControl.cpp" line="159"/>
+        <location filename="../src/pack/PackControl.cpp" line="364"/>
+        <location filename="../src/pack/PackControl.cpp" line="364"/>
+        <source>Cannot lock %1 for writing</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../src/pack/PackControl.cpp" line="374"/>
+        <location filename="../src/pack/PackControl.cpp" line="374"/>
         <source>Cannot write %1: %2</source>
         <translation>无法写入 %1：%2</translation>
     </message>
     <message>
-        <location filename="../src/pack/PackControl.cpp" line="167"/>
+        <location filename="../src/pack/PackControl.cpp" line="382"/>
+        <location filename="../src/pack/PackControl.cpp" line="382"/>
         <source>Cannot replace %1: %2</source>
         <translation>无法替换 %1：%2</translation>
     </message>
