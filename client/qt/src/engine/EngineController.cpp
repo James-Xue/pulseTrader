@@ -62,6 +62,9 @@ constexpr int kOrdersTimeoutMs = 30000;
 /// A CFD close is a synchronous exchange POST; 30 s matches the orders poll
 /// and leaves room for the REST socket's queue behind a slow account call.
 constexpr int kClosePositionTimeoutMs = 30000;
+/// set_external_orders is a pure in-memory flag flip on the engine side, so a
+/// short budget is enough; a timeout means the control socket is wedged.
+constexpr int kSetExternalOrdersTimeoutMs = 5000;
 constexpr int kSignalsTimeoutMs = 10000;
 constexpr int kAccountTimeoutMs = 120000;
 constexpr int kMarketTimeoutMs = 15000;
@@ -327,6 +330,7 @@ void EngineController::disconnectFromEngine()
     // explicitly, otherwise the dashboard's Close buttons would stay disabled
     // forever while the controller believes a request is still outstanding.
     const bool closing = isInFlight(PollKind::ClosePosition);
+    const bool gateWrite = isInFlight(PollKind::SetExternalOrders);
     m_inFlight.clear();
     m_paramsRequests.clear();
     if (closing)
@@ -335,6 +339,11 @@ void EngineController::disconnectFromEngine()
             false,
             QStringLiteral("Disconnected before the close was confirmed."));
         emit closePositionInFlightChanged();
+    }
+    if (gateWrite)
+    {
+        m_externalOrdersInFlight = false;
+        emit externalOrdersInFlightChanged();
     }
 }
 
@@ -557,6 +566,37 @@ void EngineController::closePosition(const QString& positionId, double quantity)
         m_rest->call(methods::kClosePosition, params, kClosePositionTimeoutMs);
     m_inFlight.insert(id, PollKind::ClosePosition);
     emit closePositionInFlightChanged();
+}
+
+void EngineController::setExternalOrdersEnabled(bool enabled)
+{
+    // 1. The gate lives on the engine; without a ready fast socket there is
+    //    nothing to write to. The property keeps its last known value, so the
+    //    dashboard switch falls back to what the engine last reported.
+    if (RpcClient::State::Ready != m_fast->state())
+    {
+        emit errorOccurred(
+            QStringLiteral("External orders: the control socket is not connected."));
+        return;
+    }
+
+    // 2. One write at a time. The dashboard disables the switch while this is
+    //    true, so a double click cannot race two opposite requests and leave
+    //    the property chasing replies out of order.
+    if (isInFlight(PollKind::SetExternalOrders))
+    {
+        return;
+    }
+
+    // 3. The reply carries the engine's authoritative post-write value; the
+    //    property is updated from it (see handleSuccess), never optimistically.
+    QJsonObject params;
+    params[QStringLiteral("enabled")] = enabled;
+    const qint64 id = m_fast->call(methods::kSetExternalOrders, params,
+                                   kSetExternalOrdersTimeoutMs);
+    m_inFlight.insert(id, PollKind::SetExternalOrders);
+    m_externalOrdersInFlight = true;
+    emit externalOrdersInFlightChanged();
 }
 
 void EngineController::pollSignals()
@@ -1213,6 +1253,11 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
                             .toObject()
                             .toVariantMap();
         m_tradingHalted = result.value(QStringLiteral("trading_halted")).toBool();
+        // The gate is a plain boolean on every engine build that serves
+        // get_status; the default keeps an older engine's absent field at the
+        // fail-safe value (disabled) instead of inventing an enabled one.
+        m_externalOrdersEnabled =
+            result.value(QStringLiteral("external_orders_enabled")).toBool(false);
         m_activeMarket = result.value(QStringLiteral("active_market")).toString();
         m_openPositions = result.value(QStringLiteral("open_positions")).toInt();
         m_strategiesRunning = result.value(QStringLiteral("strategies_running")).toInt();
@@ -1354,6 +1399,20 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         // disappear and the close fill appear immediately.
         pollPositions();
         pollOrders();
+        break;
+    }
+    case PollKind::SetExternalOrders:
+    {
+        // The engine answers with the authoritative flag value. Taking it
+        // from the reply (instead of assuming the requested one) keeps the
+        // dashboard switch exactly in step with what the engine enforces,
+        // even if a future engine normalises the request.
+        m_externalOrdersInFlight = false;
+        m_externalOrdersEnabled = result
+            .value(QStringLiteral("external_orders_enabled"))
+            .toBool(m_externalOrdersEnabled);
+        emit externalOrdersInFlightChanged();
+        emit statusChanged();
         break;
     }
     case PollKind::Orders:
@@ -1936,6 +1995,17 @@ void EngineController::handleFailure(PollKind kind, const RpcError& error)
         emit closePositionInFlightChanged();
         emit closePositionFinished(false, error.toString());
     }
+
+    // The gate write has no dedicated outcome signal: the switch re-reads its
+    // state from the property, so emit statusChanged to snap it back to the
+    // last value the engine confirmed. The error itself is already in
+    // lastError through the per-kind bookkeeping above.
+    if (PollKind::SetExternalOrders == kind)
+    {
+        m_externalOrdersInFlight = false;
+        emit externalOrdersInFlightChanged();
+        emit statusChanged();
+    }
 }
 
 void EngineController::markFresh(PollKind kind)
@@ -2090,6 +2160,7 @@ void EngineController::onConnectionStateChanged()
         // A pending close is reported to the dashboard for the same reason:
         // without it the Close buttons would never leave their disabled state.
         const bool closing = isInFlight(PollKind::ClosePosition);
+        const bool gateWrite = isInFlight(PollKind::SetExternalOrders);
         m_inFlight.clear();
         m_paramsRequests.clear();
         if (closing)
@@ -2099,6 +2170,11 @@ void EngineController::onConnectionStateChanged()
                 QStringLiteral(
                     "The control socket disconnected before the close was confirmed."));
             emit closePositionInFlightChanged();
+        }
+        if (gateWrite)
+        {
+            m_externalOrdersInFlight = false;
+            emit externalOrdersInFlightChanged();
         }
     }
 }

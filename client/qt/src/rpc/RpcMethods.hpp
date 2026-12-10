@@ -35,4 +35,11 @@ inline const QString kGetGtStatus = QStringLiteral("get_gt_status");
 /// answers synchronously, so the row disappears on the immediate re-poll.
 inline const QString kClosePosition = QStringLiteral("close_position");
 
+/// Write method: arm or kill the engine's independent external-order gate
+/// (`[control] external_orders_enabled`). While false the engine refuses
+/// caller-authoritative opens — the path the GT runtime and the sim→real
+/// mirror use — at the top of open_order, before risk and before the
+/// idempotency cache. The reply carries the authoritative new value.
+inline const QString kSetExternalOrders = QStringLiteral("set_external_orders");
+
 } // namespace pulse::client::methods

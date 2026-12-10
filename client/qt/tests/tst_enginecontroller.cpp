@@ -39,6 +39,7 @@ private slots:
     void historyPaginationAppendsOlderRows();
     void freshnessAndPerKindErrors();
     void closePositionSendsFullClose();
+    void externalOrdersGateRoundTrip();
     void dailyPnlRollup();
     void autoConnectCanBeDisabled();
 
@@ -60,7 +61,8 @@ void TestEngineController::initTestCase()
 
 /// Build the reply payload for one request. Returns false when the method is
 /// unknown, which the test treats as a server bug rather than a client one.
-static bool resultFor(const QJsonObject& request, QJsonValue& result)
+static bool resultFor(const QJsonObject& request, QJsonValue& result,
+                      bool externalOrders = false)
 {
     const QString method = request.value(QStringLiteral("method")).toString();
 
@@ -71,6 +73,7 @@ static bool resultFor(const QJsonObject& request, QJsonValue& result)
         status[QStringLiteral("uptime_sec")] = 1;
         status[QStringLiteral("network")] = QStringLiteral("test");
         status[QStringLiteral("trading_halted")] = false;
+        status[QStringLiteral("external_orders_enabled")] = externalOrders;
         status[QStringLiteral("active_market")] = QStringLiteral("cfd");
         status[QStringLiteral("symbols")] = QJsonArray{ QStringLiteral("XAUUSD") };
         status[QStringLiteral("open_positions")] = 0;
@@ -1205,6 +1208,144 @@ void TestEngineController::closePositionSendsFullClose()
     QVERIFY(spy.last().at(1).toString().contains(
         QStringLiteral("position not found")));
     QVERIFY(!controller.closePositionInFlight());
+
+    controller.disconnectFromEngine();
+}
+
+void TestEngineController::externalOrdersGateRoundTrip()
+{
+    // 1. Scripted control socket. get_status reports the mutable `gate`, and
+    //    set_external_orders records the request and flips it, so the
+    //    controller must take the value from the engine reply rather than
+    //    assume the one it asked for.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    bool gate = false;
+    bool failGate = false;
+    QList<QJsonObject> gateRequests;
+    QHash<QTcpSocket*, QByteArray> buffers;
+    QObject context;
+    connect(&server, &QTcpServer::newConnection, &context,
+            [&server, &buffers, &context, &gate, &failGate, &gateRequests]()
+    {
+        while (server.hasPendingConnections())
+        {
+            QTcpSocket* peer = server.nextPendingConnection();
+            buffers.insert(peer, QByteArray{});
+            connect(peer, &QTcpSocket::readyRead, &context,
+                    [peer, &buffers, &gate, &failGate, &gateRequests]()
+            {
+                QByteArray& buffer = buffers[peer];
+                buffer.append(peer->readAll());
+
+                int newline = buffer.indexOf('\n');
+                while (newline >= 0)
+                {
+                    const QByteArray line = buffer.left(newline);
+                    buffer.remove(0, newline + 1);
+                    newline = buffer.indexOf('\n');
+                    if (line.trimmed().isEmpty())
+                    {
+                        continue;
+                    }
+
+                    const QJsonObject request =
+                        QJsonDocument::fromJson(line).object();
+                    const QString method =
+                        request.value(QStringLiteral("method")).toString();
+                    QJsonObject reply;
+                    reply[QStringLiteral("jsonrpc")] = QStringLiteral("2.0");
+                    reply[QStringLiteral("id")] =
+                        request.value(QStringLiteral("id"));
+
+                    if (QStringLiteral("set_external_orders") == method)
+                    {
+                        gateRequests.append(request);
+                        if (failGate)
+                        {
+                            reply[QStringLiteral("error")] = QJsonObject{
+                                { QStringLiteral("code"), -32000 },
+                                { QStringLiteral("message"),
+                                  QStringLiteral("set_external_orders: engine "
+                                                 "rejected the write") },
+                            };
+                        }
+                        else
+                        {
+                            gate = request.value(QStringLiteral("params"))
+                                       .toObject()
+                                       .value(QStringLiteral("enabled"))
+                                       .toBool();
+                            reply[QStringLiteral("result")] = QJsonObject{
+                                { QStringLiteral("external_orders_enabled"),
+                                  gate },
+                            };
+                        }
+                    }
+                    else
+                    {
+                        QJsonValue result;
+                        if (resultFor(request, result, gate))
+                        {
+                            reply[QStringLiteral("result")] = result;
+                        }
+                        else
+                        {
+                            reply[QStringLiteral("error")] = QJsonObject{
+                                { QStringLiteral("code"), -32601 },
+                                { QStringLiteral("message"),
+                                  QStringLiteral("method not found: ") + method },
+                            };
+                        }
+                    }
+                    peer->write(QJsonDocument(reply).toJson(
+                                    QJsonDocument::Compact) + '\n');
+                    peer->flush();
+                }
+            });
+        }
+    });
+
+    EngineController controller;
+    controller.connectToEngine(QStringLiteral("127.0.0.1"), server.serverPort(),
+                               false, QString());
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastStatusMs() > 0, 5000);
+
+    // 2. The status poll seeds the property; the gate starts closed.
+    QVERIFY(!controller.externalOrdersEnabled());
+    QSignalSpy inFlight(&controller,
+                        &EngineController::externalOrdersInFlightChanged);
+
+    // 3. Enabling writes exactly {enabled:true}; the property follows the
+    //    engine's reply, and the in-flight flag brackets the request.
+    controller.setExternalOrdersEnabled(true);
+    QVERIFY(controller.externalOrdersInFlight());
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.externalOrdersInFlight(), 5000);
+    QCOMPARE(gateRequests.size(), 1);
+    QCOMPARE(gateRequests.first()
+                 .value(QStringLiteral("params")).toObject()
+                 .value(QStringLiteral("enabled")).toBool(),
+             true);
+    QVERIFY(controller.externalOrdersEnabled());
+    QVERIFY(inFlight.count() >= 2);
+
+    // 4. A rejected write leaves the property at the engine's last confirmed
+    //    value, clears the in-flight flag and surfaces the error.
+    failGate = true;
+    controller.setExternalOrdersEnabled(false);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.externalOrdersInFlight(), 5000);
+    QCOMPARE(gateRequests.size(), 2);
+    QVERIFY(controller.externalOrdersEnabled());
+    QVERIFY(controller.lastError().contains(
+        QStringLiteral("engine rejected the write")));
+
+    // 5. Disabling round-trips once the engine accepts writes again.
+    failGate = false;
+    controller.setExternalOrdersEnabled(false);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.externalOrdersInFlight(), 5000);
+    QCOMPARE(gateRequests.size(), 3);
+    QTRY_VERIFY_WITH_TIMEOUT(!controller.externalOrdersEnabled(), 5000);
 
     controller.disconnectFromEngine();
 }

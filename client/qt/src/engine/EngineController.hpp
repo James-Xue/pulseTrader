@@ -104,6 +104,20 @@ class EngineController : public QObject
     /// be submitted twice while the engine is still closing it.
     Q_PROPERTY(bool closePositionInFlight READ closePositionInFlight
                NOTIFY closePositionInFlightChanged)
+    /// Engine-side external-order gate (`get_status.external_orders_enabled`).
+    /// While false the engine rejects caller-authoritative opens — the path the
+    /// GT runtime and the sim→real mirror use — so a mirror switch can look
+    /// armed while every real order is refused. The dashboard renders this as
+    /// the "External orders" switch. Engine-sized orders (REPL/MCP/UI) and
+    /// reduce-only closes stay live either way. False until the first status
+    /// reply, which matches the engine's own fail-safe default.
+    Q_PROPERTY(bool externalOrdersEnabled READ externalOrdersEnabled
+               NOTIFY statusChanged)
+    /// True while a `set_external_orders` request is outstanding. The
+    /// dashboard switch disables itself during that window so two opposite
+    /// clicks cannot race on the wire.
+    Q_PROPERTY(bool externalOrdersInFlight READ externalOrdersInFlight
+               NOTIFY externalOrdersInFlightChanged)
     Q_PROPERTY(int strategiesRunning READ strategiesRunning NOTIFY statusChanged)
     Q_PROPERTY(int strategiesTotal READ strategiesTotal NOTIFY statusChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
@@ -223,6 +237,16 @@ public:
     Q_INVOKABLE void closePosition(const QString& positionId,
                                    double quantity = 0.0);
 
+    /// Arm or kill the engine's independent external-order gate
+    /// (`set_external_orders`). Enabling lets external runtimes — notably the
+    /// GT runtime's sim→real mirror — place REAL caller-authoritative orders;
+    /// disabling kills that path without an engine restart. The property
+    /// follows the engine's reply (or the next get_status poll), never an
+    /// optimistic local guess, so the switch cannot claim a state the engine
+    /// rejected. Engine-sized manual orders and closes are unaffected either
+    /// way.
+    Q_INVOKABLE void setExternalOrdersEnabled(bool enabled);
+
     Q_INVOKABLE void setPollingEnabled(bool enabled);
     Q_INVOKABLE void fetchMarket(const QString& symbol);
 
@@ -320,6 +344,8 @@ public:
     {
         return isInFlight(PollKind::ClosePosition);
     }
+    [[nodiscard]] bool externalOrdersEnabled() const { return m_externalOrdersEnabled; }
+    [[nodiscard]] bool externalOrdersInFlight() const { return m_externalOrdersInFlight; }
     [[nodiscard]] int strategiesRunning() const { return m_strategiesRunning; }
     [[nodiscard]] int strategiesTotal() const { return m_strategiesTotal; }
     [[nodiscard]] QString lastError() const { return m_lastError; }
@@ -417,6 +443,10 @@ signals:
     void closePositionFinished(bool ok, const QString& message);
     /// Fires when a close_position request starts or stops being in flight.
     void closePositionInFlightChanged();
+    /// Fires when a set_external_orders request starts or stops being in
+    /// flight. Its outcome is reflected by statusChanged (the property) plus
+    /// errorOccurred on failure.
+    void externalOrdersInFlightChanged();
     void lastErrorChanged();
     void endpointChanged();
     void signalAggregateChanged();
@@ -456,6 +486,9 @@ private:
         /// One-shot write: close_position. Not a poll, but the reply uses the
         /// same id -> kind routing table.
         ClosePosition,
+        /// One-shot write: set_external_orders. Routed through the same table
+        /// so its reply, timeout or transport failure reaches the switch.
+        SetExternalOrders,
     };
 
     void startPolling();
@@ -574,6 +607,11 @@ private:
     /// file is absent (the page then shows only attributed traders).
     QVariantList m_teamRoster;
     bool m_tradingHalted = false;
+    /// Mirror of `get_status.external_orders_enabled` (see the property doc).
+    /// Written only from an engine reply, never from the UI's click.
+    bool m_externalOrdersEnabled = false;
+    /// Outstanding set_external_orders write; also reflected by isInFlight().
+    bool m_externalOrdersInFlight = false;
     QString m_activeMarket;
     QStringList m_symbols;
     int m_openPositions = 0;

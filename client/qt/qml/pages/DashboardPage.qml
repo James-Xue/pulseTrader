@@ -103,6 +103,21 @@ Flickable {
         }
     }
 
+    /// The engine's external-order gate is the master switch behind both
+    /// mirror modes: while it is OFF the engine rejects every
+    /// caller-authoritative open at the top of open_order, so "Sync real" and
+    /// "Reverse" look armed while nothing reaches the exchange (2026-12-10:
+    /// a mirror open was refused this way). Enabling it places real orders, so
+    /// it is confirmed first; disabling is immediate and always allowed.
+    function onExternalOrdersToggled(checked) {
+        if (checked) {
+            externalOrdersBox.checked = false
+            externalOrdersConfirm.open()
+        } else if (root.liveController) {
+            root.liveController.setExternalOrdersEnabled(false)
+        }
+    }
+
     /// The LIVE and SIM cards are two independent controllers, each with its
     /// own timers started when its sockets became ready. Phase-lock them once
     /// both are Ready (and whenever polling is re-enabled) so both accounts
@@ -253,11 +268,28 @@ Flickable {
                 onToggled: root.onReverseToggled(checked)
             }
 
+            // The master gate: written to the LIVE engine through
+            // set_external_orders, not to the pack's control file. Disabled
+            // until the live controller is ready, and during a pending write.
+            MacCheckBox {
+                id: externalOrdersBox
+                text: qsTr("External orders")
+                font.pixelSize: Style.fontSizeSmall
+                enabled: root.liveController
+                         && root.liveController.connectionState === EngineController.Ready
+                         && !root.liveController.externalOrdersInFlight
+                onToggled: root.onExternalOrdersToggled(checked)
+            }
+
             Item { Layout.fillWidth: true }
 
+            // Both mirror modes are inert while the engine's gate is closed;
+            // say so instead of promising real orders that will be refused.
             SelectableText {
                 visible: pack.syncReal || pack.reverse
-                text: qsTr("Real orders will be placed")
+                text: root.liveController && root.liveController.externalOrdersEnabled
+                      ? qsTr("Real orders will be placed")
+                      : qsTr("External orders are OFF — mirror opens will be rejected")
                 color: Style.danger
                 font.pixelSize: Style.fontSizeSmall
             }
@@ -631,6 +663,18 @@ Flickable {
         target: root.liveController
         function onConnectionStateChanged() { root.alignAccountPolling() }
         function onPollingEnabledChanged() { root.alignAccountPolling() }
+        // The gate switch mirrors the engine, not the click. Skip the sync
+        // while a write is in flight so a status poll that still carries the
+        // old value cannot flip the box back under the operator's finger;
+        // the reply (success or failure) emits statusChanged once the write
+        // is no longer in flight.
+        function onStatusChanged() {
+            if (root.liveController
+                && !root.liveController.externalOrdersInFlight) {
+                externalOrdersBox.checked =
+                    root.liveController.externalOrdersEnabled
+            }
+        }
     }
 
     Connections {
@@ -642,6 +686,9 @@ Flickable {
     Component.onCompleted: {
         reverseBox.checked = pack.reverse
         syncRealBox.checked = pack.syncReal
+        externalOrdersBox.checked = root.liveController
+                                    ? root.liveController.externalOrdersEnabled
+                                    : false
         root.alignAccountPolling()
     }
 
@@ -674,6 +721,27 @@ Flickable {
         onConfirmed: {
             pack.syncReal = false
             pack.reverse = true
+        }
+    }
+
+    /// Engine-side master gate for caller-authoritative orders. Separate from
+    /// the pack's control file: those switches choose the mirror direction,
+    /// this one decides whether the engine will execute ANY external open. It
+    /// resets to OFF whenever the engine restarts.
+    ConfirmDialog {
+        id: externalOrdersConfirm
+        title: qsTr("Enable external orders?")
+        message: qsTr("Allow caller-sized external orders on the real account "
+                      + "(8081): the GT runtime and the simulated-account "
+                      + "mirror will place REAL orders. Manual engine-sized "
+                      + "orders and position closes keep working either way.")
+        confirmText: qsTr("Enable")
+        destructive: true
+
+        onConfirmed: {
+            if (root.liveController) {
+                root.liveController.setExternalOrdersEnabled(true)
+            }
         }
     }
 }

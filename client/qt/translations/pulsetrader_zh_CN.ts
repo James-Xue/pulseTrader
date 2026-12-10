@@ -201,6 +201,22 @@
         <translation>将产生真实订单</translation>
     </message>
     <message>
+        <source>External orders</source>
+        <translation>外部下单</translation>
+    </message>
+    <message>
+        <source>External orders are OFF — mirror opens will be rejected</source>
+        <translation>外部下单已关闭——镜像开仓将被拒绝</translation>
+    </message>
+    <message>
+        <source>Enable external orders?</source>
+        <translation>开启外部下单？</translation>
+    </message>
+    <message>
+        <source>Allow caller-sized external orders on the real account (8081): the GT runtime and the simulated-account mirror will place REAL orders. Manual engine-sized orders and position closes keep working either way.</source>
+        <translation>允许真实账户（8081）接受调用方自定义手数的外部订单：GT 运行时与模拟账户镜像将下真实订单。手动按引擎手数下的订单与平仓不受影响。</translation>
+    </message>
+    <message>
         <location filename="../qml/pages/DashboardPage.qml" line="389"/>
         <source>Enable real-account sync?</source>
         <translation>开启真实账户同步？</translation>
