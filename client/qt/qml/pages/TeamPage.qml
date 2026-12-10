@@ -521,7 +521,17 @@ ColumnLayout {
                             id: syncMirrorBox
                             text: qsTr("Sync")
                             font.pixelSize: Style.fontSizeSmall
-                            onToggled: root.requestMemberMode(modelData, "sync", checked)
+                            onToggled: {
+                                root.requestMemberMode(modelData, "sync", checked)
+                                if (checked) {
+                                    // The dialog is the only commit point:
+                                    // revert the click, otherwise the other
+                                    // direction's box stays checked beside
+                                    // this one while the dialog is open and a
+                                    // cancelled dialog leaves this box lying.
+                                    syncMirrorBox.checked = false
+                                }
+                            }
 
                             // The boxes mirror the control file, not the
                             // click: an explicit member entry wins, otherwise
@@ -541,7 +551,12 @@ ColumnLayout {
                             id: reverseMirrorBox
                             text: qsTr("Reverse")
                             font.pixelSize: Style.fontSizeSmall
-                            onToggled: root.requestMemberMode(modelData, "reverse", checked)
+                            onToggled: {
+                                root.requestMemberMode(modelData, "reverse", checked)
+                                if (checked) {
+                                    reverseMirrorBox.checked = false
+                                }
+                            }
 
                             Binding {
                                 target: reverseMirrorBox
