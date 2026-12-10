@@ -28,6 +28,7 @@ fi
 app_files=(
     __init__.py
     config.py
+    events.py
     indicators.py
     ledger.py
     maker_executor.py
