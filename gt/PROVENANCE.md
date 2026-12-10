@@ -1,6 +1,6 @@
 # Vendored GT runtime
 
-Source: `/home/joey/1_Code/11_gold-trader-mind` (branch `main`, commit `4fd4dcf`).
+Source: `/home/joey/1_Code/11_gold-trader-mind` (branch `main`, commit `6d935ee`).
 
 This directory contains the live Python runtime copied from the
 gold-trader-mind repository by `sync-gt-runtime.sh`. Do not edit the copied

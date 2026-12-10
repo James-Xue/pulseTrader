@@ -18,6 +18,10 @@ ColumnLayout {
     id: root
 
     property var controller
+    /// Member/mode staged by the mirror checkboxes while the confirmation
+    /// dialog is open; the write happens only on confirm.
+    property string pendingMember: ""
+    property string pendingMode: ""
 
     readonly property var rows: root.controller ? root.controller.teamRows : []
     readonly property var summary: root.controller ? root.controller.teamSummary : ({})
@@ -81,7 +85,47 @@ ColumnLayout {
     /// Relative column weights, shared by the header and every row. Nine
     /// columns could not survive the 860 px window; budget and risk/trade are
     /// merged into one two-line cell, and symbols moved under the member name.
-    readonly property var weights: [1.8, 2.2, 0.6, 0.8, 1.3, 1.2, 1.5]
+    /// The mirror cell carries the two per-member real-account checkboxes.
+    readonly property var weights: [1.5, 1.8, 1.5, 0.55, 0.75, 1.1, 1.0, 1.3]
+
+    /// Effective real-mirror mode for one roster row.
+    /// 1. An explicit `members` entry (sync/reverse/off) always wins.
+    /// 2. Otherwise the two global switches decide, so an untouched roster
+    ///    shows exactly what the executor will do.
+    /// 3. Empty means off (the leader never mirrors).
+    function memberMode(row) {
+        if (!row || "leader" === row.role || !row.member) {
+            return ""
+        }
+        var explicitMode = pack.memberModes[row.member]
+        if (explicitMode !== undefined) {
+            return explicitMode
+        }
+        if (pack.reverse) {
+            return "reverse"
+        }
+        if (pack.syncReal) {
+            return "sync"
+        }
+        return ""
+    }
+
+    /// One of the two per-member checkboxes was toggled. Enabling places real
+    /// orders from the member's next open, so it is confirmed first; disabling
+    /// is immediate and writes an explicit "off" (which overrides an enabled
+    /// global switch). The checkbox binding re-syncs from the control file.
+    function requestMemberMode(row, mode, checked) {
+        if (!row || "leader" === row.role || !row.member) {
+            return
+        }
+        if (checked) {
+            root.pendingMember = row.member
+            root.pendingMode = mode
+            memberMirrorConfirm.open()
+        } else if (mode === root.memberMode(row)) {
+            pack.setMemberMode(row.member, "off")
+        }
+    }
 
     /// The leader row is identified by role; its budget/risk cells are dashes
     /// because it allocates capital instead of trading.
@@ -282,6 +326,316 @@ ColumnLayout {
         MacButton {
             text: qsTr("Refresh")
             onClicked: {
+                if (!root.controller) {
+                    return
+                }
+                root.controller.refreshAll()
+                root.controller.fetchTradeHistory()
+            }
+        }
+    }
+
+    // The list and the state view share one box. The ListView owns the header
+    // so the header scrolls with the rows.
+    Item {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+
+        ListView {
+            id: list
+            anchors.fill: parent
+            anchors.margins: Style.pad
+            clip: true
+            spacing: 6
+            model: root.rows
+
+            header: Item {
+                width: list.width
+                height: 26
+
+                // Match the row delegate's 10 px side margins so each label
+                // sits over its own column instead of 10 px to the left.
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: Style.gapSmall
+
+                    SelectableText {
+                        text: qsTr("Member")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[0]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Budget / risk")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[1]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Real mirror")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[2]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Open")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[3]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Entries")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[4]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Notional")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[5]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("uPnL")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[6]
+                        Layout.minimumWidth: 0
+                    }
+                    SelectableText {
+                        text: qsTr("Last entry")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[7]
+                        Layout.minimumWidth: 0
+                    }
+                }
+            }
+
+            delegate: Rectangle {
+                width: list.width
+                height: 46
+                radius: Style.radius
+                color: Style.contentBackground
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: Style.gapSmall
+
+                    // Member name on the first line, traded symbols on the
+                    // second: a ninth column for two short symbols could not be
+                    // read at the window floor.
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[0]
+                        Layout.minimumWidth: 0
+                        spacing: 1
+
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: root.memberLabel(modelData)
+                            color: Style.text
+                            font.pixelSize: Style.fontSize
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    memberDialog.member = modelData
+                                    memberDialog.mode = 0
+                                    memberDialog.open()
+                                }
+                            }
+                        }
+                        SelectableText {
+                            Layout.fillWidth: true
+                            visible: modelData.symbols !== undefined
+                                     && String(modelData.symbols).length > 0
+                            text: modelData.symbols === undefined ? "" : modelData.symbols
+                            color: Style.tertiaryText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                    }
+
+                    // Budget on the first line, risk and exposure against the
+                    // budget on the second. Both lines share one column so the
+                    // amounts keep the USDT unit without a clipped header.
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[1]
+                        Layout.minimumWidth: 0
+                        spacing: 1
+
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: root.budgetText(modelData)
+                            color: root.budgetColor(modelData)
+                            font.pixelSize: Style.fontSizeSmall
+                            font.family: Style.monoFamily
+                        }
+                        SelectableText {
+                            Layout.fillWidth: true
+                            visible: root.utilisationText(modelData).length > 0
+                            text: root.utilisationText(modelData)
+                            color: root.utilisationColor(modelData)
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                    }
+
+                    // Per-member real-mirror mode: two mutually exclusive
+                    // checkboxes. Neither checked = this member's mirror is
+                    // explicitly off, which overrides an enabled global
+                    // switch. Existing mirror positions are never re-oriented
+                    // by a change here (only new opens follow the new mode).
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[2]
+                        Layout.minimumWidth: 0
+                        spacing: 2
+                        visible: "leader" !== modelData.role
+
+                        MacCheckBox {
+                            id: syncMirrorBox
+                            text: qsTr("Sync")
+                            font.pixelSize: Style.fontSizeSmall
+                            onToggled: root.requestMemberMode(modelData, "sync", checked)
+
+                            // The boxes mirror the control file, not the
+                            // click: an explicit member entry wins, otherwise
+                            // the global switches decide. Binding (not a
+                            // plain expression) keeps them live across table
+                            // refreshes and after a user click breaks the
+                            // initial binding.
+                            Binding {
+                                target: syncMirrorBox
+                                property: "checked"
+                                value: "sync" === root.memberMode(modelData)
+                                restoreMode: Binding.RestoreBindingOrValue
+                            }
+                        }
+
+                        MacCheckBox {
+                            id: reverseMirrorBox
+                            text: qsTr("Reverse")
+                            font.pixelSize: Style.fontSizeSmall
+                            onToggled: root.requestMemberMode(modelData, "reverse", checked)
+
+                            Binding {
+                                target: reverseMirrorBox
+                                property: "checked"
+                                value: "reverse" === root.memberMode(modelData)
+                                restoreMode: Binding.RestoreBindingOrValue
+                            }
+                        }
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[3]
+                        Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.qty(modelData.open_positions)
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[4]
+                        Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.qty(modelData.entries)
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[5]
+                        Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.money(modelData.notional)
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[6]
+                        Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.signed(modelData.unrealized_pnl)
+                        color: Number(modelData.unrealized_pnl || 0) < 0
+                               ? Style.downColor : Style.upColor
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: root.weights[7]
+                        Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignRight
+                        text: Format.time(modelData.last_entry_ms)
+                        color: Style.secondaryText
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                    }
+                }
+            }
+        }
+
+        StateView {
+            anchors.fill: parent
+            state: root.dataState
+            title: {
+                if ("loading" === root.dataState) {
+                    return qsTr("Loading team rows…")
+                }
+                if ("error" === root.dataState) {
+                    return qsTr("Team data is unavailable")
+                }
+                return qsTr("No attributed team entries")
+            }
+            message: {
+                if ("loading" === root.dataState) {
+                    return qsTr("Waiting for the first positions reply from the engine.")
+                }
+                if ("error" === root.dataState) {
+                    return root.controller && root.controller.lastError.length > 0
+                           ? root.controller.lastError
+                           : qsTr("The control socket is disconnected.")
+                }
+                return qsTr("Orders tagged xau_team:<member>:<seq> appear here once the GT runtime trades.")
+            }
+            actionText: "error" === root.dataState ? qsTr("Retry") : ""
+            onActionTriggered: {
                 if (!root.controller) {
                     return
                 }
@@ -679,257 +1033,32 @@ ColumnLayout {
         }
     }
 
-    // The list and the state view share one box. The ListView owns the header
-    // so the header scrolls with the rows.
-    Item {
-        Layout.fillWidth: true
-        Layout.fillHeight: true
 
-        ListView {
-            id: list
-            anchors.fill: parent
-            anchors.margins: Style.pad
-            clip: true
-            spacing: 6
-            model: root.rows
+    // File bridge for the per-member mirror modes. This is the same control
+    // file the Dashboard's global switches edit; both objects poll it, so a
+    // change made on either surface reaches the executor within ~1 s.
+    PackControl {
+        id: pack
+    }
 
-            header: Item {
-                width: list.width
-                height: 26
+    /// Confirmation for arming one member's real mirror. Named per member so
+    /// a mis-click cannot silently start real trading for the wrong strategy.
+    ConfirmDialog {
+        id: memberMirrorConfirm
+        title: "reverse" === root.pendingMode
+               ? qsTr("Enable reverse opening for %1?").arg(root.pendingMember)
+               : qsTr("Enable same-direction mirroring for %1?")
+                     .arg(root.pendingMember)
+        message: qsTr("From this member's next open, the real account (8081) "
+                      + "will mirror its simulated orders. Positions already "
+                      + "mirrored keep their current direction. Real money "
+                      + "will be used.")
+        confirmText: qsTr("Enable")
+        destructive: true
 
-                // Match the row delegate's 10 px side margins so each label
-                // sits over its own column instead of 10 px to the left.
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: Style.gapSmall
-
-                    SelectableText {
-                        text: qsTr("Member")
-                        color: Style.labelText
-                        font.pixelSize: Style.fontSizeSmall
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[0]
-                        Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: qsTr("Budget / risk")
-                        color: Style.labelText
-                        font.pixelSize: Style.fontSizeSmall
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[1]
-                        Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: qsTr("Open")
-                        color: Style.labelText
-                        font.pixelSize: Style.fontSizeSmall
-                        horizontalAlignment: Text.AlignRight
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[2]
-                        Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: qsTr("Entries")
-                        color: Style.labelText
-                        font.pixelSize: Style.fontSizeSmall
-                        horizontalAlignment: Text.AlignRight
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[3]
-                        Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: qsTr("Notional")
-                        color: Style.labelText
-                        font.pixelSize: Style.fontSizeSmall
-                        horizontalAlignment: Text.AlignRight
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[4]
-                        Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: qsTr("uPnL")
-                        color: Style.labelText
-                        font.pixelSize: Style.fontSizeSmall
-                        horizontalAlignment: Text.AlignRight
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[5]
-                        Layout.minimumWidth: 0
-                    }
-                    SelectableText {
-                        text: qsTr("Last entry")
-                        color: Style.labelText
-                        font.pixelSize: Style.fontSizeSmall
-                        horizontalAlignment: Text.AlignRight
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[6]
-                        Layout.minimumWidth: 0
-                    }
-                }
-            }
-
-            delegate: Rectangle {
-                width: list.width
-                height: 46
-                radius: Style.radius
-                color: Style.contentBackground
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 10
-                    anchors.rightMargin: 10
-                    spacing: Style.gapSmall
-
-                    // Member name on the first line, traded symbols on the
-                    // second: a ninth column for two short symbols could not be
-                    // read at the window floor.
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[0]
-                        Layout.minimumWidth: 0
-                        spacing: 1
-
-                        SelectableText {
-                            Layout.fillWidth: true
-                            text: root.memberLabel(modelData)
-                            color: Style.text
-                            font.pixelSize: Style.fontSize
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    memberDialog.member = modelData
-                                    memberDialog.mode = 0
-                                    memberDialog.open()
-                                }
-                            }
-                        }
-                        SelectableText {
-                            Layout.fillWidth: true
-                            visible: modelData.symbols !== undefined
-                                     && String(modelData.symbols).length > 0
-                            text: modelData.symbols === undefined ? "" : modelData.symbols
-                            color: Style.tertiaryText
-                            font.pixelSize: Style.fontSizeSmall
-                        }
-                    }
-
-                    // Budget on the first line, risk and exposure against the
-                    // budget on the second. Both lines share one column so the
-                    // amounts keep the USDT unit without a clipped header.
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[1]
-                        Layout.minimumWidth: 0
-                        spacing: 1
-
-                        SelectableText {
-                            Layout.fillWidth: true
-                            text: root.budgetText(modelData)
-                            color: root.budgetColor(modelData)
-                            font.pixelSize: Style.fontSizeSmall
-                            font.family: Style.monoFamily
-                        }
-                        SelectableText {
-                            Layout.fillWidth: true
-                            visible: root.utilisationText(modelData).length > 0
-                            text: root.utilisationText(modelData)
-                            color: root.utilisationColor(modelData)
-                            font.pixelSize: Style.fontSizeSmall
-                        }
-                    }
-
-                    SelectableText {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[2]
-                        Layout.minimumWidth: 0
-                        horizontalAlignment: Text.AlignRight
-                        text: Format.qty(modelData.open_positions)
-                        color: Style.text
-                        font.pixelSize: Style.fontSizeSmall
-                        font.family: Style.monoFamily
-                    }
-
-                    SelectableText {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[3]
-                        Layout.minimumWidth: 0
-                        horizontalAlignment: Text.AlignRight
-                        text: Format.qty(modelData.entries)
-                        color: Style.text
-                        font.pixelSize: Style.fontSizeSmall
-                        font.family: Style.monoFamily
-                    }
-
-                    SelectableText {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[4]
-                        Layout.minimumWidth: 0
-                        horizontalAlignment: Text.AlignRight
-                        text: Format.money(modelData.notional)
-                        color: Style.text
-                        font.pixelSize: Style.fontSizeSmall
-                        font.family: Style.monoFamily
-                    }
-
-                    SelectableText {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[5]
-                        Layout.minimumWidth: 0
-                        horizontalAlignment: Text.AlignRight
-                        text: Format.signed(modelData.unrealized_pnl)
-                        color: Number(modelData.unrealized_pnl || 0) < 0
-                               ? Style.downColor : Style.upColor
-                        font.pixelSize: Style.fontSizeSmall
-                        font.family: Style.monoFamily
-                    }
-
-                    SelectableText {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[6]
-                        Layout.minimumWidth: 0
-                        horizontalAlignment: Text.AlignRight
-                        text: Format.time(modelData.last_entry_ms)
-                        color: Style.secondaryText
-                        font.pixelSize: Style.fontSizeSmall
-                        font.family: Style.monoFamily
-                    }
-                }
-            }
-        }
-
-        StateView {
-            anchors.fill: parent
-            state: root.dataState
-            title: {
-                if ("loading" === root.dataState) {
-                    return qsTr("Loading team rows…")
-                }
-                if ("error" === root.dataState) {
-                    return qsTr("Team data is unavailable")
-                }
-                return qsTr("No attributed team entries")
-            }
-            message: {
-                if ("loading" === root.dataState) {
-                    return qsTr("Waiting for the first positions reply from the engine.")
-                }
-                if ("error" === root.dataState) {
-                    return root.controller && root.controller.lastError.length > 0
-                           ? root.controller.lastError
-                           : qsTr("The control socket is disconnected.")
-                }
-                return qsTr("Orders tagged xau_team:<member>:<seq> appear here once the GT runtime trades.")
-            }
-            actionText: "error" === root.dataState ? qsTr("Retry") : ""
-            onActionTriggered: {
-                if (!root.controller) {
-                    return
-                }
-                root.controller.refreshAll()
-                root.controller.fetchTradeHistory()
+        onConfirmed: {
+            if (root.pendingMember.length > 0) {
+                pack.setMemberMode(root.pendingMember, root.pendingMode)
             }
         }
     }

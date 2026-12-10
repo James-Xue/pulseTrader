@@ -23,6 +23,15 @@ both-on combination did to the real account) and rewritten.  Only new opens
 are mirrored; flipping a switch never retro-opens or re-orients a position
 that is already live.
 
+The two globals are the default for every simulated position.  A ``members``
+map in the control file overrides them per GT team member (the
+``<member>`` segment of ``xau_team:<member>:<seq>``): ``"sync"`` and
+``"reverse"`` choose the direction for that member only, ``"off"`` disables
+its real mirror even when a global switch is on.  A member absent from the
+map inherits the globals.  Per-member changes follow the same "only new
+opens" rule: switching a member on never retro-opens its already-open
+simulated position.
+
 The executor never imports or executes pack code; it only reads JSON signals.
 """
 
@@ -45,8 +54,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 STATE_SCHEMA = "gt.xau_pack.state/1"
 EXTERNAL_STATE_SCHEMA = "pulsetrader.external_state/1"
 ACK_SCHEMA = "gold.exec/1/ack"
-CONTROL_SCHEMA = "gt.xau_pack.control/2"
+CONTROL_SCHEMA = "gt.xau_pack.control/3"
 LEGACY_CONTROL_SCHEMA = "gt.xau_pack.control/1"
+# Per-member real-mirror modes. "sync" and "reverse" place real orders;
+# "off" disables that member's mirror even while a global switch is on. A
+# member missing from the map inherits the globals (see _member_mode).
+MIRROR_MODES = ("sync", "reverse", "off")
 MAX_PROCESSED_IDS = 200
 MAX_ACKS = 50
 # How long reconcile waits before retrying a real-account action that failed.
@@ -81,6 +94,35 @@ def _load_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
         return default
 
 
+def _member_of_strategy(strategy_id: str) -> str:
+    """GT team member named by ``xau_team:<member>[:<seq>]``.
+
+    Scoped strategies keep the member after the team prefix; anything else
+    (pack strategies, manual flow) has no member and inherits the globals.
+    """
+    parts = strategy_id.split(":")
+    if len(parts) >= 2 and "xau_team" == parts[0] and parts[1]:
+        return parts[1]
+    return ""
+
+
+def _parse_member_modes(data: dict[str, Any]) -> dict[str, str]:
+    """Read the optional per-member overrides from a control payload.
+
+    Unknown keys and values are dropped rather than guessed: an invalid entry
+    must fall back to the globals, never silently arm a real order.
+    """
+    raw = data.get("members")
+    if not isinstance(raw, dict):
+        return {}
+    modes: dict[str, str] = {}
+    for key, value in raw.items():
+        if (isinstance(key, str) and key
+                and isinstance(value, str) and value in MIRROR_MODES):
+            modes[key] = value
+    return modes
+
+
 def _exclusive_toggles(reverse: bool,
                        sync_real: bool) -> tuple[bool, bool, bool]:
     """Enforce the one-real-mode rule on a pair of switch values.
@@ -110,14 +152,16 @@ def _migrate_control(data: dict[str, Any]) -> tuple[bool, bool, bool, str]:
     * sync_real  -> preserved (same-direction mirroring is unchanged)
     * neither    -> preserved
 
-    Version 2 files only need the mutual-exclusion normalization.  Returns
+    Version 2 and 3 files only need the mutual-exclusion normalization; the
+    difference between them is the optional per-member ``members`` map, read
+    separately by _parse_member_modes.  Returns
     (reverse, sync_real, rewrite_required, reason).
     """
     reverse = bool(data.get("reverse", False))
     sync_real = bool(data.get("sync_real", False))
     schema = str(data.get("schema") or "")
 
-    if schema == CONTROL_SCHEMA:
+    if schema in (CONTROL_SCHEMA, "gt.xau_pack.control/2"):
         reverse, sync_real, normalized = _exclusive_toggles(reverse, sync_real)
         return reverse, sync_real, normalized, (
             "both switches were on" if normalized else "")
@@ -196,6 +240,9 @@ class XauPackExecutor:
         # on the first run.
         self.reverse, self.sync_real, _ = _exclusive_toggles(
             config.reverse_default, config.sync_real_default)
+        # Per-member overrides (control file ``members`` map); empty means
+        # every member inherits the global pair above.
+        self.member_modes: dict[str, str] = {}
         self.state: dict[str, Any] = _load_json(config.state_file, {})
         self.state.setdefault("schema", STATE_SCHEMA)
         self.state.setdefault("processed", [])
@@ -214,6 +261,11 @@ class XauPackExecutor:
         # was already open when a switch was armed (never retro-opened).
         self.state.setdefault("account_mirror", {})
         self.state.setdefault("account_mirror_armed", False)
+        # Members whose explicit on-mode has been observed at least once. The
+        # list is persisted so a restart never retro-opens a position that was
+        # already live when the member was armed; turning a member off removes
+        # it here, so re-enabling re-seeds instead of back-filling.
+        self.state.setdefault("member_armed", [])
         self._control_mtime = 0.0
 
     # -- lifecycle -------------------------------------------------------
@@ -271,6 +323,12 @@ class XauPackExecutor:
                 reverse, sync_real, rewrite, reason = _migrate_control(data)
                 self.reverse = reverse
                 self.sync_real = sync_real
+                # Invalid entries are dropped here; the member then inherits
+                # the globals instead of arming on a malformed value.
+                self.member_modes = _parse_member_modes(data)
+                if str(data.get("schema") or "") != CONTROL_SCHEMA:
+                    rewrite = True
+                    reason = reason or "upgrading the control-file schema"
             if rewrite:
                 # Rewrite so every reader (the dashboards poll the file)
                 # sees the mode the executor actually runs. set_control()
@@ -286,11 +344,13 @@ class XauPackExecutor:
                 "schema": CONTROL_SCHEMA,
                 "reverse": self.reverse,
                 "sync_real": self.sync_real,
+                "members": dict(sorted(self.member_modes.items())),
                 "updated_at": mapping.now_tz().isoformat(timespec="seconds"),
             })
 
     def set_control(self, *, reverse: bool | None = None,
-                    sync_real: bool | None = None) -> dict[str, Any]:
+                    sync_real: bool | None = None,
+                    members: dict[str, str] | None = None) -> dict[str, Any]:
         # Turning one switch on explicitly turns the other off: both place
         # real orders (same direction vs opposite) and may never run
         # together. Passing both as True is contradictory; reverse wins
@@ -305,10 +365,20 @@ class XauPackExecutor:
             self.sync_real = bool(sync_real)
         self.reverse, self.sync_real, _ = _exclusive_toggles(
             self.reverse, self.sync_real)
+        if members is not None:
+            # Replace, not merge: a member the caller omitted returns to
+            # inheriting the globals, which is what the Team page's explicit
+            # choices represent. Invalid values are dropped (inherit).
+            self.member_modes = {
+                str(key): str(value) for key, value in members.items()
+                if isinstance(key, str) and key
+                and isinstance(value, str) and value in MIRROR_MODES
+            }
         payload = {
             "schema": CONTROL_SCHEMA,
             "reverse": self.reverse,
             "sync_real": self.sync_real,
+            "members": dict(sorted(self.member_modes.items())),
             "updated_at": mapping.now_tz().isoformat(timespec="seconds"),
         }
         _atomic_write(self.config.control_file, payload)
@@ -1097,8 +1167,27 @@ class XauPackExecutor:
     # simulated account", not "the pack mirrors itself".
 
     def _account_active(self) -> bool:
-        """True while an operator switch asks the real account to follow."""
-        return self.reverse or self.sync_real
+        """True while any operator switch asks the real account to follow."""
+        return (self.reverse or self.sync_real
+                or any(mode in ("sync", "reverse")
+                       for mode in self.member_modes.values()))
+
+    def _member_mode(self, row: dict[str, Any]) -> str:
+        """Effective real-mirror mode for one simulated position.
+
+        An explicit ``members`` entry wins; everything else inherits the
+        global pair (reverse wins if both were somehow set). "off" means the
+        row must not be mirrored, and an existing mirror keeps following it.
+        """
+        member = _member_of_strategy(str(row.get("strategy_id") or ""))
+        explicit = self.member_modes.get(member) if member else None
+        if explicit in MIRROR_MODES:
+            return explicit
+        if self.reverse:
+            return "reverse"
+        if self.sync_real:
+            return "sync"
+        return "off"
 
     @staticmethod
     def _account_levels(row: dict[str, Any], reversed_: bool
@@ -1220,13 +1309,20 @@ class XauPackExecutor:
         # restart regenerates the engine position id, and a record keyed by
         # it would read the restored leg as closed and flatten a real
         # position that is still mirrored (2026-12-10 incident).
+        mode = self._member_mode(row)
+        if "off" == mode:
+            # Defensive: the caller filters off-mode rows, but an explicit
+            # ignore record here keeps a mis-routed call from placing a real
+            # order the operator disabled.
+            return {"ignored": True}
+        reversed_ = "reverse" == mode
         sim_id = self._sim_identity(row)
-        side, sl, tp = self._account_levels(row, self.reverse)
+        side, sl, tp = self._account_levels(row, reversed_)
         rec: dict[str, Any] = {
             "strategy_id": str(row.get("strategy_id") or ""),
             "side": str(row.get("side") or "buy"),
             "lots": float(row.get("quantity") or 0.0),
-            "reversed": bool(self.reverse),
+            "reversed": reversed_,
             "real_sl": sl,
             "real_tp": tp,
             # Stored so a restart can match the record to the restored row
@@ -1289,8 +1385,9 @@ class XauPackExecutor:
         changed = False
         if not rec.get("client_order_id") and not rec.get("real_position_id"):
             # The open never reached the real client (no connection at the
-            # time). Retry it, but only while a switch still asks for one.
-            if self._account_active() and self._account_retry_due(rec):
+            # time). Retry it, but only while this member's effective mode
+            # still asks for a real order.
+            if "off" != self._member_mode(row) and self._account_retry_due(rec):
                 fresh = self._account_open(row)
                 rec.clear()
                 rec.update(fresh)
@@ -1387,6 +1484,10 @@ class XauPackExecutor:
            position id: the engine regenerates those on restart, and a
            record keyed by one would read the restored leg as closed and
            flatten a real position that is still mirrored (2026-12-10).
+        5. Per-member overrides: an explicit ``members`` mode arms that
+           member independently of the globals (even while both globals are
+           off). "off" skips a member's new opens; mirrors that already
+           exist keep following their simulated legs to the close.
         """
         active = self._account_active()
         mirrors: dict[str, Any] = self.state.setdefault("account_mirror", {})
@@ -1413,18 +1514,48 @@ class XauPackExecutor:
                 by_pid[pid] = row
         changed = self._rekey_account_mirrors(mirrors, by_key, by_pid)
 
-        if active and not self.state.get("account_mirror_armed"):
-            # Off -> on edge: never retro-open real positions for a book
-            # that was already running.
+        # Global off -> on edge (unchanged semantics): seed the whole book so
+        # a global switch never retro-opens. This only tracks the GLOBAL pair;
+        # an explicit member mode must not consume the global edge, or a later
+        # global-on would back-fill instead of seeding.
+        global_on = self.reverse or self.sync_real
+        if global_on and not self.state.get("account_mirror_armed"):
             for key in by_key:
                 mirrors.setdefault(key, {"ignored": True})
             self.state["account_mirror_armed"] = True
             changed = True
-        elif not active and self.state.get("account_mirror_armed"):
+        elif not global_on and self.state.get("account_mirror_armed"):
             # Persist the off state: otherwise a restart while the switch is
             # off would load a stale "armed" flag and the next arming would
             # skip the no-retro seeding.
             self.state["account_mirror_armed"] = False
+            changed = True
+
+        # Per-member arming. An explicit on-mode arms the member once seen —
+        # even with an empty book, so the member's first trade mirrors — and
+        # every row it already holds becomes an ignored record (a setting
+        # change never retro-opens). An explicit off disarms it, so turning
+        # it back on re-seeds instead of back-filling. The armed set is
+        # persisted to keep that rule across restarts.
+        armed = {str(member) for member in (self.state.get("member_armed") or [])}
+        for member, mode in self.member_modes.items():
+            if "off" == mode:
+                if member in armed:
+                    armed.discard(member)
+                    changed = True
+                continue
+            if member in armed:
+                continue
+            for row in rows:
+                if _member_of_strategy(str(row.get("strategy_id") or "")) != member:
+                    continue
+                key = self._sim_identity(row)
+                if key:
+                    mirrors.setdefault(key, {"ignored": True})
+            armed.add(member)
+            changed = True
+        if sorted(armed) != sorted(self.state.get("member_armed") or []):
+            self.state["member_armed"] = sorted(armed)
             changed = True
 
         # Pack-owned positions are excluded by engine id AND stable identity:
@@ -1442,9 +1573,21 @@ class XauPackExecutor:
         owned.discard("")
 
         if active:
+            global_armed = bool(self.state.get("account_mirror_armed"))
             for key, row in by_key.items():
                 pid = str(row.get("position_id") or "")
                 if not key or key in owned or pid in owned or key in mirrors:
+                    continue
+                if "off" == self._member_mode(row):
+                    continue
+                member = _member_of_strategy(str(row.get("strategy_id") or ""))
+                if member and member in self.member_modes:
+                    # Explicit policy: only an armed member opens. The arming
+                    # pass above guarantees a newly enabled member is armed
+                    # and its pre-existing rows are ignored records.
+                    if member not in armed:
+                        continue
+                elif not global_armed:
                     continue
                 mirrors[key] = self._account_open(row)
                 changed = True

@@ -3266,6 +3266,30 @@
         <translation>团队</translation>
     </message>
     <message>
+        <source>Real mirror</source>
+        <translation>实盘跟单</translation>
+    </message>
+    <message>
+        <source>Sync</source>
+        <translation>同向</translation>
+    </message>
+    <message>
+        <source>Reverse</source>
+        <translation>反向</translation>
+    </message>
+    <message>
+        <source>Enable reverse opening for %1?</source>
+        <translation>为 %1 开启反向开单？</translation>
+    </message>
+    <message>
+        <source>Enable same-direction mirroring for %1?</source>
+        <translation>为 %1 开启同向跟单？</translation>
+    </message>
+    <message>
+        <source>From this member's next open, the real account (8081) will mirror its simulated orders. Positions already mirrored keep their current direction. Real money will be used.</source>
+        <translation>从该成员下一笔开仓起，真实账户（8081）将镜像其模拟订单。已经镜像的持仓保持当前方向。将使用真实资金。</translation>
+    </message>
+    <message>
         <source>%1 member(s) · %2 open · %3 entries</source>
         <translation type="vanished">%1 位成员 · %2 个持仓 · %3 笔入场</translation>
     </message>

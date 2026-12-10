@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <QVariant>
 #include <QtQml/qqmlregistration.h>
 
 namespace pulse::client
@@ -22,6 +23,11 @@ namespace pulse::client
 /// (stop/target reflected). The simulated account always follows the strategy
 /// unchanged. Either switch places real orders, so the dashboard asks for
 /// confirmation before enabling it, and turning one on clears the other.
+///
+/// `memberModes` carries the per-member overrides (control-file schema 3):
+/// member -> "sync" | "reverse" | "off". A member absent from the map
+/// inherits the two global switches above; an explicit "off" disables that
+/// member even while a global switch is on. The Team page edits this map.
 class PackControl : public QObject
 {
     Q_OBJECT
@@ -29,6 +35,9 @@ class PackControl : public QObject
 
     Q_PROPERTY(bool reverse READ reverse WRITE setReverse NOTIFY changed)
     Q_PROPERTY(bool syncReal READ syncReal WRITE setSyncReal NOTIFY changed)
+    /// Per-member overrides: member name -> "sync" | "reverse" | "off".
+    /// Members not present inherit the global switches.
+    Q_PROPERTY(QVariantMap memberModes READ memberModes NOTIFY changed)
     /// Absolute path of the control file (shown as a tooltip).
     Q_PROPERTY(QString path READ path CONSTANT)
     /// Last read/write error, empty when healthy.
@@ -41,6 +50,12 @@ class PackControl : public QObject
     [[nodiscard]] bool syncReal() const { return m_syncReal; }
     void setReverse(bool enabled);
     void setSyncReal(bool enabled);
+
+    [[nodiscard]] QVariantMap memberModes() const { return m_memberModes; }
+    /// Set one member's explicit mirror mode ("sync", "reverse" or "off").
+    /// Writing "off" is how a member overrides an enabled global switch;
+    /// there is deliberately no UI that returns a member to inheriting.
+    Q_INVOKABLE void setMemberMode(const QString &member, const QString &mode);
 
     [[nodiscard]] QString path() const { return m_path; }
     [[nodiscard]] QString lastError() const { return m_lastError; }
@@ -58,6 +73,7 @@ class PackControl : public QObject
     QString m_path;
     bool m_reverse{false};
     bool m_syncReal{false};
+    QVariantMap m_memberModes;
     QString m_lastError;
     QTimer m_pollTimer;
 };

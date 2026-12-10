@@ -1,9 +1,11 @@
-// tst_packcontrol.cpp — dashboard switches for the XAU pack executor.
+// tst_packcontrol.cpp — dashboard and Team page switches for the XAU pack.
 //
-// Guards the two rules the dashboard and the executor share:
+// Guards the rules the UI and the executor share:
 //   1. sync_real and reverse are mutually exclusive (both place real orders);
 //   2. a control file carrying both is normalized to reverse and rewritten,
-//      matching the executor's migration of the old both-on state.
+//      matching the executor's migration of the old both-on state;
+//   3. per-member overrides (schema 3) round-trip through the file and an
+//      invalid value is dropped instead of arming a real order.
 
 #include "pack/PackControl.hpp"
 
@@ -26,6 +28,27 @@ QString writeControlFile(const QTemporaryDir &dir, bool reverse,
     object[QStringLiteral("schema")] = schema;
     object[QStringLiteral("reverse")] = reverse;
     object[QStringLiteral("sync_real")] = syncReal;
+
+    QFile file(path);
+
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        return QString();
+    }
+    file.write(QJsonDocument(object).toJson());
+    file.close();
+    return path;
+}
+
+QString writeControlFileWithMembers(const QTemporaryDir &dir,
+                                    const QJsonObject &members)
+{
+    const QString path = dir.filePath(QStringLiteral("control.json"));
+    QJsonObject object;
+    object[QStringLiteral("schema")] = QStringLiteral("gt.xau_pack.control/3");
+    object[QStringLiteral("reverse")] = false;
+    object[QStringLiteral("sync_real")] = true;
+    object[QStringLiteral("members")] = members;
 
     QFile file(path);
 
@@ -64,6 +87,8 @@ class PackControlTest : public QObject
     void loadNormalizesBothOnToReverse();
     void loadClearsLegacyReverseOnly();
     void loadNormalizesCurrentSchemaBothOn();
+    void memberModesRoundTrip();
+    void memberModesIgnoreInvalidValues();
 
   private:
     QTemporaryDir *m_dir{ nullptr };
@@ -111,7 +136,7 @@ void PackControlTest::enablingReverseClearsSyncReal()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/2"));
+             QStringLiteral("gt.xau_pack.control/3"));
     QVERIFY(stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -145,7 +170,7 @@ void PackControlTest::loadNormalizesBothOnToReverse()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/2"));
+             QStringLiteral("gt.xau_pack.control/3"));
     QVERIFY(stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -163,7 +188,7 @@ void PackControlTest::loadClearsLegacyReverseOnly()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/2"));
+             QStringLiteral("gt.xau_pack.control/3"));
     QVERIFY(!stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -177,6 +202,56 @@ void PackControlTest::loadNormalizesCurrentSchemaBothOn()
 
     QVERIFY(pack.reverse());
     QVERIFY(!pack.syncReal());
+}
+
+void PackControlTest::memberModesRoundTrip()
+{
+    QVERIFY(!writeControlFile(*m_dir, false, true).isEmpty());
+    pulse::client::PackControl pack;
+    QVERIFY(pack.memberModes().isEmpty());
+
+    pack.setMemberMode(QStringLiteral("xau_bouncy_1m"),
+                       QStringLiteral("reverse"));
+    pack.setMemberMode(QStringLiteral("xau_v10_5m_1m"),
+                       QStringLiteral("off"));
+
+    QCOMPARE(pack.memberModes()
+                 .value(QStringLiteral("xau_bouncy_1m")).toString(),
+             QStringLiteral("reverse"));
+    const QJsonObject stored = readControlFile(m_path);
+    QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
+             QStringLiteral("gt.xau_pack.control/3"));
+    const QJsonObject members =
+        stored.value(QStringLiteral("members")).toObject();
+    QCOMPARE(members.value(QStringLiteral("xau_bouncy_1m")).toString(),
+             QStringLiteral("reverse"));
+    QCOMPARE(members.value(QStringLiteral("xau_v10_5m_1m")).toString(),
+             QStringLiteral("off"));
+    // Member writes never touch the global default.
+    QVERIFY(stored.value(QStringLiteral("sync_real")).toBool());
+
+    // The other surface's PackControl reads the same map from the file.
+    pulse::client::PackControl second;
+    QCOMPARE(second.memberModes()
+                 .value(QStringLiteral("xau_bouncy_1m")).toString(),
+             QStringLiteral("reverse"));
+}
+
+void PackControlTest::memberModesIgnoreInvalidValues()
+{
+    const QJsonObject members{
+        { QStringLiteral("good"), QStringLiteral("sync") },
+        { QStringLiteral("bad"), QStringLiteral("sideways") },
+        { QString(), QStringLiteral("off") },
+    };
+    QVERIFY(!writeControlFileWithMembers(*m_dir, members).isEmpty());
+
+    pulse::client::PackControl pack;
+
+    QCOMPARE(pack.memberModes().size(), 1);
+    QCOMPARE(pack.memberModes()
+                 .value(QStringLiteral("good")).toString(),
+             QStringLiteral("sync"));
 }
 
 QTEST_GUILESS_MAIN(PackControlTest)

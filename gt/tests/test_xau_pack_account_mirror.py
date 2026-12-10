@@ -11,6 +11,7 @@ Run:
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.xau_pack import PackConfig, XauPackExecutor
+from app.xau_pack.executor import CONTROL_SCHEMA
 from app.xau_pack.mapping import PositionView
 
 
@@ -90,12 +92,14 @@ class FakeBook:
         return {}
 
 
-def team_row(position_id: str = "pp-900", *, side: str = "buy",
-             entry: float = 3800.0, sl: float = 3795.0,
+def team_row(position_id: str = "pp-900", *, member: str | None = None,
+             side: str = "buy", entry: float = 3800.0, sl: float = 3795.0,
              tp: float = 3812.0, lots: float = 0.01) -> dict:
+    strategy_id = (f"xau_team:{member}:1" if member
+                   else f"xau_team:{position_id}")
     return {
         "position_id": position_id,
-        "strategy_id": f"xau_team:{position_id}",
+        "strategy_id": strategy_id,
         "symbol": "XAUUSD",
         "side": side,
         "quantity": lots,
@@ -408,6 +412,109 @@ class AccountMirrorTest(unittest.TestCase):
 
         self.assertEqual([], self.calls(self.real, "open"))
         self.assertEqual({}, executor.state["account_mirror"])
+
+    def test_member_mode_enables_only_that_member(self) -> None:
+        # Globals stay off; one member is explicitly mirrored. The row open
+        # when the mode is first seen is seeded (never retro-opened), and a
+        # later open of that member mirrors while another member does not.
+        executor = self.make_executor()
+        executor.set_control(members={"xau_v10_5m_1m": "sync"})
+        self.sim.positions.append(team_row("pp-901", member="xau_v10_5m_1m"))
+
+        executor.run_once()
+        self.assertEqual([], self.calls(self.real, "open"))
+        self.assertTrue(
+            executor.state["account_mirror"]["pp-901"]["ignored"])
+
+        self.sim.positions.append(team_row("pp-902", member="xau_v10_5m_1m"))
+        self.sim.positions.append(team_row("pp-903", member="xau_bouncy_1m"))
+        executor.run_once()
+
+        opens = self.calls(self.real, "open")
+        self.assertEqual(1, len(opens))
+        self.assertEqual("sim_mirror:pp-902", opens[0][5])
+
+    def test_member_reverse_flips_only_that_member(self) -> None:
+        # The member is armed on an empty book, so its first trade mirrors
+        # (same arming rule the global switch has at startup).
+        executor = self.make_executor()
+        executor.set_control(members={"xau_bouncy_1m": "reverse"})
+        executor.run_once()
+
+        self.sim.positions.append(
+            team_row("pp-901", member="xau_bouncy_1m", side="buy"))
+        executor.run_once()
+
+        opens = self.calls(self.real, "open")
+        self.assertEqual(1, len(opens))
+        self.assertEqual(("open", "sell", 0.01, 3805.0, 3788.0,
+                          "sim_mirror:pp-901"), opens[0])
+
+    def test_member_off_overrides_an_on_global(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        executor.set_control(members={"xau_bouncy_1m": "off"})
+        executor.run_once()
+
+        self.sim.positions.append(team_row("pp-901", member="xau_bouncy_1m"))
+        self.sim.positions.append(team_row("pp-902", member="xau_v10_5m_1m"))
+        executor.run_once()
+
+        opens = self.calls(self.real, "open")
+        self.assertEqual(1, len(opens))
+        self.assertEqual("sim_mirror:pp-902", opens[0][5])
+
+    def test_reenabling_a_member_does_not_retro_open(self) -> None:
+        executor = self.make_executor()
+        executor.set_control(members={"xau_bouncy_1m": "off"})
+        self.sim.positions.append(team_row("pp-901", member="xau_bouncy_1m"))
+        executor.run_once()
+
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.run_once()
+        self.assertEqual([], self.calls(self.real, "open"))
+        self.assertTrue(
+            executor.state["account_mirror"]["pp-901"]["ignored"])
+
+        # Off and on again: the row is still seeded, never back-filled.
+        executor.set_control(members={"xau_bouncy_1m": "off"})
+        executor.run_once()
+        executor.set_control(members={"xau_bouncy_1m": "sync"})
+        executor.run_once()
+        self.assertEqual([], self.calls(self.real, "open"))
+
+    def test_control_file_round_trips_member_modes(self) -> None:
+        executor = self.make_executor()
+        executor.set_control(members={"xau_bouncy_1m": "reverse",
+                                      "xau_v10_5m_1m": "off"})
+
+        payload = json.loads((self.root / "control.json").read_text())
+        self.assertEqual(CONTROL_SCHEMA, payload["schema"])
+        self.assertEqual({"xau_bouncy_1m": "reverse",
+                          "xau_v10_5m_1m": "off"}, payload["members"])
+
+        fresh = XauPackExecutor(
+            PackConfig(control_file=self.root / "control.json",
+                       state_file=self.root / "state2.json",
+                       sim_data_dir=self.root / "sim_data",
+                       poll_interval_ms=50),
+            sim_client=self.sim, real_client=self.real)
+        fresh.refresh_control()
+        self.assertEqual({"xau_bouncy_1m": "reverse",
+                          "xau_v10_5m_1m": "off"}, fresh.member_modes)
+
+    def test_invalid_member_mode_is_dropped(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        (self.root / "control.json").write_text(json.dumps({
+            "schema": CONTROL_SCHEMA,
+            "reverse": False,
+            "sync_real": True,
+            "members": {"xau_bouncy_1m": "sideways",
+                        "xau_v10_5m_1m": "reverse"},
+        }))
+        executor.refresh_control()
+
+        self.assertEqual({"xau_v10_5m_1m": "reverse"},
+                         executor.member_modes)
 
 
 if __name__ == "__main__":

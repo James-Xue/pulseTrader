@@ -270,21 +270,46 @@ class ExecutorToggleTest(unittest.TestCase):
         self.assertFalse(executor.sync_real)
         written = json.loads(
             (self.root / "control.json").read_text(encoding="utf-8"))
-        self.assertEqual("gt.xau_pack.control/2", written["schema"])
+        self.assertEqual("gt.xau_pack.control/3", written["schema"])
         self.assertFalse(written["reverse"])
         self.assertFalse(written["sync_real"])
 
     def test_current_schema_with_both_flags_normalizes_to_reverse(self) -> None:
+        # Version 3 adds the per-member map; a rewrite must carry it through.
         executor = self.make_executor(control={
-            "schema": "gt.xau_pack.control/2",
+            "schema": "gt.xau_pack.control/3",
             "reverse": True,
             "sync_real": True,
+            "members": {"xau_bouncy_1m": "off"},
         })
 
         executor.refresh_control()
 
         self.assertTrue(executor.reverse)
         self.assertFalse(executor.sync_real)
+        self.assertEqual({"xau_bouncy_1m": "off"}, executor.member_modes)
+        written = json.loads(
+            (self.root / "control.json").read_text(encoding="utf-8"))
+        self.assertEqual("gt.xau_pack.control/3", written["schema"])
+        self.assertEqual({"xau_bouncy_1m": "off"}, written["members"])
+
+    def test_version2_schema_is_upgraded_without_disarming(self) -> None:
+        # v2 already has the current semantics; the upgrade to v3 only adds
+        # the empty member map and must preserve the reverse orientation.
+        executor = self.make_executor(control={
+            "schema": "gt.xau_pack.control/2",
+            "reverse": True,
+            "sync_real": False,
+        })
+
+        executor.refresh_control()
+
+        self.assertTrue(executor.reverse)
+        self.assertFalse(executor.sync_real)
+        written = json.loads(
+            (self.root / "control.json").read_text(encoding="utf-8"))
+        self.assertEqual("gt.xau_pack.control/3", written["schema"])
+        self.assertEqual({}, written["members"])
 
     def test_failed_real_close_is_retained_and_retried(self) -> None:
         executor = self.make_executor(reverse=True)
