@@ -284,6 +284,26 @@ struct RiskConfig
     /// stop that left the CFD account untradeable). Unset/0 = disabled.
     std::optional<double> minAvailableAfterStopUsd;
 
+    /// Aggregate stop-risk cap for LIVE CFD entries, as a fraction of the
+    /// CFD account equity (e.g. 0.05 = 5%).
+    ///
+    /// Every open CFD position with an attached stop contributes
+    /// |entry - stop| * qty * contract_volume; a new entry must fit the same
+    /// budget. At ~60 USD equity a 5% cap is ~3 USD, which intentionally
+    /// rejects the 5 USD stops of the current XAU pack members — the
+    /// account geometry cannot carry them (docs/llm-strategy-integration.md
+    /// P0 kill criterion).
+    ///
+    /// Disabled by default so existing configs and tests keep their
+    /// behaviour; the Qt client's generated live profile enables it
+    /// explicitly (0.05 / 1). Set <=0 to disable.
+    double maxAggregateStopRiskFraction = 0.0;
+
+    /// Maximum simultaneous LIVE CFD positions in the same direction on the
+    /// same symbol (the stop-risk budget's sibling rule). 0 disables it;
+    /// the generated live profile sets 1.
+    int maxSameDirectionPositions = 0;
+
     double max_leverage = 10.0;           ///< Maximum leverage allowed per position (futures).
     double max_margin_used = 0.5;         ///< Maximum fraction of equity used as margin (futures).
     StopLossConfig stop_loss;             ///< Default stop-loss configuration.

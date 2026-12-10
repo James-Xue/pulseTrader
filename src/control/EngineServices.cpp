@@ -14,6 +14,7 @@
 #include "execution/ExchangeStopPlan.hpp"
 #include "execution/OrderExecutor.hpp"
 #include "logging/Logger.hpp"
+#include "risk/AggregateRisk.hpp"
 #include "risk/DrawdownGuard.hpp"
 #include "risk/GoldTrader.hpp"
 
@@ -1912,28 +1913,44 @@ EngineServices::openOrder(const nlohmann::json &params)
         req.reference_price = referencePriceFor(req.symbol, req.market_type);
     }
 
-    // M22 minimum-free-margin-after-stop gate: with a thin account a single
-    // stop-loss can leave the account untradeable (2026-08-18: a -5.53
-    // spike-through-SL stop on XAUUSD left the CFD account at 5.09 < the
-    // 9.0 opening floor). When configured, a CFD order carrying an attached
-    // SL must leave available - margin - |entry-sl|*qty*quanto >= the floor.
-    if (MarketType::Cfd == req.market_type && req.sl_price.has_value()
+    // CFD preflight shares ONE balance read between two rules:
+    //   M22  minimum free margin left after the order's stop-loss;
+    //   P0   aggregate stop-risk budget + same-direction cap (LIVE only).
+    // The aggregate gate is deliberately skipped on the simulated account:
+    // the research book must not inherit the live account's geometry.
+    const bool live_cfd = MarketType::Cfd == req.market_type
+        && nullptr == m_paperVenue && nullptr != m_cfdRest;
+    const bool m22_enabled =
+        req.sl_price.has_value()
         && m_cfg.risk.minAvailableAfterStopUsd.has_value()
-        && m_cfg.risk.minAvailableAfterStopUsd.value() > 0.0
-        && (nullptr != m_cfdRest || nullptr != m_paperVenue))
+        && m_cfg.risk.minAvailableAfterStopUsd.value() > 0.0;
+    const bool aggregate_enabled =
+        m_cfg.risk.maxAggregateStopRiskFraction > 0.0
+        || m_cfg.risk.maxSameDirectionPositions > 0;
+    if (MarketType::Cfd == req.market_type
+        && (nullptr != m_cfdRest || nullptr != m_paperVenue)
+        && (m22_enabled || (live_cfd && aggregate_enabled && !req.reduce_only)))
     {
-        // Reference entry: the limit price when given, else the freshest
-        // mark (paper venue or live ticker) via the shared resolver.
+        // Reference entry: limit price, then the resolved market reference,
+        // then the freshest mark (paper venue or live ticker).
         double ref_price = req.price;
+        if (ref_price <= 0.0)
+        {
+            ref_price = req.reference_price;
+        }
         if (ref_price <= 0.0)
         {
             ref_price = referencePriceFor(req.symbol, MarketType::Cfd);
         }
+
         double cfd_available = 0.0;
+        double cfd_equity = 0.0;
+        bool balance_ok = false;
         if (nullptr != m_paperVenue)
         {
             cfd_available =
                 m_paperVenue->freeMargin(execution::PaperLeg::Cfd);
+            balance_ok = true;
         }
         else
         {
@@ -1944,9 +1961,15 @@ EngineServices::openOrder(const nlohmann::json &params)
                 const auto &data = value(cfd).value("data", nlohmann::json::object());
                 cfd_available =
                     safeParseDouble(data.value("margin_free", "0")).value_or(0.0);
+                cfd_equity =
+                    safeParseDouble(data.value("equity", "")).value_or(0.0);
+                balance_ok = true;
             }
         }
-        if (ref_price > 0.0)
+
+        // M22: a failed balance read leaves cfd_available at zero and the
+        // floor check rejects — the historical fail-safe behaviour.
+        if (m22_enabled && ref_price > 0.0)
         {
             const double notional = ref_price * req.quantity
                                     * req.quanto_multiplier;
@@ -1991,6 +2014,29 @@ EngineServices::openOrder(const nlohmann::json &params)
                         + "); available " + std::to_string(cfd_available)
                         + ", margin " + std::to_string(margin)
                         + ", stop-loss " + std::to_string(stop_loss_usd) };
+            }
+        }
+
+        // P0 aggregate gate (LIVE CFD only; reduce-only closes are exempt).
+        if (live_cfd && aggregate_enabled && !req.reduce_only)
+        {
+            if (!balance_ok)
+            {
+                return PulseError{
+                    ErrorCode::InsufficientFreeMargin,
+                    "open_order: aggregate stop-risk gate cannot read the "
+                    "CFD equity (balance fetch failed)" };
+            }
+            const auto decision = risk::evaluateAggregateOpenRisk(
+                m_positionMgr.getAllPositions(), MarketType::Cfd, req.symbol,
+                req.side, req.quantity, ref_price,
+                req.sl_price.value_or(0.0), req.quanto_multiplier, cfd_equity,
+                m_cfg.risk.maxAggregateStopRiskFraction,
+                m_cfg.risk.maxSameDirectionPositions);
+            if (!decision.approved)
+            {
+                return PulseError{ ErrorCode::PositionLimitHit,
+                                   "open_order: " + decision.reason };
             }
         }
     }

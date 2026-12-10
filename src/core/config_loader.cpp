@@ -595,6 +595,12 @@ PulseError parseRisk(const toml::value &root, RiskConfig &out)
         findOptionalDouble(sec, "maxPositionNotionalSpot");
     out.minAvailableAfterStopUsd =
         findOptionalDouble(sec, "minAvailableAfterStopUsd");
+    out.maxAggregateStopRiskFraction =
+        findDouble(sec, "maxAggregateStopRiskFraction",
+                   out.maxAggregateStopRiskFraction);
+    out.maxSameDirectionPositions =
+        toml::find_or(sec, "maxSameDirectionPositions",
+                      out.maxSameDirectionPositions);
     out.max_leverage =
         findDouble(sec, "max_leverage", out.max_leverage);
     out.max_margin_used =
