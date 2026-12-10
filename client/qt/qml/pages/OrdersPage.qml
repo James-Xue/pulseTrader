@@ -519,7 +519,7 @@ ColumnLayout {
     /// Proportional column widths, shared by the header and every row.
     /// Ratios of the viewport keep the nine-column table inside the 860 px
     /// minimum window instead of a fixed 938 px row behind a scrollbar.
-    /// Order: time, symbol, side, qty, price, pnl, fees, status. The ninth
+    /// Order: time, symbol, side, qty, price, pnl, status, fees. The ninth
     /// (Strategy) column absorbs the remainder, so flooring the others can
     /// never leave a gap on the right.
     ///
@@ -1221,12 +1221,12 @@ ColumnLayout {
                                    font.pixelSize: Style.fontSizeSmall
                                    horizontalAlignment: Text.AlignRight
                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[5]) }
+                            SelectableText { text: qsTr("Status"); color: Style.labelText
+                                   font.pixelSize: Style.fontSizeSmall
+                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6]) }
                             SelectableText { text: qsTr("Fees"); color: Style.labelText
                                    font.pixelSize: Style.fontSizeSmall
                                    horizontalAlignment: Text.AlignRight
-                                   Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6]) }
-                            SelectableText { text: qsTr("Status"); color: Style.labelText
-                                   font.pixelSize: Style.fontSizeSmall
                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[7]) }
                             SelectableText { text: qsTr("Strategy"); color: Style.labelText
                                    font.pixelSize: Style.fontSizeSmall
@@ -1381,14 +1381,6 @@ ColumnLayout {
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[5])
                                 }
                                 SelectableText {
-                                    text: Format.money(order.fees)
-                                    color: Style.secondaryText
-                                    font.pixelSize: Style.fontSizeSmall
-                                    font.family: Style.monoFamily
-                                    horizontalAlignment: Text.AlignRight
-                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6])
-                                }
-                                SelectableText {
                                     text: order.unpaired
                                           ? qsTr("unpaired")
                                           : (order.status === "closed"
@@ -1398,6 +1390,14 @@ ColumnLayout {
                                            : (order.status === "closed"
                                               ? Style.success : Style.accent)
                                     font.pixelSize: Style.fontSizeSmall
+                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6])
+                                }
+                                SelectableText {
+                                    text: Format.money(order.fees)
+                                    color: Style.secondaryText
+                                    font.pixelSize: Style.fontSizeSmall
+                                    font.family: Style.monoFamily
+                                    horizontalAlignment: Text.AlignRight
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[7])
                                 }
                                 SelectableText {
@@ -1484,15 +1484,15 @@ ColumnLayout {
                                         horizontalAlignment: Text.AlignRight
                                         Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[5])
                                     }
+                                    Item { Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6]) }
                                     SelectableText {
                                         text: Format.money(modelData.fees)
                                         color: Style.secondaryText
                                         font.pixelSize: Style.fontSizeSmall
                                         font.family: Style.monoFamily
                                         horizontalAlignment: Text.AlignRight
-                                        Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6])
+                                        Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[7])
                                     }
-                                    Item { Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[7]) }
                                     SelectableText {
                                         text: String(modelData.order_id || "")
                                         color: Style.secondaryText
