@@ -1,5 +1,6 @@
 add_executable(test_exchange
     test_endpoint_router.cpp
+    test_cfd_transfers.cpp
     test_gate_auth.cpp
     test_gate_ws_channels.cpp
     test_gate_ws_client.cpp

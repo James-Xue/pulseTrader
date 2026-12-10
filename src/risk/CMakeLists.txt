@@ -3,6 +3,7 @@
 add_library(pulse_risk STATIC
     PositionManager.cpp
     DrawdownGuard.cpp
+    DrawdownStateStore.cpp
     OrderRateLimiter.cpp
     RiskManager.cpp
     ProtectiveExitManager.cpp

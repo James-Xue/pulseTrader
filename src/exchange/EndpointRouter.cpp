@@ -249,6 +249,11 @@ std::string EndpointRouter::cfdAssetsPath()
     return "/api/v4/tradfi/users/assets";
 }
 
+std::string EndpointRouter::cfdTransactionsPath()
+{
+    return "/api/v4/tradfi/transactions";
+}
+
 std::string EndpointRouter::cfdPositionsPath()
 {
     return "/api/v4/tradfi/positions";

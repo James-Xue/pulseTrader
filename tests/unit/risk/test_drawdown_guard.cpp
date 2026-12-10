@@ -558,3 +558,98 @@ TEST(DrawdownEquity, NonFiniteLegMakesTheSnapshotIncomplete)
     EXPECT_FALSE(out.complete);
 }
 
+
+// ---------------------------------------------------------------------------
+// External cash flows (2026-12-10: a withdrawal must not halt trading)
+// ---------------------------------------------------------------------------
+
+TEST(DrawdownGuard, ExternalWithdrawalShiftsBaselinesNotEquity)
+{
+    // 2026-12-10: an 87.68 account, then a 27.68 withdrawal (raw 60.00).
+    // Shifting BOTH baselines keeps every ratio flat; subtracting the flow
+    // from the equity instead would only work within one UTC day.
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_config(0.20, 0.40));
+    guard.updateEquity(87.68, day);
+    guard.applyExternalFlow(-27.68);
+    guard.updateEquity(60.00, day);
+
+    EXPECT_FALSE(guard.isHalted());
+    EXPECT_NEAR(0.0, guard.dailyDrawdown(), 1e-12);
+    EXPECT_NEAR(0.0, guard.maxDrawdown(), 1e-12);
+    EXPECT_NEAR(60.00, guard.peakEquity(), 1e-9);
+    EXPECT_NEAR(60.00, guard.dailyStartEquity(), 1e-9);
+
+    // Contrast: without the adjustment the raw drop trips the breaker.
+    DrawdownGuard raw(make_config(0.20, 0.40));
+    raw.updateEquity(87.68, day);
+    raw.updateEquity(60.00, day);
+    EXPECT_TRUE(raw.isHalted());
+}
+
+TEST(DrawdownGuard, ExternalDepositRaisesTheCapitalBase)
+{
+    // A deposit must be capitalized, not ignored: a loss after the deposit is
+    // measured against the post-deposit baseline (without the shift the old
+    // 60 baseline would mask the first 27.68 of any loss).
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_config(0.20, 0.40));
+    guard.updateEquity(60.00, day);
+    guard.applyExternalFlow(27.68);
+    guard.updateEquity(87.68, day);
+    guard.updateEquity(79.00, day); // ~10% below the post-deposit level
+
+    EXPECT_NEAR((87.68 - 79.00) / 87.68, guard.dailyDrawdown(), 1e-9);
+    EXPECT_FALSE(guard.isHalted()); // 10% < 20% daily limit
+}
+
+TEST(DrawdownGuard, WithdrawalAcrossUtcMidnightDoesNotHalt)
+{
+    // Critical review finding: a day-scoped flow window reset at 00:00 UTC
+    // while the peak kept the pre-withdrawal level, so the first heartbeat of
+    // the next day read the raw 60.00 as a 31.6% peak loss. With baseline
+    // shifting the series is continuous and the day roll only resets the
+    // daily baseline.
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_config(0.20, 0.40));
+    guard.updateEquity(87.68, day);
+    guard.applyExternalFlow(-27.68);
+    guard.updateEquity(60.00, day);
+
+    guard.updateEquity(60.00, day + 1);
+
+    EXPECT_FALSE(guard.isHalted());
+    EXPECT_NEAR(0.0, guard.dailyDrawdown(), 1e-12);
+    EXPECT_NEAR(0.0, guard.maxDrawdown(), 1e-12);
+    EXPECT_DOUBLE_EQ(day + 1, guard.dayKey());
+}
+
+TEST(DrawdownGuard, FullWithdrawalFloorsTheBaselines)
+{
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_config(0.20, 0.40));
+    guard.updateEquity(87.68, day);
+    guard.applyExternalFlow(-100.0); // more than the whole account
+
+    EXPECT_DOUBLE_EQ(0.0, guard.peakEquity());
+    EXPECT_DOUBLE_EQ(0.0, guard.dailyStartEquity());
+
+    // Re-funded: the next snapshot re-arms the peak at the new level.
+    guard.updateEquity(10.0, day);
+    EXPECT_DOUBLE_EQ(10.0, guard.peakEquity());
+    EXPECT_FALSE(guard.isHalted());
+}
+
+TEST(DrawdownGuard, GetBaselinesExposePersistableValues)
+{
+    DrawdownGuard guard(make_config(0.20, 0.40));
+    guard.seedEquity(87.68, 59.88);
+
+    EXPECT_DOUBLE_EQ(87.68, guard.peakEquity());
+    EXPECT_DOUBLE_EQ(59.88, guard.dailyStartEquity());
+    EXPECT_EQ(utcDayNumber(), guard.dayKey());
+}

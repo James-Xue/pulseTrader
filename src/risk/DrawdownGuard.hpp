@@ -46,6 +46,9 @@ struct DrawdownEquityInputs
     std::optional<double> cfd_equity;    ///< CFD account equity (USD ≈ USDT).
 };
 
+/// UTC day number (days since 1970-01-01). The trading day is UTC.
+[[nodiscard]] std::int64_t utcDayNumber() noexcept;
+
 struct DrawdownEquity
 {
     double total = 0.0;    ///< Sum of every leg that was fetched.
@@ -120,6 +123,32 @@ class DrawdownGuard
     /// evaluated here — the next updateEquity() does that.
     void seedEquity(double peak_equity, double daily_start_equity);
 
+    /// Seed with the UTC day the baselines belong to.
+    ///
+    /// The LIVE state file carries the peak across days (it is continuous,
+    /// cash-flow adjusted), while the daily baseline must follow the current
+    /// day. Stamping the persisted day lets the next updateEquity() roll the
+    /// daily baseline instead of keeping a stale one; the 2-argument overload
+    /// stamps "today" and is what paper mode uses.
+    void seedEquity(double peak_equity, double daily_start_equity,
+                    std::int64_t utc_day);
+
+    /// Apply an external cash flow to the baselines instead of the equity.
+    ///
+    /// Subtracting a withdrawal from the current equity breaks continuity at
+    /// the UTC day boundary and across restarts (the day-scoped flow window
+    /// disappears while the peak does not). Adjusting the baselines instead
+    /// keeps the raw-equity series continuous:
+    ///   1. deposit  -> peak += flow, daily start += flow;
+    ///   2. withdrawal -> peak -= |flow|, daily start -= |flow|;
+    ///   3. both are floored at zero (a full withdrawal leaves no capital
+    ///      base to measure a percentage against; the next snapshot re-arms
+    ///      the peak).
+    ///
+    /// Must be called with the flow observed up to the SAME equity snapshot
+    /// the next updateEquity() will carry (see CfdTransfers.hpp).
+    void applyExternalFlow(double flow);
+
     // --- Circuit breaker queries ---
 
     /// Returns true if trading is halted (any threshold breached).
@@ -136,6 +165,13 @@ class DrawdownGuard
     /// Current peak-to-valley drawdown as a fraction of peak equity.
     /// Returns 0.0 if m_peakEquity is zero or current >= peak.
     [[nodiscard]] double maxDrawdown() const;
+
+    /// Raw baseline accessors used to persist the live guard across restarts.
+    /// Thread-safe (shared lock). The simulated account persists through the
+    /// paper state file; the live engine writes these to its own state file.
+    [[nodiscard]] double peakEquity() const;
+    [[nodiscard]] double dailyStartEquity() const;
+    [[nodiscard]] std::int64_t dayKey() const;
 
     // --- Lifecycle ---
 

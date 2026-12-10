@@ -32,12 +32,14 @@
 #include "core/config_validator.hpp"
 #include "core/snapshot_types.hpp"
 #include "core/types.hpp"
+#include "exchange/CfdTransfers.hpp"
 #include "exchange/GateRestClient.hpp"
 #include "market/SymbolRegistry.hpp"
 #include "exchange/GateWsClient.hpp"
 #include "logging/Logger.hpp"
 #include "market/MarketFeed.hpp"
 #include "risk/DrawdownGuard.hpp"
+#include "risk/DrawdownStateStore.hpp"
 #include "risk/GoldTrader.hpp"
 #include "risk/ProtectiveExitManager.hpp"
 #include "risk/OrderRateLimiter.hpp"
@@ -363,6 +365,42 @@ static pulse::PulseConfig buildDefaultConfig()
 }
 
 
+/// Path of the LIVE drawdown state file.
+///
+/// Kept next to the trade DB (normally <repo>/data/trades.db) so every profile
+/// that shares a data directory also shares one baseline file. The engine's
+/// single-instance lock guarantees there is never more than one writer.
+static std::filesystem::path drawdownStatePath(const pulse::PulseConfig &cfg)
+{
+    std::filesystem::path dir = "data";
+    if (!cfg.sqlite.dbPath.empty())
+    {
+        const auto parent =
+            std::filesystem::path(cfg.sqlite.dbPath).parent_path();
+        if (!parent.empty())
+        {
+            dir = parent;
+        }
+    }
+    return dir / "drawdown-state.json";
+}
+
+/// Mutable LIVE cash-flow tracking, threaded through the heartbeat.
+///
+/// The guard's baselines are persisted in `store`. `flow_applied_through_s`
+/// remembers the newest transfer already folded into them, so the next
+/// heartbeat (or the next process, after a restart) applies each transfer
+/// exactly once. `flow_initialized` is false until the first successful
+/// transfer read: a fresh baseline is the current equity, so historical
+/// transfers must not shift it.
+struct LiveDrawdownState
+{
+    pulse::risk::DrawdownStateStore* store = nullptr;
+    std::int64_t flow_applied_through_s = 0;
+    bool flow_initialized = false;
+};
+
+
 // ---------------------------------------------------------------------------
 // logSystemHeartbeat — periodic system health summary
 //
@@ -391,6 +429,7 @@ static void logSystemHeartbeat(
     pulse::exchange::GateRestClient* cfd_rest_client,
     const pulse::execution::PaperAccount* paper_account,
     pulse::risk::DrawdownGuard* drawdown_guard,
+    LiveDrawdownState* drawdown_state,
     std::mutex& rest_mutex)
 {
     // --- Uptime formatting ---
@@ -598,6 +637,96 @@ static void logSystemHeartbeat(
                 dd_inputs.cfd_equity = *cfd_equity;
                 msg << " | cfd " << std::fixed << std::setprecision(2)
                     << *cfd_equity << " USD (avail " << free << ")";
+
+                // External transfers move the account equity without any
+                // trading PnL. In LIVE mode each NEW transfer shifts the
+                // guard's baselines by the same amount (applyExternalFlow)
+                // instead of being subtracted from the equity: that keeps
+                // the raw-equity series continuous at UTC midnight and
+                // across restarts.
+                //
+                // The asset reply's own timestamp bounds the window. The
+                // equity and the transfer history are two separate REST
+                // reads, so a transfer recorded in the same second (or
+                // later) may not be inside the equity snapshot; such a
+                // transfer is deferred to the next heartbeat rather than
+                // applied to an equity that did not contain it.
+                //
+                // A failed/malformed history keeps the breaker alive on RAW
+                // equity. A transfer missed during the outage may read as a
+                // loss (the safe direction); the next successful read applies
+                // it to the baselines. Silently skipping the guard update
+                // instead would disable both drawdown limits while trading
+                // continues.
+                if (nullptr == paper_account && nullptr != drawdown_guard
+                    && nullptr != drawdown_state)
+                {
+                    std::int64_t asset_ts_ms = 0;
+                    if (const auto &assets = value(cfd_result);
+                        assets.is_object())
+                    {
+                        const auto ts = assets.find("timestamp");
+                        if (ts != assets.end() && ts->is_number())
+                        {
+                            asset_ts_ms = ts->get<std::int64_t>();
+                        }
+                    }
+
+                    if (asset_ts_ms <= 1000)
+                    {
+                        PULSE_LOG_WARN("risk",
+                            "CFD asset snapshot carries no usable timestamp — "
+                            "transfer adjustment skipped this heartbeat");
+                    }
+                    else
+                    {
+                        // Defer the whole second containing the asset read:
+                        // a transfer in that second may or may not be in the
+                        // snapshot, so the next heartbeat decides.
+                        const std::int64_t through_s = asset_ts_ms / 1000 - 1;
+
+                        auto transfers = cfd_rest_client->getCfdTransfers();
+                        if (!ok(transfers))
+                        {
+                            PULSE_LOG_WARN("risk",
+                                "CFD transfer history fetch failed — "
+                                "evaluating raw equity (a transfer during "
+                                "the outage may read as PnL)");
+                        }
+                        else if (const auto delta =
+                                     pulse::exchange::cfdTransferDelta(
+                                         value(transfers),
+                                         drawdown_state->flow_applied_through_s,
+                                         through_s);
+                                 delta.has_value())
+                        {
+                            if (!drawdown_state->flow_initialized)
+                            {
+                                // Fresh baseline: anchor the window at this
+                                // snapshot instead of shifting history.
+                                drawdown_state->flow_initialized = true;
+                            }
+                            else if (0.0 != delta->flow)
+                            {
+                                drawdown_guard->applyExternalFlow(
+                                    delta->flow);
+                            }
+                            drawdown_state->flow_applied_through_s =
+                                std::max(
+                                    drawdown_state->flow_applied_through_s,
+                                    through_s);
+                            msg << " | flow " << std::fixed
+                                << std::setprecision(2) << delta->flow
+                                << " USDT";
+                        }
+                        else
+                        {
+                            PULSE_LOG_WARN("risk",
+                                "CFD transfer history reply is malformed — "
+                                "evaluating raw equity");
+                        }
+                    }
+                }
             }
             else
             {
@@ -629,8 +758,24 @@ static void logSystemHeartbeat(
             else
             {
                 PULSE_LOG_DEBUG("system",
-                    "Skipping drawdown equity update — an account balance fetch failed");
+                    "Skipping drawdown equity update — an account balance or "
+                    "transfer-history fetch failed");
             }
+        }
+
+        // Persist the LIVE baselines and the transfer checkpoint so a
+        // restart resumes both the day's drawdown and the cash-flow window
+        // instead of re-arming on the first post-restart snapshot. The
+        // simulated account persists through the paper state file, so this
+        // file is written only when the live guard is active.
+        if (nullptr != drawdown_state && nullptr != drawdown_state->store
+            && nullptr == paper_account && drawdown_guard->peakEquity() > 0.0)
+        {
+            (void)drawdown_state->store->save(pulse::risk::DrawdownState{
+                drawdown_guard->dayKey(),
+                drawdown_guard->peakEquity(),
+                drawdown_guard->dailyStartEquity(),
+                drawdown_state->flow_applied_through_s});
         }
     }
 
@@ -1263,6 +1408,39 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         drawdownGuard.seedEquity(
             paper_account->peakEquity(),
             paper_account->dailyStartEquity());
+    }
+    // Live mode: the paper state file does not exist, so the LIVE guard has
+    // its own state file. The peak is a CONTINUOUS raw-equity high-water mark
+    // (external transfers shift it), so it is restored even when the file
+    // belongs to an earlier UTC day; seeding with the persisted day lets the
+    // first heartbeat roll the daily baseline. Without this, every restart
+    // re-armed the daily baseline on whatever equity happened to exist at
+    // restart time (2026-12-10: 65.38 instead of the day's ~60), inflating
+    // the reported drawdown.
+    std::unique_ptr<pulse::risk::DrawdownStateStore> drawdown_state_store;
+    LiveDrawdownState drawdown_state;
+    if (!paper_mode)
+    {
+        drawdown_state_store =
+            std::make_unique<pulse::risk::DrawdownStateStore>(
+                drawdownStatePath(cfg));
+        drawdown_state.store = drawdown_state_store.get();
+        if (const auto state = drawdown_state_store->load();
+            state.has_value())
+        {
+            drawdownGuard.seedEquity(state->peak_equity,
+                                     state->daily_start_equity,
+                                     state->utc_day);
+            drawdown_state.flow_applied_through_s =
+                state->flow_applied_through_s;
+            drawdown_state.flow_initialized = true;
+            log->info("[L7] Restored live drawdown baselines "
+                      "(UTC day {}, peak {:.2f}, daily start {:.2f}, "
+                      "flow applied through {})",
+                      state->utc_day, state->peak_equity,
+                      state->daily_start_equity,
+                      state->flow_applied_through_s);
+        }
     }
     pulse::risk::OrderRateLimiter  rateLimiter(cfg.risk.maxOrdersPerSec);
     pulse::risk::RiskManager       risk_mgr(cfg.risk, position_mgr,
@@ -2988,6 +3166,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                 cfd_rest ? cfd_rest.get() : nullptr,
                 paper_account.get(),
                 &drawdownGuard,
+                &drawdown_state,
                 rest_mutex);
         }
     }

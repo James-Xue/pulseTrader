@@ -179,6 +179,11 @@ class EndpointRouter
     /// "/api/v4/tradfi/users/assets" — CFD account balance (USD).
     [[nodiscard]] static std::string cfdAssetsPath();
 
+    /// "/api/v4/tradfi/transactions" — deposit/withdraw history between the
+    /// main account and the MT5 CFD account. Used by the drawdown breaker to
+    /// keep external cash flows out of the PnL ratio.
+    [[nodiscard]] static std::string cfdTransactionsPath();
+
     /// "/api/v4/tradfi/positions" — active CFD positions.
     [[nodiscard]] static std::string cfdPositionsPath();
 

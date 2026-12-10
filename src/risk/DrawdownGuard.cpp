@@ -4,6 +4,7 @@
 
 #include "logging/Logger.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 
@@ -46,10 +47,22 @@ DrawdownEquity computeDrawdownEquity(const DrawdownEquityInputs &inputs)
     }
     else
     {
+        // Raw equity. External transfers are NOT subtracted here: doing so
+        // would make the series day-scoped (the flow window resets at UTC
+        // midnight while the peak does not) and restart-scoped. The caller
+        // instead reports each new transfer to applyExternalFlow(), which
+        // shifts the baselines and leaves the equity series continuous.
         out.total += *inputs.cfd_equity;
     }
 
     return out;
+}
+
+std::int64_t utcDayNumber() noexcept
+{
+    const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::hours>(since_epoch).count()
+        / 24;
 }
 
 // ---------------------------------------------------------------------------
@@ -89,20 +102,27 @@ void DrawdownGuard::recordPnl(double pnl, const std::string &strategy_id)
 
 void DrawdownGuard::updateEquity(double equity)
 {
-    // UTC day number (days since 1970-01-01). Integer hours/24 keeps the
-    // boundary DST-free and timezone-independent — the trading day is UTC.
-    const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
-    const auto utc_day = std::chrono::duration_cast<std::chrono::hours>(since_epoch).count() / 24;
-    updateEquity(equity, static_cast<std::int64_t>(utc_day));
+    // The day boundary is shared with the transfer-history filter; keeping
+    // one helper means the baseline roll and the cash-flow window can never
+    // disagree by a day.
+    updateEquity(equity, utcDayNumber());
 }
 
 void DrawdownGuard::seedEquity(double peak_equity, double daily_start_equity)
 {
-    // Restore the persisted baselines (paper mode restart):
+    seedEquity(peak_equity, daily_start_equity, utcDayNumber());
+}
+
+void DrawdownGuard::seedEquity(double peak_equity, double daily_start_equity,
+                               std::int64_t utc_day)
+{
+    // Restore the persisted baselines:
     // 1. Reject non-finite/non-positive values — they are not balances
     // 2. Restore peak and daily-start, with the current equity at the daily
     //    start until the first fresh snapshot arrives
-    // 3. Align the day key so the next update does not roll the baseline
+    // 3. Stamp the persisted day. A LIVE state file may be from an earlier
+    //    day: keeping its day key lets the first update roll the daily
+    //    baseline, while the peak stays continuous across days.
     // 4. Clear any pending plausibility steps from a previous process
     if (!std::isfinite(peak_equity) || peak_equity <= 0.0
         || !std::isfinite(daily_start_equity) || daily_start_equity <= 0.0)
@@ -117,13 +137,40 @@ void DrawdownGuard::seedEquity(double peak_equity, double daily_start_equity)
     m_peakEquity = peak_equity;
     m_dailyStartEquity = daily_start_equity;
     m_currentEquity = daily_start_equity;
-    const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
-    m_dayKey = std::chrono::duration_cast<std::chrono::hours>(since_epoch).count() / 24;
+    m_dayKey = utc_day;
     clearPendingSteps();
 
     PULSE_LOG_INFO("risk",
-        "Seeded drawdown baselines — peak {:.2f}, daily start {:.2f}",
-        m_peakEquity, m_dailyStartEquity);
+        "Seeded drawdown baselines — peak {:.2f}, daily start {:.2f}, "
+        "UTC day {}",
+        m_peakEquity, m_dailyStartEquity, m_dayKey);
+}
+
+void DrawdownGuard::applyExternalFlow(double flow)
+{
+    if (!std::isfinite(flow) || 0.0 == flow)
+    {
+        return;
+    }
+
+    std::unique_lock<std::shared_mutex> write_lock(m_mutex);
+
+    // Shift the baselines, never the equity. Floor at zero: a withdrawal
+    // larger than the peak leaves no capital base to measure a percentage
+    // against; the next snapshot re-arms the peak.
+    if (m_peakEquity > 0.0)
+    {
+        m_peakEquity = std::max(0.0, m_peakEquity + flow);
+    }
+    if (m_dailyStartEquity > 0.0)
+    {
+        m_dailyStartEquity = std::max(0.0, m_dailyStartEquity + flow);
+    }
+
+    PULSE_LOG_INFO("risk",
+        "External flow {:+.2f} applied to drawdown baselines "
+        "(peak {:.2f}, daily start {:.2f})",
+        flow, m_peakEquity, m_dailyStartEquity);
 }
 
 bool DrawdownGuard::acceptSnapshotLocked(double equity)
@@ -396,6 +443,24 @@ double DrawdownGuard::maxDrawdown() const
     return (dd > 0.0) ? dd : 0.0;
 }
 
+double DrawdownGuard::peakEquity() const
+{
+    std::shared_lock<std::shared_mutex> read_lock(m_mutex);
+    return m_peakEquity;
+}
+
+double DrawdownGuard::dailyStartEquity() const
+{
+    std::shared_lock<std::shared_mutex> read_lock(m_mutex);
+    return m_dailyStartEquity;
+}
+
+std::int64_t DrawdownGuard::dayKey() const
+{
+    std::shared_lock<std::shared_mutex> read_lock(m_mutex);
+    return m_dayKey;
+}
+
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
@@ -412,8 +477,7 @@ void DrawdownGuard::resetDaily()
 
     // Keep the day key in sync so the next updateEquity() does not roll again
     // (which would be harmless but would log a spurious baseline reset).
-    const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
-    m_dayKey = std::chrono::duration_cast<std::chrono::hours>(since_epoch).count() / 24;
+    m_dayKey = utcDayNumber();
 
     m_dailyStartEquity = m_currentEquity;
     m_dailyPnl = 0.0;

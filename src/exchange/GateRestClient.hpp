@@ -246,6 +246,15 @@ class GateRestClient
     /// Returns equity, balance, margin, margin_free, unrealized_pnl, storage, outable.
     [[nodiscard]] Result<nlohmann::json> getCfdAssets();
 
+    /// GET /api/v4/tradfi/transactions — deposit/withdraw history between the
+    /// main account and the MT5 CFD account.
+    ///
+    /// The drawdown breaker sums the signed `change` fields since the UTC day
+    /// start so that an operator withdrawal is not mistaken for a trading
+    /// loss (2026-12-10: a 27.68 USDT withdrawal produced a fake 31.6% DD).
+    [[nodiscard]] Result<nlohmann::json> getCfdTransfers(int page = 1,
+                                                         int limit = 100);
+
     /// POST /api/v4/tradfi/transactions — transfer funds between the main
     /// account and the CFD (MT5) account.
     ///

@@ -528,6 +528,21 @@ Result<nlohmann::json> GateRestClient::getCfdPositions()
     return request("GET", EndpointRouter::cfdPositionsPath());
 }
 
+Result<nlohmann::json> GateRestClient::getCfdTransfers(int page, int limit)
+{
+    if (!hasCredentials())
+    {
+        return PulseError{ErrorCode::HttpError,
+                          "Missing API key/secret — cannot query CFD transfers"};
+    }
+    // One page is enough for a trading day: the endpoint returns the newest
+    // rows first, and this account sees a handful of deposits/withdrawals per
+    // day. The parser filters by the UTC day start, not by page position.
+    const std::string query = "page=" + std::to_string(page)
+        + "&limit=" + std::to_string(limit);
+    return request("GET", EndpointRouter::cfdTransactionsPath(), query);
+}
+
 Result<nlohmann::json> GateRestClient::postCfdTransfer(const std::string &asset,
                                                        const std::string &change,
                                                        const std::string &type)
