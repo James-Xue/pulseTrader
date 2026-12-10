@@ -304,6 +304,35 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
     out << "\n[execution]\n"
         << "markets = [\"" << tomlString(strategyMarket) << "\"]\n";
 
+    // 4c. Risk envelope for the real account's mirrored orders (live CFD
+    //     profiles only; testnet and crypto profiles keep the engine
+    //     defaults). The defaults (maxSymbolNotional 500, maxPositionNotional
+    //     1000) reject every 0.01-lot XAUUSD CFD order (0.01 lot = 1 oz at
+    //     ~3.8k USDT notional), so the external sim->real mirror could never
+    //     place one. The notional/count caps follow the historical
+    //     trading.toml envelope; the drawdown guard is widened to 10% / 20%
+    //     because the live CFD balance (~71 USD) would otherwise halt new
+    //     entries after the first ~1.4 USD loss while mirrored strategies
+    //     risk up to 5 USD per trade. max_leverage 1000 admits the paper
+    //     ladder value the pack mirror passes; the account mirror itself
+    //     sizes at 500x (the TradFi CFD ladder). protective_exit_enabled
+    //     matches the live account's historical posture (false): every
+    //     mirrored position carries its exchange-native SL/TP, so the engine
+    //     must not invent exits.
+    if (!testnet && cfdMarket)
+    {
+        out << "\n[risk]\n"
+            << "maxPositionNotionalCfd = 6000\n"
+            << "maxSymbolNotional = 6500\n"
+            << "maxOpenPositions = 20\n"
+            << "maxDailyDrawdown = 0.10\n"
+            << "maxDrawdown = 0.20\n"
+            << "max_leverage = 1000\n"
+            << "minAvailableAfterStopUsd = 6.0\n"
+            << "protective_exit_enabled = false\n"
+            << "maxOrdersPerSec = 5\n";
+    }
+
     // 5. Control socket consumed by this client.
     out << "\n[control]\n"
         << "enabled = true\n"
