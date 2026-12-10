@@ -912,7 +912,8 @@ void OrderFlowExecutor::onOrderComplete(
                            : reservation.request.leverage;
 
     recordCompletedTrade(report, pnl, mt, lev,
-                         reservation.request.quanto_multiplier);
+                         reservation.request.quanto_multiplier,
+                         reservation.request.attribution);
 
     // Announce the terminal report to push subscribers (subscribe_orders →
     // order.update). This runs LAST and inside try/catch: the tracker has
@@ -1010,7 +1011,8 @@ void OrderFlowExecutor::recordExternalClose(const execution::ExecutionReport &re
 
 void OrderFlowExecutor::recordCompletedTrade(
     const execution::ExecutionReport &report, double pnl, MarketType market_type,
-    double leverage, double quanto_multiplier)
+    double leverage, double quanto_multiplier,
+    const std::string &attribution)
 {
 #ifdef PULSE_ENABLE_SQLITE
     if (!m_tradeRecorder)
@@ -1019,13 +1021,16 @@ void OrderFlowExecutor::recordCompletedTrade(
     }
     auto log_app = logging::Logger::get("app");
 
-    // Strategy name: prefer the matched instance (signals usually carry
-    // an empty client_order_id); fall back to the client id.
+    // Strategy name: prefer the matched instance (signals usually carry an
+    // empty client_order_id); then the order's display attribution (the
+    // account mirror names its source strategy there while client_order_id
+    // stays the mirror's reconciliation key); fall back to the client id.
     strategy::TradingSignal sig;
     sig.symbol = report.symbol;
     const auto *inst = matchInstanceConfig(sig);
     const std::string strategy_name =
-        inst ? inst->name : report.client_order_id;
+        inst ? inst->name
+             : (!attribution.empty() ? attribution : report.client_order_id);
 
     auto rec_result = m_tradeRecorder->recordTrade(
         report, pnl, strategy_name, market_type, leverage, quanto_multiplier);

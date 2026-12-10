@@ -2133,8 +2133,11 @@ class PaperEngineServicesTest : public ::testing::Test
     }
 
     /// Same, but hands the risk gate's verdict back to the caller.
+    /// attribution optionally sets the order's display provenance (the
+    /// account mirror's source strategy).
     Result<execution::OrderResponse> placeThroughFlowResult(
-        Side side, const std::string &member, double price)
+        Side side, const std::string &member, double price,
+        const std::string &attribution = {})
     {
         m_price = price;
         execution::OrderRequest req;
@@ -2146,6 +2149,7 @@ class PaperEngineServicesTest : public ::testing::Test
         req.leverage = 1000.0;
         req.quanto_multiplier = 100.0;
         req.client_order_id = member;
+        req.attribution = attribution;
         // Direct flow call: no EngineServices::openOrder to resolve the mark,
         // so the test supplies the reference price the risk gate needs.
         req.reference_price = price;
@@ -2427,6 +2431,7 @@ TEST_F(PaperEngineServicesTest, PostFillOpenFailureAdoptsVenuePosition)
     req.leverage = 1000.0;
     req.quanto_multiplier = 100.0;
     req.client_order_id = "xau_team:adopt:000001";
+    req.attribution = "xau_team:xau_supertrend_1m:000002";
     req.reference_price = 4000.0; // what the risk gate reserved against
 
     const auto placed = m_flow->placeOrder(req);
@@ -2443,6 +2448,40 @@ TEST_F(PaperEngineServicesTest, PostFillOpenFailureAdoptsVenuePosition)
               positions[0].exchange_position_id);
     EXPECT_FALSE(positions[0].exchange_position_id.empty());
     EXPECT_DOUBLE_EQ(4500.0, positions[0].entry_price);
+    // The adoption path keeps the order's display provenance: the dashboard
+    // still names the strategy that opened this real leg. strategy_id stays
+    // empty, exactly like every exchange-imported entry.
+    EXPECT_TRUE(positions[0].strategy_id.empty());
+    EXPECT_EQ("xau_team:xau_supertrend_1m:000002",
+              positions[0].attribution);
+}
+
+TEST_F(PaperEngineServicesTest, MirrorEntryRowRecordsTheSourceStrategy)
+{
+    // The account mirror's real order carries client_order_id
+    // "sim_mirror:<id>" (its reconciliation key) and names the source
+    // strategy in attribution. The entry trade row must record the source
+    // strategy — the dashboard history attributes a round trip from its
+    // entry leg.
+    m_flow->setActiveMarket(MarketType::Cfd);
+    const auto placed = placeThroughFlowResult(
+        Side::Buy, "sim_mirror:XAUUSD_Buy_9", 3621.38,
+        "xau_team:xau_supertrend_1m:000002");
+    ASSERT_TRUE(ok(placed)) << error(placed).message;
+
+    const auto rows = m_recorder->getTrades("XAUUSD");
+    ASSERT_TRUE(ok(rows));
+    bool seen = false;
+    for (const auto &row : value(rows))
+    {
+        if ("sim_mirror:XAUUSD_Buy_9" == row.client_order_id)
+        {
+            seen = true;
+            EXPECT_EQ("xau_team:xau_supertrend_1m:000002",
+                      row.strategy_name);
+        }
+    }
+    EXPECT_TRUE(seen) << "entry row was not recorded";
 }
 
 TEST_F(PaperEngineServicesTest, TradeHistoryReturnsNewestPageAndTimeFilter)

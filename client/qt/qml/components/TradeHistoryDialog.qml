@@ -244,9 +244,12 @@ Dialog {
         return String(side || "")
     }
 
-    /// Attribution shown in the last column. The XAU pack encodes the roster
-    /// member after "xau_team:" in its client order id; mirror OrdersPage so
-    /// both views attribute a fill to the same member.
+    /// Attribution shown in the last column. The engine writes the source
+    /// strategy into the entry row's `strategy` field — for a mirrored real
+    /// position `client_order_id` names the mirror (`sim_mirror:<id>`), not
+    /// the strategy — so `strategy` comes first. The controller helper
+    /// reduces the same xau_team:/xau_pack:/sim_mirror tags as the
+    /// dashboard's position cards, keeping both views in step.
     function strategyLabel(row) {
         const clientId = String(row.client_order_id || "")
         const strategy = String(row.strategy || "")
@@ -260,13 +263,11 @@ Dialog {
             || clientId.endsWith("_sync")) {
             return qsTr("Manual order")
         }
-        if (clientId.indexOf("xau_team:") === 0) {
-            const parts = clientId.split(":")
-            if (parts.length > 1 && parts[1] !== "") {
-                return parts[1]
-            }
+        const source = "" !== strategy ? strategy : clientId
+        if (root.controller) {
+            return root.controller.strategyLabel("", source)
         }
-        return row.strategy || clientId || Format.dash
+        return source || Format.dash
     }
 
     // -- Table geometry -----------------------------------------------------

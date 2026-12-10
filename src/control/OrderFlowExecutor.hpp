@@ -339,9 +339,14 @@ class OrderFlowExecutor
 
     /// Shared SQLite record path for completed trades (onOrderComplete and
     /// recordCfdClose both end here).
+    /// attribution (optional) is the order's display provenance: when set it
+    /// names the strategy that caused the fill (the account mirror's source
+    /// leg) and takes precedence over the client order tag, which for a
+    /// mirror names the mirror, not the strategy.
     void recordCompletedTrade(const execution::ExecutionReport &report,
                               double pnl, MarketType market_type,
-                              double leverage, double quanto_multiplier);
+                              double leverage, double quanto_multiplier,
+                              const std::string &attribution = {});
 
     StrategyConfig m_strategyCfg;
     const bool m_signalOnly; ///< Startup default observability flag (config [strategy]
