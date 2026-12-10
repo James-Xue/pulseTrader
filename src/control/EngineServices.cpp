@@ -2961,6 +2961,68 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
                             static_cast<std::int64_t>(create_secs)}});
             }
 
+            // A CFD fill records the OPENING ORDER TICKET as its exchange
+            // id, while this venue list uses a different position-record id.
+            // Without adoption the fill-created position and the imported
+            // venue position coexist until the 60 s ghost prune: the book
+            // shows two real positions for one trade, then the survivor (the
+            // imported one) has no strategy tag, and an external mirror that
+            // tracked the pruned id loses the position. Adopt the unlinked
+            // local position into the venue id instead of importing a copy.
+            const Side fill_side = is_long ? Side::Buy : Side::Sell;
+            const auto book = m_positionMgr.getAllPositions();
+            const bool already_linked = std::ranges::any_of(
+                book,
+                [&](const auto &pos)
+                {
+                    return MarketType::Cfd == pos.market_type
+                        && exchange_id == pos.exchange_position_id;
+                });
+            if (!already_linked)
+            {
+                std::string candidate;
+                auto best_gap = std::chrono::seconds::max();
+                for (const auto &pos : book)
+                {
+                    if (MarketType::Cfd != pos.market_type
+                        || pos.symbol != symbol
+                        || pos.side != fill_side
+                        || std::abs(pos.quantity - volume) > 1e-9)
+                    {
+                        continue;
+                    }
+                    // Already tied to another live venue position.
+                    if (!pos.exchange_position_id.empty()
+                        && std::ranges::find(live_exchange_ids,
+                                             pos.exchange_position_id)
+                               != live_exchange_ids.end())
+                    {
+                        continue;
+                    }
+                    const auto gap = std::chrono::duration_cast<
+                        std::chrono::seconds>(
+                            pos.open_time > open_time
+                                ? pos.open_time - open_time
+                                : open_time - pos.open_time);
+                    if (gap < best_gap)
+                    {
+                        best_gap = gap;
+                        candidate = pos.position_id;
+                    }
+                }
+                if (!candidate.empty()
+                    && best_gap <= std::chrono::seconds{ 120 })
+                {
+                    m_positionMgr.setExchangePositionId(candidate,
+                                                        exchange_id);
+                    PULSE_LOG_INFO(
+                        "app",
+                        "Position sync (CFD): adopted engine position {} "
+                        "into exchange position id {}",
+                        candidate, exchange_id);
+                }
+            }
+
             // CFD symbols carry their own contract-size multiplier in the
             // symbol registry (quanto=100 for XAUUSD = 1 lot of 100 oz).
             // Use the same multiplier as the fill path so notional/PnL
