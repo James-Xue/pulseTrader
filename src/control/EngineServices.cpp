@@ -3161,6 +3161,26 @@ nlohmann::json EngineServices::syncPositions()
         summary["pruned"] = pruned;
     }
 
+#ifdef PULSE_ENABLE_SQLITE
+    // CFD fills record the ORDER id where the history linker expects the
+    // venue POSITION id (the order response does not echo the position id).
+    // The sync above just learned the real id, so backfill the entry rows;
+    // the history reader can then pair an entry with its exit instead of
+    // showing them as two unrelated trades.
+    if (nullptr != m_tradeRecorder)
+    {
+        for (const auto &pos : m_positionMgr.getAllPositions())
+        {
+            if (pos.strategy_id.empty() || pos.exchange_position_id.empty())
+            {
+                continue;
+            }
+            (void)m_tradeRecorder->setExchangePositionId(
+                pos.strategy_id, pos.exchange_position_id);
+        }
+    }
+#endif
+
     return summary;
 }
 

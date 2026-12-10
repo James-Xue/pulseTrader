@@ -527,3 +527,43 @@ TEST(TradeRecorder, EntryRowsLeaveExcursionsNull)
     EXPECT_FALSE(value(rows)[0].mfe_usd.has_value());
     EXPECT_FALSE(value(rows)[0].mae_usd.has_value());
 }
+
+TEST(TradeRecorder, SetExchangePositionIdBackfillsTheOpenRow)
+{
+    // CFD fills record the ORDER id; position sync later learns the venue
+    // POSITION id and backfills the entry row so the history reader can pair
+    // it with its exit (2026-12-10: entry ...741, close ...736).
+    auto recorder = open_memory_db();
+    auto report = make_report("ORD-OPEN");
+    report.client_order_id = "sim_mirror:pp-1";
+    report.exchange_position_id = "ORDER-ID-1";
+    ASSERT_TRUE(ok(recorder.recordTrade(report, 0.0, "sim_mirror:pp-1",
+                                        MarketType::Cfd, 1000.0, 100.0)));
+
+    ASSERT_TRUE(ok(recorder.setExchangePositionId("sim_mirror:pp-1",
+                                                  "POS-ID-9")));
+
+    const auto rows = recorder.getTrades();
+    ASSERT_TRUE(ok(rows));
+    ASSERT_EQ(1u, value(rows).size());
+    EXPECT_EQ("POS-ID-9", value(rows)[0].exchange_position_id);
+}
+
+TEST(TradeRecorder, SetExchangePositionIdLeavesCloseRowsAlone)
+{
+    // Only the pnl == 0 entry row may be relinked; a finished close keeps
+    // the venue position id it was recorded with.
+    auto recorder = open_memory_db();
+    auto report = make_report("ORD-CLOSE");
+    report.exchange_position_id = "POS-ID-1";
+    ASSERT_TRUE(ok(recorder.recordTrade(report, 3.5, "close",
+                                        MarketType::Cfd, 1000.0, 100.0)));
+
+    ASSERT_TRUE(ok(recorder.setExchangePositionId("momentum_scalper",
+                                                  "POS-ID-NEW")));
+
+    const auto rows = recorder.getTrades();
+    ASSERT_TRUE(ok(rows));
+    ASSERT_EQ(1u, value(rows).size());
+    EXPECT_EQ("POS-ID-1", value(rows)[0].exchange_position_id);
+}

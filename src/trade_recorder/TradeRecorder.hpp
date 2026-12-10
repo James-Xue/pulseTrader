@@ -63,6 +63,20 @@ class TradeRecorder
         double leverage = 1.0,
         double quanto_multiplier = 1.0);
 
+    /// Backfill the venue position id on the open row for `client_order_id`.
+    ///
+    /// CFD fills report the ORDER id in ExecutionReport.exchange_position_id
+    /// (the order response does not echo the venue position id), while the
+    /// history view pairs an entry with its exit by exchange_position_id.
+    /// Once position sync learns the real position id, the entry row must be
+    /// corrected or the pair renders as two separate trades. Targets only the
+    /// newest row for the client id with pnl == 0 (the entry); close rows
+    /// keep the id they were recorded with. No-op for empty inputs, and safe
+    /// to call repeatedly (idempotent).
+    [[nodiscard]] Result<bool> setExchangePositionId(
+        const std::string &client_order_id,
+        const std::string &exchange_position_id);
+
     /// Query trades filtered by symbol and/or time range.
     /// Empty symbol + zero timestamps returns all trades.
     [[nodiscard]] Result<std::vector<TradeRecord>> getTrades(

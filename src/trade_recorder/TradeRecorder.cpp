@@ -387,6 +387,44 @@ Result<bool> TradeRecorder::recordTrade(
     }
 }
 
+Result<bool> TradeRecorder::setExchangePositionId(
+    const std::string &client_order_id,
+    const std::string &exchange_position_id)
+{
+    if (client_order_id.empty() || exchange_position_id.empty())
+    {
+        return true;
+    }
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (!m_db)
+    {
+        return PulseError{ErrorCode::TradeRecorderNotOpen,
+                          "database is not open"};
+    }
+
+    try
+    {
+        // Only the newest ENTRY row (pnl == 0) may be relinked. A close row
+        // already carries the correct venue position id, and rewriting it
+        // would point a finished round trip at another position.
+        SQLite::Statement stmt(*m_db,
+            "UPDATE trades SET exchange_position_id = ? "
+            "WHERE id = (SELECT id FROM trades "
+            "            WHERE client_order_id = ? AND pnl = 0 "
+            "            ORDER BY timestamp DESC, id DESC LIMIT 1)");
+        stmt.bind(1, exchange_position_id);
+        stmt.bind(2, client_order_id);
+        stmt.exec();
+        return true;
+    }
+    catch (const SQLite::Exception &e)
+    {
+        return PulseError{ErrorCode::TradeRecorderInsertFailed, e.what()};
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Queries
 // ---------------------------------------------------------------------------
