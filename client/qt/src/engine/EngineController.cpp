@@ -417,6 +417,31 @@ void EngineController::refreshAll()
     pollGtStatus();
 }
 
+void EngineController::alignPolling()
+{
+    // Phase-lock the per-method timers. The live and simulated controllers
+    // run the SAME cadence constants; restarting both in one event-loop turn
+    // makes every later tick fire both controllers' same-kind polls together,
+    // so the dashboard's two cards render snapshots taken at the same moment
+    // instead of drifting apart by the difference in their start times.
+    if (!m_pollingEnabled || ConnectionState::Ready != m_connectionState)
+    {
+        return;
+    }
+
+    for (QTimer *timer : { &m_statusTimer, &m_positionsTimer, &m_ordersTimer,
+                           &m_signalsTimer, &m_accountTimer,
+                           &m_strategiesTimer, &m_riskTimer,
+                           &m_goldTraderTimer, &m_gtStatusTimer })
+    {
+        if (timer->isActive())
+        {
+            // restart() resets the phase while keeping the interval.
+            timer->start();
+        }
+    }
+}
+
 void EngineController::startPolling()
 {
     m_statusTimer.start();

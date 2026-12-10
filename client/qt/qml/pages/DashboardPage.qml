@@ -103,6 +103,22 @@ Flickable {
         }
     }
 
+    /// The LIVE and SIM cards are two independent controllers, each with its
+    /// own timers started when its sockets became ready. Phase-lock them once
+    /// both are Ready (and whenever polling is re-enabled) so both accounts
+    /// are fetched on the same tick and their cards update together instead
+    /// of drifting apart by their connection start times.
+    function alignAccountPolling() {
+        if (!root.liveController || !root.paperController) {
+            return
+        }
+        if (root.liveController.connectionState === EngineController.Ready
+            && root.paperController.connectionState === EngineController.Ready) {
+            root.liveController.alignPolling()
+            root.paperController.alignPolling()
+        }
+    }
+
     ColumnLayout {
         id: content
         x: Style.pad
@@ -153,7 +169,13 @@ Flickable {
 
             MacButton {
                 text: qsTr("Refresh")
-                onClicked: if (root.controller) root.controller.refreshAll()
+                // Both account cards are separate controllers on separate
+                // sockets; one Refresh must update both, not only the page's
+                // primary controller.
+                onClicked: {
+                    if (root.liveController) root.liveController.refreshAll()
+                    if (root.paperController) root.paperController.refreshAll()
+                }
             }
         }
 
@@ -572,9 +594,26 @@ Flickable {
         }
     }
 
+    /// Keep the two account cards on one refresh phase (see
+    /// alignAccountPolling above). Both controllers run the same cadence
+    /// constants, so restarting their timers in the same event-loop turn
+    /// locks the LIVE/SIM polls together.
+    Connections {
+        target: root.liveController
+        onConnectionStateChanged: root.alignAccountPolling()
+        onPollingEnabledChanged: root.alignAccountPolling()
+    }
+
+    Connections {
+        target: root.paperController
+        onConnectionStateChanged: root.alignAccountPolling()
+        onPollingEnabledChanged: root.alignAccountPolling()
+    }
+
     Component.onCompleted: {
         reverseBox.checked = pack.reverse
         syncRealBox.checked = pack.syncReal
+        root.alignAccountPolling()
     }
 
     ConfirmDialog {

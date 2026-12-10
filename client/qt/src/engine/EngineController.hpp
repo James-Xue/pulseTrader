@@ -201,6 +201,16 @@ public:
     Q_INVOKABLE void disconnectFromEngine();
     Q_INVOKABLE void refreshAll();
 
+    /// Restart the active poll timers so their next tick lands in the same
+    /// event-loop turn as another controller's. The dual-account dashboard
+    /// attaches a SECOND controller to the opposite stack (live 8081 / sim
+    /// 8082); both run the same cadence constants but start their timers when
+    /// their sockets become ready, so without this the two account cards
+    /// refresh on drifting phases. The dashboard calls this on both
+    /// controllers back-to-back once both are Ready (and when polling is
+    /// re-enabled), making every subsequent tick fetch both accounts together.
+    Q_INVOKABLE void alignPolling();
+
     /// Close one open position by its engine `position_id` (the id shown in
     /// PositionDetailDialog). `quantity` <= 0 closes the whole position; a
     /// positive value performs a partial close. The request goes out on the
