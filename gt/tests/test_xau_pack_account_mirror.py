@@ -52,6 +52,7 @@ class FakeBook:
         ))
         self.positions.append({
             "position_id": position_id,
+            "exchange_position_id": f"{self.prefix}-ex-{self._seq}",
             "strategy_id": kwargs.get("client_order_id") or "",
             "symbol": symbol,
             "side": side,
@@ -62,17 +63,24 @@ class FakeBook:
         })
         return {"position_id": position_id}
 
+    def _require(self, position_id: str) -> dict:
+        """Raise like the engine does when a local position id is unknown."""
+        for row in self.positions:
+            if row["position_id"] == position_id:
+                return row
+        raise RuntimeError(f"position not found: {position_id}")
+
     def modify_sl_tp(self, position_id: str, sl_price: float | None = None,
                      tp_price: float | None = None) -> dict:
         self.calls.append(("modify", position_id, sl_price, tp_price))
-        for row in self.positions:
-            if row["position_id"] == position_id:
-                row["sl_price"] = sl_price
-                row["tp_price"] = tp_price
+        row = self._require(position_id)
+        row["sl_price"] = sl_price
+        row["tp_price"] = tp_price
         return {}
 
     def close_position(self, position_id: str) -> dict:
         self.calls.append(("close", position_id))
+        self._require(position_id)
         self.positions = [row for row in self.positions
                           if row["position_id"] != position_id]
         return {}
@@ -171,6 +179,53 @@ class AccountMirrorTest(unittest.TestCase):
 
         closes = self.calls(self.real, "close")
         self.assertEqual(1, len(closes))
+        self.assertNotIn("pp-900", executor.state["account_mirror"])
+
+    def test_modify_recovers_a_rebuilt_real_id(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row())
+        executor.run_once()
+        record = executor.state["account_mirror"]["pp-900"]
+
+        # Engine restart: the local id is rebuilt and an imported position
+        # loses its strategy tag; the exchange id survives.
+        row = self.real.positions[0]
+        row["position_id"] = "real-sync-1"
+        row["strategy_id"] = ""
+        self.sim.positions[0]["sl_price"] = 3790.0
+        record["retry_next_ms"] = 0
+
+        executor.run_once()  # stale id: modify fails and drops the local id
+        record["retry_next_ms"] = 0
+        executor.run_once()  # resolves by exchange id, then modifies
+
+        modifies = self.calls(self.real, "modify")
+        self.assertEqual(("modify", "real-sync-1", 3790.0, 3812.0),
+                         modifies[-1])
+        self.assertEqual("real-sync-1", record["real_position_id"])
+
+    def test_close_recovers_a_rebuilt_real_id(self) -> None:
+        executor = self.make_executor(sync_real=True)
+        self.arm(executor)
+        self.sim.positions.append(team_row())
+        executor.run_once()
+        record = executor.state["account_mirror"]["pp-900"]
+
+        row = self.real.positions[0]
+        row["position_id"] = "real-sync-1"
+        row["strategy_id"] = ""
+        self.sim.positions.clear()
+        record["retry_next_ms"] = 0
+
+        executor.run_once()  # close(stale) fails -> adopts the book's id
+        self.assertIn("pp-900", executor.state["account_mirror"])
+        self.assertEqual("real-sync-1", record["real_position_id"])
+
+        record["retry_next_ms"] = 0
+        executor.run_once()  # closes the rebuilt id and drops the record
+        self.assertEqual(("close", "real-sync-1"),
+                         self.calls(self.real, "close")[-1])
         self.assertNotIn("pp-900", executor.state["account_mirror"])
 
     def test_reverse_flips_the_account_mirror(self) -> None:

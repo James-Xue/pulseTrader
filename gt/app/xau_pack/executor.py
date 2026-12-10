@@ -1088,8 +1088,20 @@ class XauPackExecutor:
             return "unknown"
         matches = [row for row in rows
                    if str(row.get("strategy_id") or "").startswith(client_id)]
+        # The engine rebuilds its local position ids on restart and an
+        # imported exchange position loses the client tag, so the strategy-id
+        # match above goes blind. The EXCHANGE position id survives both, so
+        # fall back to it before declaring the mirror absent (otherwise a
+        # restart would orphan the real leg).
+        exchange_id = str(rec.get("real_exchange_position_id") or "")
+        if not matches and exchange_id:
+            matches = [row for row in rows
+                       if str(row.get("exchange_position_id") or "")
+                       == exchange_id]
         if matches:
             rec["real_position_id"] = str(matches[-1].get("position_id") or "")
+            rec["real_exchange_position_id"] = str(
+                matches[-1].get("exchange_position_id") or "") or exchange_id
             rec.pop("resolve_next_ms", None)
             log.warning("account mirror resolved %s -> real position %s",
                         client_id, rec["real_position_id"])
@@ -1187,6 +1199,10 @@ class XauPackExecutor:
             log.warning("account REAL mirror modify %s sl=%s tp=%s",
                         real_id, sl, tp)
         else:
+            # The engine may have rebuilt its local position id (restart).
+            # Drop it so the next pass re-resolves from the exchange id
+            # instead of retrying a dead id forever.
+            rec["real_position_id"] = ""
             self._account_defer(rec)
         return True
 
@@ -1213,11 +1229,27 @@ class XauPackExecutor:
             log.warning("account REAL mirror close %s", real_id)
             return True
         rows = self._real_positions()
-        if rows is not None and not any(
-                str(row.get("position_id")) == real_id for row in rows):
-            log.info("account real mirror %s is already flat; dropping it",
-                     real_id)
-            return True
+        if rows is not None:
+            current = next(
+                (row for row in rows
+                 if str(row.get("position_id")) == real_id), None)
+            exchange_id = str(rec.get("real_exchange_position_id") or "")
+            if current is None and exchange_id:
+                current = next(
+                    (row for row in rows
+                     if str(row.get("exchange_position_id") or "")
+                     == exchange_id), None)
+            if current is None:
+                log.info("account real mirror %s is already flat; dropping it",
+                         real_id)
+                return True
+            new_id = str(current.get("position_id") or "")
+            if new_id and new_id != real_id:
+                # The engine rebuilt its local id across a restart: retry the
+                # close against the id the book carries now.
+                log.warning("account real mirror %s -> %s after restart",
+                            real_id, new_id)
+                rec["real_position_id"] = new_id
         self._account_defer(rec)
         return False
 
