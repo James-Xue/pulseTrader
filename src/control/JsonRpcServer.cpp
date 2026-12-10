@@ -387,7 +387,20 @@ void JsonRpcServer::acceptLoop()
 {
     // Non-blocking acceptor + poll() so stop() can interrupt the loop
     // (blocking accept() cannot be woken by close() from another thread).
-    m_acceptor.non_blocking(true);
+    // start() and stop() may run back-to-back — an embedded engine that is
+    // asked to stop during startup does exactly that: stop() closes the
+    // acceptor before this thread gets its first slice, and non_blocking()
+    // then throws EBADF. The exception must not escape the thread function
+    // (it would terminate the process), so an already-closed acceptor simply
+    // ends the loop.
+    try
+    {
+        m_acceptor.non_blocking(true);
+    }
+    catch (const std::exception &)
+    {
+        return;
+    }
 
     while (m_running.load(std::memory_order_acquire))
     {
