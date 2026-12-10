@@ -219,8 +219,6 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
     // "CFD symbol metadata loaded (0 symbols)"), which is what delayed the
     // whole dashboard. Use the profile's CFD symbol instead.
     const bool cfdMarket = QStringLiteral("cfd") == strategyMarket;
-    const QString primarySymbol = cfdMarket ? QStringLiteral("XAUUSD")
-                                            : QStringLiteral("BTC_USDT");
 
     QString config;
     QTextStream out(&config);
@@ -286,38 +284,25 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
         << "toConsole = true\n"
         << "toFile = false\n";
 
-    // 4. Strategies. signal_only keeps auto_trade off for every instance: the
-    //    engine streams signals and balances, and places no orders.
+    // 4. Strategies. The LIVE stack deliberately carries NONE: strategy
+    //    execution belongs to the co-hosted simulated account (the embedded
+    //    GT team), so the real account never evaluates or places a strategy
+    //    order. signal_only stays as the fail-safe seed for any future live
+    //    instance; the validator accepts the empty list because
+    //    [sim_account] is enabled.
     out << "\n[strategy]\n"
         << "signal_only = true\n"
         << "signal_aggregator_threshold = 0.7\n"
         << "signal_cooldown_sec = 30\n";
 
-    const auto writeInstance = [&out, &strategyMarket,
-                                &primarySymbol](const char* name,
-                                                double quantity,
-                                                double confidence,
-                                                int pollMs)
-    {
-        out << "\n[[strategy.instances]]\n"
-            << "name = \"" << name << "\"\n"
-            << "symbol = \"" << tomlString(primarySymbol) << "\"\n"
-            << "market_type = \"" << tomlString(strategyMarket) << "\"\n"
-            << "order_quantity = " << quantity << "\n"
-            << "min_confidence = " << confidence << "\n"
-            << "enabled = true\n"
-            << "poll_interval_ms = " << pollMs << "\n";
-    };
-
-    writeInstance("momentum_scalper", 0.001, 0.6, 500);
-
-    // The CFD venue has no order-book channel, and the engine's config
-    // validator rejects orderbook_scalper on market_type "cfd". Keep the
-    // generated monitor config valid for whichever market the profile picks.
-    if (!cfdMarket)
-    {
-        writeInstance("orderbook_scalper", 0.001, 0.65, 200);
-    }
+    // 4b. Execution wiring. A strategy-free live stack is valid only when a
+    //     market is explicitly wired: [execution] keeps the profile market's
+    //     feed and order executor alive for manual orders and external
+    //     runtimes (has_<market> in runTrade), and runTrade otherwise exits
+    //     with "No strategies registered". The feed's symbols fall back to
+    //     the generated `symbols` list, so no per-market list is needed.
+    out << "\n[execution]\n"
+        << "markets = [\"" << tomlString(strategyMarket) << "\"]\n";
 
     // 5. Control socket consumed by this client.
     out << "\n[control]\n"

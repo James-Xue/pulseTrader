@@ -647,10 +647,12 @@ PulseError validateConfig(const PulseConfig &cfg)
     // -----------------------------------------------------------------------
     // 6. Strategy instances
     // -----------------------------------------------------------------------
-    // A strategy-free engine is valid only when the L7 gold trader is
-    // enabled: the supervisor manages positions that may have been opened
-    // manually, and it does not need a StrategyBase instance to run.
-    if (cfg.strategy.strategies.empty() && !cfg.gold_trader.enabled)
+    // A strategy-free engine is valid when the L7 gold trader supervises
+    // positions by itself, or when the process hosts a simulated account: in
+    // the single-process client every strategy runs on the sim stack, so the
+    // live side deliberately carries none.
+    if (cfg.strategy.strategies.empty() && !cfg.gold_trader.enabled
+        && !cfg.sim_account.enabled)
     {
         return PulseError{ErrorCode::ConfigValidationError,
                           "at least one strategy instance must be defined "

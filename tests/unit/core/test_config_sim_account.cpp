@@ -39,9 +39,10 @@ PulseConfig makeSimConfig()
     cfg.control.port = 8081;
     cfg.sqlite.dbPath = "data/trades.db";
 
-    // validateConfig requires at least one strategy instance (or the gold
-    // trader). The sim account itself does not need one; this keeps the live
-    // half of the fixture realistic.
+    // validateConfig requires at least one strategy instance unless the gold
+    // trader or [sim_account] is enabled. The fixture keeps one so the live
+    // half stays realistic; StrategyFreeLiveSideIsValidWithAHostedSim covers
+    // the SPC shape (live side empty, sim carries the strategies).
     StrategyInstanceConfig inst;
     inst.name = "btc_test";
     inst.symbol = "BTC_USDT";
@@ -87,6 +88,15 @@ void expectInvalid(const PulseConfig &cfg, const std::string &needle)
 TEST(ConfigSimAccountTest, ValidLivePlusSimConfigPasses)
 {
     expectValid(makeSimConfig());
+}
+
+TEST(ConfigSimAccountTest, StrategyFreeLiveSideIsValidWithAHostedSim)
+{
+    // The single-process client runs every strategy on the simulated
+    // account; the live side legitimately carries no strategy instance.
+    PulseConfig cfg = makeSimConfig();
+    cfg.strategy.strategies.clear();
+    expectValid(cfg);
 }
 
 TEST(ConfigSimAccountTest, LiveCredentialsAreRequired)

@@ -172,8 +172,12 @@ void TestSecretStore::configMainnet()
 
     QVERIFY(config.contains(QStringLiteral("testnet = false")));
     QVERIFY(config.contains(QStringLiteral("active_market = \"spot\"")));
-    QVERIFY(config.contains(QStringLiteral("market_type = \"spot\"")));
     QVERIFY(config.contains(QStringLiteral("signal_only = true")));
+    // The LIVE stack carries no strategy instance; [execution] keeps the
+    // profile market wired for manual orders and external runtimes.
+    QVERIFY(!config.contains(QStringLiteral("[[strategy.instances]]")));
+    QVERIFY(config.contains(QStringLiteral("[execution]")));
+    QVERIFY(config.contains(QStringLiteral("markets = [\"spot\"]")));
     // The watchlist is uppercased, deduplicated and kept separate from the
     // fallback `symbols` array.
     QVERIFY(config.contains(
@@ -192,6 +196,7 @@ void TestSecretStore::configMainnet()
         QStringLiteral("/repo"));
     QVERIFY(rooted.contains(
         QStringLiteral("dbPath = \"/repo/data/trades.db\"")));
+    QVERIFY(rooted.contains(QStringLiteral("markets = [\"cfd\"]")));
 }
 
 void TestSecretStore::configTestnetForcesFutures()
@@ -205,8 +210,8 @@ void TestSecretStore::configTestnetForcesFutures()
 
     QVERIFY(config.contains(QStringLiteral("testnet = true")));
     QVERIFY(config.contains(QStringLiteral("active_market = \"futures\"")));
-    QVERIFY(!config.contains(QStringLiteral("market_type = \"spot\"")));
-    QVERIFY(config.contains(QStringLiteral("market_type = \"futures\"")));
+    QVERIFY(!config.contains(QStringLiteral("[[strategy.instances]]")));
+    QVERIFY(config.contains(QStringLiteral("markets = [\"futures\"]")));
     QVERIFY(!config.contains(QStringLiteral("proxyUrl")));
 }
 
