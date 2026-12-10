@@ -31,6 +31,9 @@ class FakeBook:
         self.prefix = prefix
         self.positions: list[dict] = []
         self.calls: list[tuple] = []
+        # Full keyword payload of every open_order call, for assertions that
+        # do not fit the compact `calls` tuple (e.g. display attribution).
+        self.open_kwargs: list[dict] = []
         self._seq = 0
 
     def connect(self) -> None:
@@ -45,6 +48,7 @@ class FakeBook:
     def open_order(self, symbol: str, side: str, quantity: float,
                    **kwargs) -> dict:
         self._seq += 1
+        self.open_kwargs.append(dict(kwargs))
         position_id = f"{self.prefix}-{self._seq}"
         self.calls.append((
             "open", side, quantity, kwargs.get("sl_price"),
@@ -142,6 +146,10 @@ class AccountMirrorTest(unittest.TestCase):
         self.assertEqual(1, len(opens))
         self.assertEqual(("open", "buy", 0.01, 3795.0, 3812.0,
                           "sim_mirror:pp-900"), opens[0])
+        # The real order's correlation id names the mirror; the source
+        # strategy travels separately so the live engine can show it.
+        self.assertEqual("xau_team:pp-900",
+                         self.real.open_kwargs[-1].get("attribution"))
         record = executor.state["account_mirror"]["pp-900"]
         self.assertEqual("real-1", record["real_position_id"])
 

@@ -430,6 +430,11 @@
         <source>%1 capital events · last: %2</source>
         <translation type="vanished">%1 条资本事件 · 最近:%2</translation>
     </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="437"/>
+        <source>Strategy</source>
+        <translation>策略</translation>
+    </message>
 </context>
 <context>
     <name>DateTimeWheel</name>
@@ -3918,6 +3923,11 @@
         <location filename="../src/engine/EngineController.cpp" line="1191"/>
         <source>The leader owns the team budget, arbitrates same-symbol conflicts, enforces the daily-loss, peak-drawdown and kill brakes, and attributes every fill to a member. It never places an order of its own.</source>
         <translation>组长管理团队预算、仲裁同品种冲突、执行日亏/峰值回撤/熔断闸门,并把每笔成交归因到成员;它从不自己下单。</translation>
+    </message>
+    <message>
+        <location filename="../src/engine/EngineController.cpp" line="979"/>
+        <source>SIM mirror</source>
+        <translation>模拟镜像</translation>
     </message>
 </context>
 <context>

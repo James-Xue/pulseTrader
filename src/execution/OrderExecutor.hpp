@@ -30,6 +30,16 @@ struct OrderRequest
     Price price;                ///< Limit price (required for Limit/PostOnly, ignored for Market).
     std::string client_order_id; ///< Optional client-assigned ID for tracking.
 
+    /// Optional display attribution: the strategy that CAUSED this order when
+    /// that is not the client order id. The sim→live account mirror re-issues
+    /// a simulated strategy's position under its own correlation id
+    /// (`sim_mirror:<position_id>`), which is what Position::strategy_id keeps
+    /// for idempotency and mirror reconciliation; this field carries the
+    /// source strategy (`xau_team:<member>:<seq>`) so get_positions and the
+    /// dashboard can name it. Empty = the client order id is the attribution,
+    /// i.e. the historical behaviour. Never sent to the exchange.
+    std::string attribution;
+
     // Futures-specific fields (defaults make spot orders work unchanged).
     MarketType market_type;     ///< Spot or Futures (default Spot).
     double leverage;            ///< Leverage multiplier (futures only, default 1.0).
@@ -68,6 +78,7 @@ struct OrderRequest
         , quantity{ 0.0 }
         , price{ 0.0 }
         , client_order_id{}
+        , attribution{}
         , market_type{ MarketType::Spot }
         , leverage{ 0.0 }   ///< 0 = do not manage leverage (no API call)
         , reduce_only{ false }

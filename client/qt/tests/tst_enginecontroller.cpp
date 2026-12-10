@@ -31,6 +31,7 @@ private slots:
     void initTestCase();
     void goldTradersAndSelection();
     void teamRosterIncludesTheLeader();
+    void strategyLabelFormatting();
     void redUpSettingRoundTrips();
     void paperModeSettingRoundTrips();
     void tradeHistoryDateWindow();
@@ -258,6 +259,52 @@ void TestEngineController::teamRosterIncludesTheLeader()
              1);
 
     qunsetenv("GT_TEAM_CONFIG");
+}
+
+void TestEngineController::strategyLabelFormatting()
+{
+    // The dashboard's Strategy column reduces engine tags to the strategy
+    // that opened the position. Attribution wins over the client order tag;
+    // recognised prefixes are unwrapped, an unknown bare tag is shown as-is
+    // and an empty one becomes a dash.
+    EngineController controller;
+
+    // 1. Display attribution (account mirror) wins over the client tag.
+    QCOMPARE(controller.strategyLabel(
+                 QStringLiteral("xau_team:xau_supertrend_1m:000002"),
+                 QStringLiteral("sim_mirror:XAUUSD_Buy_1")),
+             QStringLiteral("xau_supertrend_1m"));
+
+    // 2. Direct team fills carry the member in the client tag itself.
+    QCOMPARE(controller.strategyLabel(
+                 QString(), QStringLiteral("xau_team:xau_bouncy_1m:000001")),
+             QStringLiteral("xau_bouncy_1m"));
+
+    // 3. XAU pack fills, simulated and the :real: mirror.
+    QCOMPARE(controller.strategyLabel(
+                 QString(), QStringLiteral("xau_pack:v10_1m:3")),
+             QStringLiteral("v10_1m"));
+    QCOMPARE(controller.strategyLabel(
+                 QString(), QStringLiteral("xau_pack:v10_1m:real:3")),
+             QStringLiteral("v10_1m"));
+
+    // 4. A pre-attribution mirror record names no strategy; say so instead
+    //    of showing the opaque id. The translator may be English here (the
+    //    test binary loads no catalog), so compare against the source string
+    //    through tr() rather than a literal.
+    QCOMPARE(controller.strategyLabel(
+                 QString(), QStringLiteral("sim_mirror:XAUUSD_Buy_2")),
+             EngineController::tr("SIM mirror"));
+
+    // 5. Engine strategies and empty/manual positions.
+    QCOMPARE(controller.strategyLabel(
+                 QString(), QStringLiteral("momentum_scalper_BTC_USDT")),
+             QStringLiteral("momentum_scalper_BTC_USDT"));
+    QCOMPARE(controller.strategyLabel(QString(), QString()), QStringLiteral("—"));
+
+    // 6. Whitespace-only values are treated as empty, not as a tag.
+    QCOMPARE(controller.strategyLabel(QStringLiteral("  "), QString()),
+             QStringLiteral("—"));
 }
 
 void TestEngineController::redUpSettingRoundTrips()

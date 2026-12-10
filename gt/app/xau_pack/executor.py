@@ -1170,6 +1170,11 @@ class XauPackExecutor:
                 size_authority="caller",
                 sl_price=sl,
                 tp_price=tp,
+                # The correlation id above names the mirror, not the strategy
+                # that caused the position: carry the simulated leg's
+                # attribution (e.g. ``xau_team:<member>:<seq>``) so the live
+                # engine can show which strategy opened it.
+                attribution=rec.get("strategy_id") or None,
             )
         except Exception as exc:  # noqa: BLE001 - the sim must keep running
             log.error("account REAL mirror open failed for %s (%s): %s",

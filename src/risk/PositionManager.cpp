@@ -39,7 +39,8 @@ void PositionManager::syncPositionFromExchange(
     Price mark_price, MarketType market_type, double leverage,
     MarginMode margin_mode, double quanto_multiplier, double maintenance_rate,
     Price liquidation_price, Timestamp open_time, double sl_price,
-    double tp_price, const std::string &exchange_position_id)
+    double tp_price, const std::string &exchange_position_id,
+    const std::string &attribution)
 {
     // Startup/hot reconciliation: import positions that already exist on the
     // exchange (previous engine run, manual trading). No limit validation —
@@ -154,6 +155,13 @@ void PositionManager::syncPositionFromExchange(
         {
             pos.exchange_position_id = exchange_position_id;
         }
+        // A caller that knows the source strategy (the fill-adoption path)
+        // may supply it on a re-sync; never overwrite provenance the entry
+        // already carries (a fill-tracked twin keeps its own attribution).
+        if (!attribution.empty() && pos.attribution.empty())
+        {
+            pos.attribution = attribution;
+        }
         return;
     }
 
@@ -174,6 +182,10 @@ void PositionManager::syncPositionFromExchange(
     pos.notional_value = synced_qty * mark_price * quanto_multiplier;
     pos.open_time = (Timestamp{} == open_time) ? now() : open_time;
     pos.strategy_id = ""; // Exchange-side position — no owning strategy.
+    // Display provenance survives the import when the adopting caller knows
+    // it (a refused fill re-adopted by exchange id): the real leg must still
+    // be shown against the strategy that opened it.
+    pos.attribution = attribution;
     // Restart limitation: an imported position is labelled "manual" because
     // the exchange position payload (Gate CFD in particular) carries no
     // client tag — an external (GT) position opened before an engine restart
@@ -210,7 +222,7 @@ Result<std::string> PositionManager::openPosition(
     const std::string &strategy_id,
     MarketType market_type, double leverage, MarginMode margin_mode,
     double quanto_multiplier, double maintenance_rate,
-    double sl_price, double tp_price)
+    double sl_price, double tp_price, const std::string &attribution)
 {
     // Open a new position after validating all portfolio limits:
     // 1. Acquire exclusive (write) lock
@@ -291,6 +303,9 @@ Result<std::string> PositionManager::openPosition(
     pos.notional_value = proposed_notional;
     pos.open_time = now();
     pos.strategy_id = strategy_id;
+    // Display provenance when the client order tag is not the strategy name
+    // (account mirror). Empty for every historical path.
+    pos.attribution = attribution;
     // Exchange-native protective stops attached to the entry order (CFD):
     // carry them onto the tracked position so get_positions reflects the
     // protection immediately after the fill.

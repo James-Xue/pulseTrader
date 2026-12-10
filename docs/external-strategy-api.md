@@ -51,6 +51,14 @@ symbol, side, quantity, type, price, market_type, leverage, reduce_only,
   once the condition clears.
 - Requests without a key keep the historical fire-and-forget behaviour: one
   call, one order.
+- `attribution` (optional string) is **display provenance, not identity**. An
+  order that re-issues another strategy's position under its own correlation
+  id — the sim→live account mirror sends `sim_mirror:<position_id>` — names
+  the source strategy here (`xau_team:<member>:<seq>`) so the position can be
+  shown against the strategy that opened it. It is excluded from the
+  idempotency fingerprint: `strategy_id` on the position keeps the client
+  order id (reconciliation and replay depend on it) and `get_positions`
+  returns `attribution` next to it.
 
 ### 2. `size_authority` — who decides the quantity
 
@@ -250,6 +258,10 @@ Place a caller-sized CFD order with an attached stop:
   "size_authority":"caller","sl_price":4012.0
 }}
 ```
+
+Add `"attribution":"xau_team:<member>:<seq>"` when the order re-issues another
+strategy's position (the account mirror does): the position is then displayed
+against the source strategy while `client_order_id` stays the correlation key.
 
 ```json
 {"jsonrpc":"2.0","id":10,"result":{

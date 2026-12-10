@@ -290,6 +290,21 @@ public:
     /// table behind it. `trades` counts closed round trips, `open` counts the
     /// rest, `net` is realised P&L only and `fees` sums every trip that day.
     Q_INVOKABLE QVariantList dailyPnl(const QVariantList& orders) const;
+
+    /// Human-readable attribution for one open position, or "—" when unknown.
+    ///
+    /// `attribution` is the engine's display field (set when an order
+    /// re-issues another strategy's position, e.g. the sim→live account
+    /// mirror); `strategyId` is the client order tag every position carries.
+    /// The engine order is: attribution, then strategyId, then a dash.
+    /// Recognised tags are reduced to their strategy segment:
+    ///   1. "xau_team:<member>:<seq>"  -> <member>
+    ///   2. "xau_pack:<strategy>:..."  -> <strategy> (sim and :real: mirrors)
+    ///   3. "sim_mirror:<id>"          -> the localized "SIM mirror" placeholder
+    ///      (a pre-attribution mirror record; the source strategy is unknown)
+    ///   4. anything else              -> the raw tag (engine strategy name)
+    Q_INVOKABLE QString strategyLabel(const QString& attribution,
+                                      const QString& strategyId) const;
     [[nodiscard]] bool canLoadOlderHistory() const { return m_historyHasMore; }
     [[nodiscard]] bool simulated() const { return m_simulated; }
     [[nodiscard]] bool tradingHalted() const { return m_tradingHalted; }

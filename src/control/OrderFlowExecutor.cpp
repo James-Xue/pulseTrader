@@ -836,7 +836,11 @@ void OrderFlowExecutor::onOrderComplete(
             // the entry order onto the tracked position, so get_positions
             // reflects them immediately after the fill.
             reservation.request.sl_price.value_or(0.0),
-            reservation.request.tp_price.value_or(0.0));
+            reservation.request.tp_price.value_or(0.0),
+            // Display provenance (account mirror): names the source strategy
+            // while client_order_id stays the reconciliation key stored in
+            // strategy_id. Empty for every engine-internal path.
+            reservation.request.attribution);
         if (!ok(open_result))
         {
             log_app->warn("Failed to open position: {}",
@@ -859,7 +863,11 @@ void OrderFlowExecutor::onOrderComplete(
                     0.005, 0.0, Timestamp::clock::now(),
                     reservation.request.sl_price.value_or(0.0),
                     reservation.request.tp_price.value_or(0.0),
-                    report.exchange_position_id);
+                    report.exchange_position_id,
+                    // The adopted real leg keeps the provenance of the order
+                    // that caused it (account mirror), so the dashboard can
+                    // still name the source strategy after the fallback.
+                    reservation.request.attribution);
                 log_app->warn("Adopted venue position {} into the engine book",
                               report.exchange_position_id);
             }

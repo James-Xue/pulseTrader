@@ -283,7 +283,14 @@ Flickable {
         // "not known yet", never "flat").
         GridLayout {
             Layout.fillWidth: true
-            columns: root.width < 900 ? 1 : 2
+            // Two columns only when a full position row fits inside one card.
+            // The row is 574 px wide (Symbol min 80 + Strategy 100 + Side 48 +
+            // Qty 70 + Entry 88 + uPnL 88 + Action 64 + six 6 px gaps) and the
+            // card body is about root.width/2 - 54, so the comparison needs a
+            // page of roughly 1260 px. Below that the cards stack: a squeezed
+            // row would push the per-row Close button outside the card, and
+            // that button is the dashboard's only write action.
+            columns: root.width < 1280 ? 1 : 2
             columnSpacing: Style.gap
             rowSpacing: Style.gap
 
@@ -370,6 +377,16 @@ Flickable {
                                 color: Style.secondaryText
                                 font.pixelSize: Style.fontSizeSmall
                             }
+                            // Which strategy opened the position: the
+                            // source attribution when the engine reports one
+                            // (account mirror), else the client order tag
+                            // reduced to its strategy segment.
+                            SelectableText {
+                                Layout.preferredWidth: 100
+                                text: qsTr("Strategy")
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                            }
                             SelectableText {
                                 Layout.preferredWidth: 48
                                 text: qsTr("Side")
@@ -423,6 +440,18 @@ Flickable {
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
                                     elide: Text.ElideRight
+                                }
+                                SelectableText {
+                                    Layout.preferredWidth: 100
+                                    text: positionsCard.controller
+                                          ? positionsCard.controller.strategyLabel(
+                                                model.attribution === undefined
+                                                ? "" : model.attribution,
+                                                model.strategy_id === undefined
+                                                ? "" : model.strategy_id)
+                                          : ""
+                                    color: Style.text
+                                    font.pixelSize: Style.fontSizeSmall
                                 }
                                 SelectableText {
                                     Layout.preferredWidth: 48

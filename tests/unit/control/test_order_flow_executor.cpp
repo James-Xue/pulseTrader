@@ -783,6 +783,55 @@ TEST_F(OrderFlowTest, CallerAuthoritativeFillLabelsPositionExternal)
     EXPECT_EQ("external", positions[0].origin);
 }
 
+TEST_F(OrderFlowTest, FillCarriesDisplayAttributionOntoThePosition)
+{
+    // The sim→live account mirror opens caller-authoritative CFD orders under
+    // its own correlation id (`sim_mirror:<sim position id>`) and names the
+    // source strategy in `attribution`. The fill must keep the correlation id
+    // in strategy_id — idempotency and the mirror's reconciliation key depend
+    // on it — and store the source strategy separately for display.
+    m_riskCfg.maxPositionNotionalCfd = 6000.0;
+    m_riskCfg.maxSymbolNotional = 6000.0;
+    m_riskCfg.maxOpenPositions = 5;
+
+    // Rebuild the stack AFTER setting caps (PositionManager copies the
+    // config) with the CFD placer/tracker wired in — same shape as SetUp.
+    m_positionMgr = std::make_unique<PositionManager>(m_riskCfg);
+    m_drawdownGuard = std::make_unique<DrawdownGuard>(m_riskCfg);
+    m_rateLimiter = std::make_unique<OrderRateLimiter>(m_riskCfg.maxOrdersPerSec);
+    m_riskMgr = std::make_unique<RiskManager>(m_riskCfg, *m_positionMgr,
+                                              *m_drawdownGuard, *m_rateLimiter);
+    m_flow = std::make_unique<OrderFlowExecutor>(
+        m_strategyCfg, *m_riskMgr, *m_positionMgr, *m_drawdownGuard,
+        m_spotPlacer.get(), m_placer.get(), m_cfdPlacer.get(),
+        nullptr, m_tracker.get(), m_cfdTracker.get(),
+        nullptr, nullptr, m_restMutex, nullptr);
+
+    m_flow->setActiveMarket(MarketType::Cfd);
+
+    OrderRequest req;
+    req.symbol = "XAUUSD";
+    req.side = Side::Buy;
+    req.type = OrderType::Market;
+    req.quantity = 0.01;
+    req.market_type = MarketType::Cfd;
+    req.leverage = 500.0;
+    req.quanto_multiplier = 100.0;
+    req.size_authoritative = true;
+    req.client_order_id = "sim_mirror:XAUUSD_Buy_1";
+    req.attribution = "xau_team:xau_supertrend_1m:000002";
+    req.reference_price = 4400.0; // market orders need a notional reference
+
+    const auto result = m_flow->placeOrder(req);
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    completeCfdOrder(value(result).order_id, 0.01, 4400.0);
+
+    const auto positions = m_positionMgr->getPositionsBySymbol("XAUUSD");
+    ASSERT_EQ(1u, positions.size());
+    EXPECT_EQ("sim_mirror:XAUUSD_Buy_1", positions[0].strategy_id);
+    EXPECT_EQ("xau_team:xau_supertrend_1m:000002", positions[0].attribution);
+}
+
 TEST_F(OrderFlowTest, SellFillClosesPositionWithPnl)
 {
     // Open a position directly, then close it via a sell fill.

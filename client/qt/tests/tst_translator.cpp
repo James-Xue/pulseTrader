@@ -240,6 +240,15 @@ void TstTranslator::catalogMatchesTheTsFile()
         QCOMPARE(catalog.translate(contextBytes.constData(), sourceBytes.constData()),
                  entry.translation);
     }
+
+    // 4. EngineController::tr() resolves under the moc-qualified context
+    //    ("pulse::client::EngineController"), never the bare class name. The
+    //    consistency check above cannot see the difference — a hand-added
+    //    entry under the wrong context loads into the .qm and still passes —
+    //    so pin the one C++ label the dashboard relies on by its real
+    //    context. This would have caught 2026-12-10's mis-filed entry.
+    QCOMPARE(catalog.translate("pulse::client::EngineController", "SIM mirror"),
+             QStringLiteral("模拟镜像"));
 }
 
 QTEST_GUILESS_MAIN(TstTranslator)

@@ -940,6 +940,50 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
     return out;
 }
 
+QString EngineController::strategyLabel(const QString& attribution,
+                                        const QString& strategyId) const
+{
+    const QString tag = attribution.trimmed().isEmpty()
+                            ? strategyId.trimmed() : attribution.trimmed();
+    if (tag.isEmpty())
+    {
+        return QStringLiteral("—");
+    }
+
+    // 1. GT team fills: "xau_team:<member>:<seq>" — the member IS the
+    //    strategy. The team parser in rebuildTeam uses the same shape.
+    static const QString teamPrefix = QStringLiteral("xau_team:");
+    if (tag.startsWith(teamPrefix))
+    {
+        const QString rest = tag.mid(teamPrefix.size());
+        const int colon = rest.indexOf(QLatin1Char(':'));
+        return colon > 0 ? rest.left(colon) : rest;
+    }
+
+    // 2. XAU pack fills: "xau_pack:<strategy>:<seq>" on the simulated venue
+    //    and "xau_pack:<strategy>:real:<seq>" on its real mirror.
+    static const QString packPrefix = QStringLiteral("xau_pack:");
+    if (tag.startsWith(packPrefix))
+    {
+        const QString rest = tag.mid(packPrefix.size());
+        const int colon = rest.indexOf(QLatin1Char(':'));
+        return colon > 0 ? rest.left(colon) : rest;
+    }
+
+    // 3. A mirror record written before the engine carried display
+    //    attribution: the tag names the mirror, not the strategy, so say so
+    //    instead of showing an opaque id.
+    static const QString mirrorPrefix = QStringLiteral("sim_mirror:");
+    if (tag.startsWith(mirrorPrefix))
+    {
+        return tr("SIM mirror");
+    }
+
+    // 4. Engine strategies (e.g. "momentum_scalper_BTC_USDT") and anything
+    //    else: the tag is already the name.
+    return tag;
+}
+
 void EngineController::setHistoryDate(const QString& day)
 {
     const QString normalized = day.trimmed();

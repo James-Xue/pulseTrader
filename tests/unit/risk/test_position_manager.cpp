@@ -597,6 +597,44 @@ TEST(PositionManager, SyncImportsExchangePositionWithoutLimitChecks)
     EXPECT_EQ("manual", pos.origin);
 }
 
+TEST(PositionManager, SyncAdoptionCarriesDisplayAttribution)
+{
+    // The fill-adoption path (venue filled, the engine book refused the
+    // position) imports the real leg through syncPositionFromExchange. The
+    // order that caused it knows the source strategy, so the adopted entry
+    // must keep that provenance for display while strategy_id stays empty —
+    // exactly like every exchange-imported position.
+    PositionManager pm(make_config());
+
+    pm.syncPositionFromExchange(
+        "XAUUSD", Side::Buy, 0.01, 4400.0, 4401.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp{}, 4395.0, 4412.0,
+        "ex-attrib-1", "xau_team:xau_supertrend_1m:000002");
+
+    const auto all = pm.getAllPositions();
+    ASSERT_EQ(1, all.size());
+    EXPECT_TRUE(all[0].strategy_id.empty());
+    EXPECT_EQ("xau_team:xau_supertrend_1m:000002", all[0].attribution);
+
+    // A later startup/hot sync (no attribution) must not erase it...
+    pm.syncPositionFromExchange(
+        "XAUUSD", Side::Buy, 0.01, 4400.0, 4402.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp{}, 4395.0, 4412.0,
+        "ex-attrib-1");
+    const auto after = pm.getAllPositions();
+    ASSERT_EQ(1, after.size());
+    EXPECT_EQ("xau_team:xau_supertrend_1m:000002", after[0].attribution);
+
+    // ...and an entry already carrying provenance is never overwritten.
+    pm.syncPositionFromExchange(
+        "XAUUSD", Side::Buy, 0.01, 4400.0, 4403.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp{}, 4395.0, 4412.0,
+        "ex-attrib-1", "someone_else");
+    const auto overwritten = pm.getAllPositions();
+    ASSERT_EQ(1, overwritten.size());
+    EXPECT_EQ("xau_team:xau_supertrend_1m:000002", overwritten[0].attribution);
+}
+
 TEST(PositionManager, SyncImportAboveLimitsStillVisible)
 {
     PositionManager pm(make_config(50.0, 2, 20.0)); // tight caps

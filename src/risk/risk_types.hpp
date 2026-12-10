@@ -79,6 +79,7 @@ struct RiskEvalResult
 //   8. open_time       — when the position was opened
 //   9. strategy_id     — owning strategy identifier for per-strategy queries
 //  10. origin          — who opened it, which decides who owns the exit
+//  11. attribution     — display provenance when it differs from strategy_id
 // ---------------------------------------------------------------------------
 struct Position
 {
@@ -92,6 +93,15 @@ struct Position
     double notional_value;    ///< abs(quantity * current_price).
     Timestamp open_time;      ///< When the position was opened.
     std::string strategy_id;  ///< Owning strategy identifier.
+
+    /// Display provenance for a position whose strategy is not encoded in
+    /// strategy_id. The sim→live account mirror re-issues a simulated
+    /// strategy's position under its own correlation id
+    /// (`sim_mirror:<position_id>`), which strategy_id keeps for idempotency
+    /// and reconciliation; this field carries the SOURCE strategy
+    /// (`xau_team:<member>:<seq>`) so the dashboard can name it. Empty = the
+    /// strategy_id is the attribution (historical behaviour).
+    std::string attribution;
 
     /// Where the position came from — decides who owns the exit.
     ///   "strategy" — a strategy/signal order placed by the engine
@@ -148,6 +158,7 @@ struct Position
         , notional_value{ 0.0 }
         , open_time{}
         , strategy_id{}
+        , attribution{}
         , origin{}
         , market_type{ MarketType::Spot }
         , leverage{ 1.0 }

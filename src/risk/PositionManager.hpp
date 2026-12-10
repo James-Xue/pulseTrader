@@ -98,12 +98,17 @@ class PositionManager
     /// sl_price/tp_price (optional) carry the exchange-native protective
     /// stops attached to the entry order (CFD) onto the tracked position, so
     /// get_positions reflects the protection immediately after the fill.
+    /// attribution (optional) is display provenance for an order that
+    /// re-issues another strategy's position (the sim→live account mirror):
+    /// strategy_id keeps the client order tag for reconciliation while
+    /// attribution names the source strategy.
     [[nodiscard]] Result<std::string> openPosition(
         const Symbol &symbol, Side side, Quantity qty, Price entry_price,
         const std::string &strategy_id,
         MarketType market_type, double leverage, MarginMode margin_mode,
         double quanto_multiplier, double maintenance_rate,
-        double sl_price = 0.0, double tp_price = 0.0);
+        double sl_price = 0.0, double tp_price = 0.0,
+        const std::string &attribution = std::string{});
 
     /// Import a position that already exists on the exchange (startup sync).
     ///
@@ -131,13 +136,18 @@ class PositionManager
     ///      engine-opened ids ("<symbol>_<Buy|Sell>_<n>").
     /// liquidation_price is taken from the exchange (more accurate than the
     /// estimate).
+    /// attribution (optional) is display provenance for an import that knows
+    /// the source strategy (the fill-adoption path: the venue filled but the
+    /// engine book refused the position). strategy_id stays empty, exactly
+    /// like every exchange-imported entry.
     void syncPositionFromExchange(
         const Symbol &symbol, Side side, Quantity qty, Price entry_price,
         Price mark_price, MarketType market_type, double leverage,
         MarginMode margin_mode, double quanto_multiplier,
         double maintenance_rate, Price liquidation_price,
         Timestamp open_time = {}, double sl_price = 0.0, double tp_price = 0.0,
-        const std::string &exchange_position_id = {});
+        const std::string &exchange_position_id = {},
+        const std::string &attribution = std::string{});
 
     /// Close a position (fully or partially).
     ///

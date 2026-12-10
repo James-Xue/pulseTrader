@@ -40,8 +40,9 @@ namespace
 class FakePlacer : public IOrderPlacer
 {
   public:
-    Result<execution::OrderResponse> place(const execution::OrderRequest &) override
+    Result<execution::OrderResponse> place(const execution::OrderRequest &req) override
     {
+        last_request = req;
         ++place_calls;
         if (scripted_result.has_value())
         {
@@ -64,6 +65,10 @@ class FakePlacer : public IOrderPlacer
     /// Number of orders that actually reached the placer. The idempotency
     /// tests assert this stays at 1 for repeated client_order_ids.
     int place_calls{ 0 };
+
+    /// Last request that reached the placer, so tests can assert what the
+    /// control-plane parse actually forwarded (e.g. display attribution).
+    std::optional<execution::OrderRequest> last_request;
 
     /// Optional scripted outcome for the next place() call (success response
     /// or an exchange/transport PulseError).
@@ -530,6 +535,57 @@ TEST_F(EngineServicesTest, ExternalGateTogglesAtRuntime)
     EXPECT_NE(std::string::npos,
               error(killed).message.find("[control] external_orders_enabled"));
     EXPECT_EQ(1, m_placer->place_calls);
+}
+
+TEST_F(EngineServicesTest, OpenOrderForwardsDisplayAttribution)
+{
+    // The sim→live account mirror re-issues a simulated strategy's position
+    // under the mirror's own correlation id (`sim_mirror:<position_id>`). The
+    // optional `attribution` names the source strategy and must reach the
+    // placed request untouched — it becomes Position.attribution on the fill,
+    // which is what the dashboard shows — while the client order id remains
+    // the idempotency/reconciliation key.
+    m_services->setExternalOrdersEnabled(true);
+
+    const auto result = m_services->openOrder(nlohmann::json{
+        { "symbol", "XAUUSD" },
+        { "side", "buy" },
+        { "quantity", 0.01 },
+        { "market_type", "cfd" },
+        { "type", "limit" },
+        { "price", 4000.0 },
+        { "sl_price", 3900.0 },
+        { "size_authority", "caller" },
+        { "client_order_id", "sim_mirror:XAUUSD_Buy_1" },
+        { "attribution", "xau_team:xau_supertrend_1m:000002" },
+    });
+
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    ASSERT_TRUE(m_placer->last_request.has_value());
+    EXPECT_EQ("sim_mirror:XAUUSD_Buy_1",
+              m_placer->last_request->client_order_id);
+    EXPECT_EQ("xau_team:xau_supertrend_1m:000002",
+              m_placer->last_request->attribution);
+}
+
+TEST_F(EngineServicesTest, OpenOrderRejectsNonStringAttribution)
+{
+    // `attribution` is display-only but must stay typed: a number here would
+    // silently become a string downstream and poison every position label.
+    m_flow->setActiveMarket(MarketType::Spot);
+
+    const auto result = m_services->openOrder(nlohmann::json{
+        { "symbol", "BTC_USDT" },
+        { "side", "buy" },
+        { "quantity", 0.001 },
+        { "market_type", "spot" },
+        { "attribution", 42 },
+    });
+
+    ASSERT_FALSE(ok(result));
+    EXPECT_EQ(ErrorCode::ControlInvalidRequest, error(result).code);
+    EXPECT_NE(std::string::npos, error(result).message.find("attribution"));
+    EXPECT_EQ(0, m_placer->place_calls);
 }
 
 // ---------------------------------------------------------------------------
@@ -1340,6 +1396,27 @@ TEST_F(EngineServicesTest, PositionsIncludeAttachedSlTp)
     // caller-owned ("external") positions from engine-managed ones.
     ASSERT_TRUE(p.contains("origin"));
     EXPECT_EQ("manual", p["origin"].get<std::string>());
+}
+
+TEST_F(EngineServicesTest, PositionsExposeDisplayAttribution)
+{
+    // The dashboard's Strategy column reads this JSON key — the C++ field
+    // alone is not enough. An adopted fill (the account mirror's real leg
+    // when the engine book refused it) must reach get_positions with the
+    // source strategy preserved.
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Buy, 0.01, 4396.01, 4396.01, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 1.0, 0.0, 0.0, Timestamp{}, 4391.33, 4405.33,
+        "ex-attrib-1", "xau_team:xau_supertrend_1m:000002");
+
+    const auto j = m_services->positions();
+    ASSERT_EQ(1u, j["positions"].size());
+    const auto &p = j["positions"][0];
+    ASSERT_TRUE(p.contains("attribution"));
+    EXPECT_EQ("xau_team:xau_supertrend_1m:000002",
+              p["attribution"].get<std::string>());
+    // strategy_id stays the correlation field (empty for venue imports).
+    EXPECT_EQ("", p["strategy_id"].get<std::string>());
 }
 
 TEST_F(EngineServicesTest, SyncPositionsHandlesUnconfiguredRest)

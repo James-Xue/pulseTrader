@@ -1689,6 +1689,22 @@ EngineServices::openOrder(const nlohmann::json &params)
     {
         req.client_order_id = params["client_order_id"].get<std::string>();
     }
+    // Optional: display attribution (2026-12-10). The client order id stays
+    // the correlation key — it is what Position::strategy_id carries for
+    // idempotency and mirror reconciliation. When an order re-issues another
+    // strategy's position (the sim→live account mirror), the source strategy
+    // cannot be recovered from that key, so the caller names it here and
+    // get_positions / the dashboard can show it. Empty = the client order id
+    // is the attribution (historical behaviour).
+    if (params.contains("attribution"))
+    {
+        if (!params["attribution"].is_string())
+        {
+            return PulseError{ ErrorCode::ControlInvalidRequest,
+                               "open_order: attribution must be a string" };
+        }
+        req.attribution = params["attribution"].get<std::string>();
+    }
     // Optional: size authority. "caller" marks `quantity` authoritative — the
     // risk layer may reject the order but must never shrink it. An external
     // strategy runtime (GT) derives its own position size from its own risk

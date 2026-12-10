@@ -376,6 +376,7 @@ class PtControlClient:
         size_authority: str = "caller",
         sl_price: float | None = None,
         tp_price: float | None = None,
+        attribution: str | None = None,
     ) -> dict[str, Any]:
         """Place an order with an AUTHORITATIVE size.
 
@@ -385,7 +386,11 @@ class PtControlClient:
         reduce-to-fit behaviour.
 
         ``client_order_id`` becomes the position's ``strategy_id`` in the
-        engine, so encode the strategy name there for attribution.
+        engine, so encode the strategy name there for attribution. When the
+        order RE-ISSUES another strategy's position under a different
+        correlation id (the sim→live account mirror), pass the source strategy
+        in ``attribution`` instead: the engine keeps ``strategy_id`` as the
+        correlation key and exposes ``attribution`` for display.
 
         ``sl_price`` / ``tp_price`` are exchange-native protective prices.
         A caller-authoritative CFD open MUST carry ``sl_price``: the engine
@@ -415,6 +420,8 @@ class PtControlClient:
             params["sl_price"] = sl_price
         if tp_price is not None:
             params["tp_price"] = tp_price
+        if attribution is not None:
+            params["attribution"] = attribution
         return self.call("open_order", params)
 
     def close_position(
