@@ -2856,6 +2856,47 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                   sync_futures_symbols.size(), cfd_symbols.size());
     }
 
+    // L1.5b: CFD history preload. The REST poll returns at most 500 bars,
+    // short of the GT 15m member's 60 x 15m = 900 x 1m warm-up. Seed from the
+    // recorded kline DB (MarketRecorder + the M31 daily sync) BEFORE the feed
+    // thread starts; the buffer holds 1000 bars. A missing/empty DB degrades
+    // to the live poll — never an error.
+#ifdef PULSE_ENABLE_SQLITE
+    if (kline_db && cfd_feed && !cfd_symbols.empty())
+    {
+        const auto warm_now_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        const auto warm_from_ms = warm_now_ms - 1000LL * 60'000;
+        std::size_t seeded = 0;
+        for (const auto &symbol : cfd_symbols)
+        {
+            auto candles = kline_db->fetch(symbol, pulse::MarketType::Cfd,
+                                           warm_from_ms, warm_now_ms);
+            if (!pulse::ok(candles))
+            {
+                log->warn("[L1.5] CFD warmup history unavailable for {}: {}",
+                          symbol, pulse::error(candles).message);
+                continue;
+            }
+            auto &buffer = cfd_feed->getKlineBuffer(symbol);
+            for (auto &candle : pulse::value(candles))
+            {
+                // Only closed bars seed the strategy warm-up.
+                if (candle.open_time + 60'000 > warm_now_ms)
+                {
+                    continue;
+                }
+                candle.closed = true;
+                buffer.push(candle);
+                ++seeded;
+            }
+        }
+        log->info("[L1.5] CFD warmup preload — {} candle(s) seeded", seeded);
+    }
+#endif
+
     // L3: Subscribe to market data channels.
     // The CFD feed's REST poll thread starts regardless of the active
     // direction — switching to CFD must be instant (no warm-up wait).

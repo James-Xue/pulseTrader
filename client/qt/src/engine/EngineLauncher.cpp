@@ -358,7 +358,12 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
     out << "\n[sqlite]\n"
         << "enabled = true\n"
         << "dbPath = \"" << tomlString(liveDb) << "\"\n"
-        << "record_signals = true\n";
+        << "record_signals = true\n"
+        // Persist closed bars in real time and pull a 500-bar CFD slice once
+        // per UTC day. The startup warm-up reads this DB to give the GT 15m
+        // member its 900 x 1m warm-up (2026-12-11).
+        << "record_market = true\n"
+        << "daily_kline_sync = true\n";
 
     // 7. Co-hosted simulated account (docs/sim-account.md). The live engine
     //    opens a second, isolated execution stack on 8082 with its own

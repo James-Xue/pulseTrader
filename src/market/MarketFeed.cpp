@@ -27,6 +27,14 @@ std::int64_t nowMs()
         .count();
 }
 
+/// Kline ring size per symbol.
+///
+/// The CFD REST poll returns at most 500 bars per request. The live engine
+/// additionally seeds older bars from the recorded kline DB at startup, and
+/// the GT 15m member needs 60 x 15m = 900 x 1m for its warm-up. 1000 covers
+/// both with margin; the buffer is a few hundred KB per symbol.
+constexpr std::size_t kKlineBufferCapacity = 1000;
+
 } // namespace
 
 MarketFeed::MarketFeed(exchange::GateWsClient *ws_client, exchange::GateRestClient &rest_client,
@@ -54,7 +62,7 @@ void MarketFeed::start(const std::vector<Symbol> &symbols)
     // 2. Create per-symbol K-line buffers.
     for (const auto &symbol : symbols)
     {
-        m_klineBuffers.try_emplace(symbol, 500);
+        m_klineBuffers.try_emplace(symbol, kKlineBufferCapacity);
     }
 
     m_subscribedSymbols = symbols;
@@ -167,7 +175,7 @@ KlineBuffer &MarketFeed::getKlineBuffer(const Symbol &symbol)
     auto it = m_klineBuffers.find(symbol);
     if (it == m_klineBuffers.end())
     {
-        m_klineBuffers.try_emplace(symbol, 500);
+        m_klineBuffers.try_emplace(symbol, kKlineBufferCapacity);
         it = m_klineBuffers.find(symbol);
     }
     return it->second;

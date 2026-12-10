@@ -525,7 +525,9 @@ bool SimAccountRuntime::start(std::string &error)
     {
         pulse::backtest::SqliteKlineReader history(m_sim.history_db);
         const auto warm_now_ms = nowMs();
-        const auto warm_from_ms = warm_now_ms - 500 * 60'000;
+        // 1000 x 1m: the shared feed buffer now holds 1000 bars, and the GT
+        // 15m member needs 900 x 1m for its 60-bucket warm-up (2026-12-11).
+        const auto warm_from_ms = warm_now_ms - 1000LL * 60'000;
 
         for (const auto &symbol : m_sim.symbols)
         {
