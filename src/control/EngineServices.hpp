@@ -34,7 +34,9 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
+#include <utility>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -539,6 +541,29 @@ class EngineServices
     std::function<std::optional<market::Ticker>(const Symbol &)> m_markSource;
     strategy::SignalBoard &m_signalBoard;
     std::mutex &m_restMutex;
+
+    /// CFD balance cache for the open preflight (2026-12-11 latency fix).
+    ///
+    /// The M22 and aggregate gates need equity/free margin. Fetching Gate
+    /// REST on every open added 2-6 s to an operation the venue already takes
+    /// 1-3 s to fill. The cache is fresh for kCfdBalanceTtl; a failed refresh
+    /// reuses the last value for at most kCfdBalanceMaxStale, after which the
+    /// caller treats the balance as unavailable (fail-safe).
+    struct CfdBalanceSnapshot
+    {
+        double equity = 0.0;
+        double margin_free = 0.0;
+        std::chrono::steady_clock::time_point at{};
+        bool valid = false;
+    };
+    mutable std::mutex m_cfdBalanceMutex;
+    mutable CfdBalanceSnapshot m_cfdBalance;
+
+    /// Return (equity, margin_free), refreshing from Gate REST when the cache
+    /// is stale. std::nullopt when no fresh-enough value exists. The caller
+    /// must not hold m_cfdBalanceMutex.
+    [[nodiscard]] std::optional<std::pair<double, double>>
+    cfdBalanceForPreflight() const;
     core::ParamChangeLog *m_paramChangeLog{ nullptr }; ///< Audit (nullable).
     trade_recorder::TradeRecorder *m_tradeRecorder{ nullptr }; ///< Stats (nullable).
     /// In-process simulated exchange (nullable). Null = live Gate path.

@@ -1593,6 +1593,70 @@ nlohmann::json EngineServices::market(const std::string &symbol,
     return j;
 }
 
+std::optional<std::pair<double, double>>
+EngineServices::cfdBalanceForPreflight() const
+{
+    // 1. A cache younger than 5 s is used as-is. Opens are sparse; this
+    //    mainly absorbs a mirror burst and back-to-back manual orders.
+    constexpr auto kTtl = std::chrono::seconds(5);
+    constexpr auto kMaxStale = std::chrono::seconds(30);
+    const auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard lock(m_cfdBalanceMutex);
+        if (m_cfdBalance.valid && now - m_cfdBalance.at <= kTtl)
+        {
+            return std::make_pair(m_cfdBalance.equity,
+                                  m_cfdBalance.margin_free);
+        }
+    }
+
+    if (nullptr == m_cfdRest)
+    {
+        return std::nullopt;
+    }
+
+    // 2. Refresh outside the cache lock: the REST client serialises through
+    //    the shared rest_mutex, so the cache mutex is never held across it.
+    double equity = 0.0;
+    double margin_free = 0.0;
+    bool fetched = false;
+    {
+        std::lock_guard rest_lock(m_restMutex);
+        auto cfd = m_cfdRest->getCfdAssets();
+        if (ok(cfd))
+        {
+            const auto &data =
+                value(cfd).value("data", nlohmann::json::object());
+            equity = safeParseDouble(data.value("equity", "")).value_or(0.0);
+            margin_free =
+                safeParseDouble(data.value("margin_free", "0")).value_or(0.0);
+            fetched = true;
+        }
+    }
+
+    std::lock_guard lock(m_cfdBalanceMutex);
+    if (fetched)
+    {
+        m_cfdBalance = { equity, margin_free,
+                         std::chrono::steady_clock::now(), true };
+        return std::make_pair(equity, margin_free);
+    }
+
+    // 3. A failed refresh may reuse a bounded stale value; older than that
+    //    the caller must fail closed (the aggregate gate rejects the open).
+    if (m_cfdBalance.valid
+        && std::chrono::steady_clock::now() - m_cfdBalance.at <= kMaxStale)
+    {
+        const auto age = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - m_cfdBalance.at).count();
+        PULSE_LOG_WARN("control",
+            "CFD balance refresh failed — reusing a {}s-old snapshot", age);
+        return std::make_pair(m_cfdBalance.equity,
+                              m_cfdBalance.margin_free);
+    }
+    return std::nullopt;
+}
+
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
@@ -1954,15 +2018,14 @@ EngineServices::openOrder(const nlohmann::json &params)
         }
         else
         {
-            std::lock_guard lock(m_restMutex);
-            auto cfd = m_cfdRest->getCfdAssets();
-            if (ok(cfd))
+            // Cached balance (5 s TTL): the open path no longer pays a Gate
+            // REST round trip before every order. A failed refresh reuses a
+            // bounded stale value; with none, the rules below fail closed.
+            if (const auto balance = cfdBalanceForPreflight();
+                balance.has_value())
             {
-                const auto &data = value(cfd).value("data", nlohmann::json::object());
-                cfd_available =
-                    safeParseDouble(data.value("margin_free", "0")).value_or(0.0);
-                cfd_equity =
-                    safeParseDouble(data.value("equity", "")).value_or(0.0);
+                cfd_equity = balance->first;
+                cfd_available = balance->second;
                 balance_ok = true;
             }
         }
