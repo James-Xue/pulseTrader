@@ -1,0 +1,32 @@
+# pulseTrader live-fill desktop notifications — systemd user service
+#
+# Polls the LIVE engine's persisted trade history over the embedded MCP
+# endpoint (127.0.0.1:8095) and shows an Ubuntu/GNOME notification for every
+# real fill: opens and closes (including manual app-side closes and venue
+# stops, which the order-update push channel does not publish).
+#
+# Read-only: it never places, closes or modifies an order.
+#
+# Install:
+#   cp deploy/pulse-live-notify.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now pulse-live-notify
+#   journalctl --user -u pulse-live-notify -f
+#
+# Test the desktop path without trading:
+#   python3 scripts/live_order_notify.py --test
+
+[Unit]
+Description=pulseTrader live fill notifications
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/1_Code/09_pulseTrader/scripts/live_order_notify.py
+Restart=on-failure
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=graphical-session.target
