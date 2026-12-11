@@ -7,7 +7,7 @@
     "daily_loss_usdt": 20.0,
     "max_drawdown_usdt": 40.0,
     "kill_usdt": 50.0,
-    "max_open_positions": 4,
+    "max_open_positions": 2,
     "net_exposure_mode": "net",
     "max_net_notional_per_symbol": 16000.0,
     "max_mark_age_ms": 180000,
@@ -42,7 +42,16 @@
       "description": "UeHao v10 精选（M0）：5m 结构 + 15m 方向 + 回踩入场，1m 六阶段移动止损（盈利锁定阶梯 / 反弹离场 / 跟踪），固定 0.01 手单仓；交叉市场与 v12/v13 闸门首版关闭。",
       "summary": "5m 结构 + 1m 执行；0.5/1.0/1.5R 盈利锁定阶梯 + 反弹离场。",
       "details": "入场：5m SuperTrend 与 15m 同向，5m 收盘站上/跌破 5m EMA20，回踩 EMA14/20（1.0×A5 内），5m RSI 不过热，1m 收盘同向确认；盘口开/收盘窗口内改由 1m 触发。止损：结构外侧，风险 ≤10 USD，R:R ≥1.5。持仓：1m 六阶段——盈利锁定阶梯、1m EMA14 反弹离场、1m ST/EMA20/range20 跟踪、强平；TP 固定。0.01 手单仓，1000x，交叉市场暂关闭。",
-      "indicators": ["5m SuperTrend(10,3)", "5m EMA14/20", "15m SuperTrend", "1m EMA7/14/20", "RSI14", "ATR14", "MACD(12,26,9)", "range20"]
+      "indicators": [
+        "5m SuperTrend(10,3)",
+        "5m EMA14/20",
+        "15m SuperTrend",
+        "1m EMA7/14/20",
+        "RSI14",
+        "ATR14",
+        "MACD(12,26,9)",
+        "range20"
+      ]
     },
     {
       "name": "xau_supertrend_1m",
@@ -64,7 +73,11 @@
       "description": "1m SuperTrend(10, 3.0) 方向翻转入场；固定 ±5.0 USD 止盈止损；冷却 60 秒；固定 0.01 手；只用已收盘的 1m K 线。",
       "summary": "1m SuperTrend 翻转即入场，±5 USD 固定止盈止损。",
       "details": "只用已收盘的 1m K 线；SuperTrend(10, 3.0) 由空翻多买入、由多翻空卖出；固定止盈 +5.00 USD、止损 −5.00 USD；冷却 60 秒；固定 0.01 手、单仓。",
-      "indicators": ["1m SuperTrend(10,3.0)", "±5.00 USD TP/SL", "60s 冷却"]
+      "indicators": [
+        "1m SuperTrend(10,3.0)",
+        "±5.00 USD TP/SL",
+        "60s 冷却"
+      ]
     },
     {
       "name": "xau_15m_trend",
@@ -93,7 +106,13 @@
       "description": "15m 趋势突破：EMA12/48 方向过滤 + ATR(14) 10bp 成本闸 + 前 12 根高低点突破；2×ATR 止损、4×ATR 止盈；最长持有 24 小时；每日最多 6 笔。",
       "summary": "15m EMA12/48 趋势突破，2×ATR 止损 / 4×ATR 止盈。",
       "details": "1m K 线聚合为 15m；EMA12 > EMA48 且收盘突破前 12 根高点做多（反向做空）；ATR(14) 10bp 成本闸；止损 2×ATR、止盈 4×ATR；最长持有 24 小时；每日最多 6 笔；0.01 手、单仓。",
-      "indicators": ["15m EMA12/48", "ATR14", "12 根高低点", "2×ATR SL", "4×ATR TP"]
+      "indicators": [
+        "15m EMA12/48",
+        "ATR14",
+        "12 根高低点",
+        "2×ATR SL",
+        "4×ATR TP"
+      ]
     },
     {
       "name": "xau_sunny_5m_1m",
@@ -127,12 +146,20 @@
       "description": "朝阳（Sunny）5m 趋势突破：EMA9/21 明显分离 + MACD 柱同向增强 + RSI 位于趋势区 + 收盘首次突破前 20 根 5m 前高/前低；结构止损（前低−0.30，上限 10 USD）、2R 止盈；+0.5R 移保本，+1R 后按最近 10 根 5m 结构低/高移动止损；EMA/MACD 反向即离场。固定 0.01 手单仓，冷却 300 秒。",
       "summary": "5m 趋势突破；2R 止盈 + 0.5R 保本 + 1R 移动止损；回测 NO EDGE，纸面观察。",
       "details": "5m 由 1m 收盘聚合，只在每第 5 根 1m 收盘评估；EMA 分离 > 0.25×区间宽度才算趋势；突破须前一根未突破（新鲜突破）；风险 ≤10 USD；0.01 手单仓；反转离场优先于移动止损；不加仓、不摊平。",
-      "indicators": ["5m EMA9/21", "5m MACD(12,26,9)", "5m RSI14", "前 20 根 5m 高低点", "2R TP", "0.5R 保本", "1R 移动止损(10 根 5m)"]
+      "indicators": [
+        "5m EMA9/21",
+        "5m MACD(12,26,9)",
+        "5m RSI14",
+        "前 20 根 5m 高低点",
+        "2R TP",
+        "0.5R 保本",
+        "1R 移动止损(10 根 5m)"
+      ]
     },
     {
       "name": "xau_bouncy_1m",
       "strategy": "app.strategies.xau_bouncy:XauBouncy",
-      "enabled": true,
+      "enabled": false,
       "weight": 0.5,
       "budget_usdt": 5000.0,
       "risk_per_trade_usdt": 2.0,
@@ -164,7 +191,15 @@
       "description": "弹跳（Bouncy）1m 区间回归：EMA9/21 靠近（≤0.25×区间宽）且前 20 根区间宽度 ≤30 USD 时，价格触及前低/前高边缘 0.15×W 内、RSI ≤35/≥65、MACD 柱反向拐头时回归入场；结构止损（前低−0.30 / 前高+0.30，上限 10 USD）、对侧边界止盈；+0.5R 移保本，+1R 后按最近 5 根 1m 结构低/高移动止损。固定 0.01 手单仓，冷却 300 秒。",
       "summary": "1m 区间回归；对侧边界止盈 + 0.5R 保本 + 1R 移动止损；回测 NO EDGE，纸面观察。",
       "details": "只用已收盘 1m K 线；EMA 靠近且区间不过宽才算震荡；价格须触边后收回区间，突破不接；目标距离 ≥1R 否则放弃；风险 ≤10 USD；0.01 手单仓；不做指标反转离场（到对侧边界或移动止损离场）；不加仓、不摊平。",
-      "indicators": ["1m EMA9/21", "1m MACD(12,26,9)", "1m RSI14", "前 20 根 1m 高低点", "对侧边界 TP", "0.5R 保本", "1R 移动止损(5 根 1m)"]
+      "indicators": [
+        "1m EMA9/21",
+        "1m MACD(12,26,9)",
+        "1m RSI14",
+        "前 20 根 1m 高低点",
+        "对侧边界 TP",
+        "0.5R 保本",
+        "1R 移动止损(5 根 1m)"
+      ]
     },
     {
       "name": "xau_v10_5m_1m_v13",
@@ -204,7 +239,7 @@
     {
       "name": "xau_supertrend_1m_v2",
       "strategy": "app.strategies.xau_supertrend_v2:XauSuperTrendV2",
-      "enabled": true,
+      "enabled": false,
       "weight": 0.5,
       "budget_usdt": 5000.0,
       "risk_per_trade_usdt": 8.0,
@@ -234,7 +269,7 @@
     {
       "name": "xau_bouncy_1m_v2",
       "strategy": "app.strategies.xau_bouncy_v2:XauBouncyV2",
-      "enabled": true,
+      "enabled": false,
       "weight": 0.5,
       "budget_usdt": 5000.0,
       "risk_per_trade_usdt": 2.0,
