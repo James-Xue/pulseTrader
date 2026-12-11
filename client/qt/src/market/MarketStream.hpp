@@ -20,9 +20,10 @@ namespace pulse::client
 /// 1. Own a dedicated RpcClient against the engine's control socket. The
 ///    engine dispatches one request per connection, so this socket never adds
 ///    latency to the dashboard's status/position/order polls.
-/// 2. Poll `get_market` at a fixed cadence (1 Hz by default) and never stack a
-///    second request while one is in flight.
-/// 3. Fold every fresh ticker into a CandleAggregator, turning the 1-second
+/// 2. Poll `get_market` at a fixed cadence (2 Hz by default) and never stack a
+///    second request while one is in flight. The 500-kline history is
+///    refreshed once a minute; the polls in between ask for the ticker alone.
+/// 3. Fold every fresh ticker into a CandleAggregator, turning the poll
 ///    samples into 10-second OHLC candles by default.
 /// 4. Expose the newest ticker fields and the candle list as QML properties.
 ///
@@ -30,7 +31,7 @@ namespace pulse::client
 /// - Only a genuine ticker with a positive exchange timestamp may enter the
 ///   candle aggregator. A ticker with no timestamp cannot be proven fresh, and
 ///   the newest 1-minute kline close is a display-only fallback: repeating
-///   either once per second would draw a flat candle that never traded.
+///   either on every poll would draw a flat candle that never traded.
 /// - A ticker older than `kStaleAfterMs` is displayed but not folded.
 /// - The stale flag also flips on after three missed poll intervals, which
 ///   covers an engine that is reachable but has stopped replying.
@@ -173,7 +174,12 @@ class MarketStream : public QObject
 
     static constexpr int kCallTimeoutMs = 2000;
     static constexpr qint64 kStaleAfterMs = 5000;
-    static constexpr int kDefaultPollIntervalMs = 1000;
+    /// The dashboard consumes the engine's ticker cache, not Gate, so its
+    /// poll can match the 2 Hz feed. Between the full refreshes only the
+    /// ticker is requested; the 500-kline batch is fetched once a minute.
+    static constexpr int kDefaultPollIntervalMs = 500;
+    /// How often the poll asks for the full 500-kline history.
+    static constexpr qint64 kFullKlineRefreshMs = 60'000;
     static constexpr int kDefaultCandlePeriodSec = 10;
     static constexpr int kMaxCandles = 400;
     static constexpr int kMinPollIntervalMs = 50;
@@ -189,6 +195,10 @@ class MarketStream : public QObject
     bool m_stale = true;
     bool m_inFlight = false;
     qint64 m_inFlightId = -1;
+    /// True when the in-flight request asked for the full kline batch; used to
+    /// advance the refresh clock only after a successful full reply.
+    bool m_inFlightFullKlines = false;
+    qint64 m_lastFullKlineMs = 0;
 
     int m_pollIntervalMs = kDefaultPollIntervalMs;
     int m_candlePeriodSec = kDefaultCandlePeriodSec;

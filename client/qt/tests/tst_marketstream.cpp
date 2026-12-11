@@ -83,6 +83,11 @@ class FakeEngine : public QObject
         return m_lastParams;
     }
 
+    [[nodiscard]] QJsonObject firstParams() const
+    {
+        return m_firstParams;
+    }
+
     void close()
     {
         m_server.close();
@@ -145,7 +150,13 @@ class FakeEngine : public QObject
         else
         {
             ++m_requestCount;
-            m_lastParams = request.value(QStringLiteral("params")).toObject();
+            const QJsonObject params =
+                request.value(QStringLiteral("params")).toObject();
+            m_lastParams = params;
+            if (m_firstParams.isEmpty())
+            {
+                m_firstParams = params;
+            }
 
             QJsonObject result;
             if (!m_error.isEmpty())
@@ -204,6 +215,7 @@ class FakeEngine : public QObject
     QJsonArray m_klines;
     int m_requestCount = 0;
     QJsonObject m_lastParams;
+    QJsonObject m_firstParams;
 };
 
 /// Live stream behaviour: one request per poll, OHLC folding, freshness and
@@ -213,7 +225,8 @@ class TestMarketStream : public QObject
     Q_OBJECT
 
   private slots:
-    void defaultsAreOneHertzAndTenSeconds();
+    void defaultsAreTwoHertzAndTenSeconds();
+    void tickerOnlyPollsBetweenKlineRefreshes();
     void pollsAndBuildsCandles();
     void resumeKeepsCandles();
     void reportsEngineErrors();
@@ -223,13 +236,39 @@ class TestMarketStream : public QObject
     void stopHaltsPolling();
 };
 
-void TestMarketStream::defaultsAreOneHertzAndTenSeconds()
+void TestMarketStream::defaultsAreTwoHertzAndTenSeconds()
 {
     MarketStream stream;
-    QCOMPARE(stream.pollIntervalMs(), 1000);
+    QCOMPARE(stream.pollIntervalMs(), 500);
     QCOMPARE(stream.candlePeriodSec(), 10);
     QVERIFY(!stream.streaming());
     QVERIFY(stream.candles().isEmpty());
+}
+
+void TestMarketStream::tickerOnlyPollsBetweenKlineRefreshes()
+{
+    FakeEngine engine;
+    QVERIFY(engine.listen());
+
+    // A non-empty full batch starts the one-minute refresh clock; otherwise
+    // every poll would correctly ask for the batch again.
+    QJsonObject kline;
+    kline[QStringLiteral("open_time")] = 1.0;
+    kline[QStringLiteral("close")] = 100.0;
+    QJsonArray klines;
+    klines.append(kline);
+    engine.setKlines(klines);
+
+    MarketStream stream;
+    stream.setPollIntervalMs(50);
+    stream.setEndpoint(QStringLiteral("127.0.0.1"), engine.port(), false,
+                       QString());
+    stream.start(QStringLiteral("BTC_USDT"), QStringLiteral("spot"));
+
+    QTRY_VERIFY_WITH_TIMEOUT(2 <= engine.requestCount(), 3000);
+    QCOMPARE(engine.firstParams().value(QStringLiteral("klines")).toInt(), 500);
+    QCOMPARE(engine.lastParams().value(QStringLiteral("klines")).toInt(), 0);
+    stream.stop();
 }
 
 void TestMarketStream::pollsAndBuildsCandles()
@@ -254,7 +293,7 @@ void TestMarketStream::pollsAndBuildsCandles()
     QVERIFY(stream.streaming());
     QVERIFY(0 < stream.sampleCount());
 
-    const QJsonObject params = engine.lastParams();
+    const QJsonObject params = engine.firstParams();
     QCOMPARE(params.value(QStringLiteral("symbol")).toString(),
              QStringLiteral("BTC_USDT"));
     QCOMPARE(params.value(QStringLiteral("market_type")).toString(),

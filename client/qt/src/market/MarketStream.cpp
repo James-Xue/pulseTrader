@@ -76,7 +76,7 @@ MarketStream::MarketStream(QObject* parent)
         }
     });
 
-    // 3. PreciseTimer keeps the one-sample-per-second cadence honest; the
+    // 3. PreciseTimer keeps the one-sample-per-poll cadence honest; the
     //    default coarse timer can drift by a few percent, which would make a
     //    10 s candle occasionally hold 9 or 11 samples.
     m_pollTimer.setTimerType(Qt::PreciseTimer);
@@ -150,11 +150,13 @@ void MarketStream::start(const QString& symbol, const QString& marketType)
     m_ema.clear();
     m_emaSeries.clear();
     m_klines = QJsonArray();
+    m_lastFullKlineMs = 0;
     m_emaByKline.clear();
     m_klineTimes.clear();
     m_lastIndicatorOpenMs = -1;
     m_inFlight = false;
     m_inFlightId = -1;
+    m_inFlightFullKlines = false;
 
     setEngineReady(false);
     setStale(true);
@@ -206,6 +208,7 @@ void MarketStream::clearCandles()
     m_ema.clear();
     m_emaSeries.clear();
     m_klines = QJsonArray();
+    m_lastFullKlineMs = 0;
     m_emaByKline.clear();
     m_klineTimes.clear();
     m_lastIndicatorOpenMs = -1;
@@ -268,20 +271,28 @@ void MarketStream::poll()
         return;
     }
 
-    // 3. The ticker drives the page; 500 one-minute klines carry both the
+    // 3. The ticker drives the page. A full 500-kline batch carries the
     //    display-only fallback close and the EMA history, so the curves are
-    //    warm from the first paint instead of growing from the chart's own
-    //    10-second candles.
+    //    warm from the first paint. That batch only changes once a minute, so
+    //    the 2 Hz poll asks for it at most once per kFullKlineRefreshMs and
+    //    requests the ticker alone in between. The local control socket is
+    //    not a Gate call; this keeps the fast poll cheap on CPU and JSON.
+    const qint64 now = nowMs();
+    const bool wantFullKlines =
+        m_klines.isEmpty()
+        || (now - m_lastFullKlineMs) >= kFullKlineRefreshMs;
+
     QJsonObject params;
     params[QStringLiteral("symbol")] = m_symbol;
     params[QStringLiteral("book_levels")] = 0;
-    params[QStringLiteral("klines")] = 500;
+    params[QStringLiteral("klines")] = wantFullKlines ? 500 : 0;
     if (!m_marketType.isEmpty())
     {
         params[QStringLiteral("market_type")] = m_marketType;
     }
 
     m_inFlight = true;
+    m_inFlightFullKlines = wantFullKlines;
     m_inFlightId = m_rpc->call(methods::kGetMarket, params, kCallTimeoutMs);
 }
 
@@ -293,6 +304,8 @@ void MarketStream::onCallSucceeded(qint64 id, const QJsonObject& result)
     }
     m_inFlight = false;
     m_inFlightId = -1;
+    const bool fullKlines = m_inFlightFullKlines;
+    m_inFlightFullKlines = false;
 
     // 1. The engine reports logical failures as a top-level "error" string
     //    inside a successful JSON-RPC reply.
@@ -307,6 +320,14 @@ void MarketStream::onCallSucceeded(qint64 id, const QJsonObject& result)
     const QJsonObject ticker = result.value(QStringLiteral("ticker")).toObject();
     const QJsonArray klines = result.value(QStringLiteral("klines")).toArray();
     applyTicker(ticker, klines);
+
+    // A successful full batch starts the one-minute refresh clock. An empty
+    // batch is an engine hiccup, so leave the clock alone and retry on the
+    // next poll instead of waiting another minute.
+    if (fullKlines && !klines.isEmpty())
+    {
+        m_lastFullKlineMs = nowMs();
+    }
 }
 
 void MarketStream::onCallFailed(qint64 id, const RpcError& error)
@@ -317,6 +338,7 @@ void MarketStream::onCallFailed(qint64 id, const RpcError& error)
     }
     m_inFlight = false;
     m_inFlightId = -1;
+    m_inFlightFullKlines = false;
 
     setEngineReady(false);
     setStale(true);
@@ -392,7 +414,7 @@ void MarketStream::applyTicker(const QJsonObject& ticker,
     emit tickerChanged();
 
     // 3. Fold only a genuine, fresh ticker.
-    //    a. A kline fallback is a 1-minute close: folding it once per second
+    //    a. A kline fallback is a 1-minute close: folding it on every poll
     //       would draw a flat candle series that never traded.
     //    b. A ticker without a timestamp cannot be proven fresh. The engine
     //       stamps every WS/REST ticker with receive time, so a zero means the
