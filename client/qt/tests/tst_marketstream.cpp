@@ -225,7 +225,7 @@ class TestMarketStream : public QObject
     Q_OBJECT
 
   private slots:
-    void defaultsAreTwoHertzAndTenSeconds();
+    void defaultsAreFourHertzAndTenSeconds();
     void tickerOnlyPollsBetweenKlineRefreshes();
     void pollsAndBuildsCandles();
     void resumeKeepsCandles();
@@ -236,10 +236,10 @@ class TestMarketStream : public QObject
     void stopHaltsPolling();
 };
 
-void TestMarketStream::defaultsAreTwoHertzAndTenSeconds()
+void TestMarketStream::defaultsAreFourHertzAndTenSeconds()
 {
     MarketStream stream;
-    QCOMPARE(stream.pollIntervalMs(), 500);
+    QCOMPARE(stream.pollIntervalMs(), 250);
     QCOMPARE(stream.candlePeriodSec(), 10);
     QVERIFY(!stream.streaming());
     QVERIFY(stream.candles().isEmpty());

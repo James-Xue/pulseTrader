@@ -20,7 +20,7 @@ namespace pulse::client
 /// 1. Own a dedicated RpcClient against the engine's control socket. The
 ///    engine dispatches one request per connection, so this socket never adds
 ///    latency to the dashboard's status/position/order polls.
-/// 2. Poll `get_market` at a fixed cadence (2 Hz by default) and never stack a
+/// 2. Poll `get_market` at a fixed cadence (4 Hz by default) and never stack a
 ///    second request while one is in flight. The 500-kline history is
 ///    refreshed once a minute; the polls in between ask for the ticker alone.
 /// 3. Fold every fresh ticker into a CandleAggregator, turning the poll
@@ -175,9 +175,10 @@ class MarketStream : public QObject
     static constexpr int kCallTimeoutMs = 2000;
     static constexpr qint64 kStaleAfterMs = 5000;
     /// The dashboard consumes the engine's ticker cache, not Gate, so its
-    /// poll can match the 2 Hz feed. Between the full refreshes only the
-    /// ticker is requested; the 500-kline batch is fetched once a minute.
-    static constexpr int kDefaultPollIntervalMs = 500;
+    /// poll must stay at or above the feed cadence (the latency-bound ticker
+    /// currently reaches ~2.2 Hz). 250 ms gives 4 Hz; between the full
+    /// refreshes only the ticker is requested, so this stays cheap.
+    static constexpr int kDefaultPollIntervalMs = 250;
     /// How often the poll asks for the full 500-kline history.
     static constexpr qint64 kFullKlineRefreshMs = 60'000;
     static constexpr int kDefaultCandlePeriodSec = 10;
