@@ -13,6 +13,7 @@
     "max_mark_age_ms": 180000,
     "spike_pct": 0.03,
     "risk_state_file": "data/team-risk-state.json",
+    "events_file": "data/events.json",
     "leverage": 1000.0,
     "contract_volume": {
       "XAUUSD": 100.0
@@ -164,6 +165,117 @@
       "summary": "1m 区间回归；对侧边界止盈 + 0.5R 保本 + 1R 移动止损；回测 NO EDGE，纸面观察。",
       "details": "只用已收盘 1m K 线；EMA 靠近且区间不过宽才算震荡；价格须触边后收回区间，突破不接；目标距离 ≥1R 否则放弃；风险 ≤10 USD；0.01 手单仓；不做指标反转离场（到对侧边界或移动止损离场）；不加仓、不摊平。",
       "indicators": ["1m EMA9/21", "1m MACD(12,26,9)", "1m RSI14", "前 20 根 1m 高低点", "对侧边界 TP", "0.5R 保本", "1R 移动止损(5 根 1m)"]
+    },
+    {
+      "name": "xau_v10_5m_1m_v13",
+      "strategy": "app.strategies.xau_v13:XauV13",
+      "enabled": true,
+      "weight": 0.5,
+      "budget_usdt": 5000.0,
+      "risk_per_trade_usdt": 10.0,
+      "max_open_positions": 1,
+      "priority": -30,
+      "params": {
+        "lots": 0.01,
+        "retest_distance_atr": 1.0,
+        "max_risk_usd": 10.0,
+        "supertrend_period": 10,
+        "supertrend_multiplier": 3.0,
+        "rsi_period": 14,
+        "atr_period": 14,
+        "range_period": 20,
+        "macd_gate": true,
+        "ema_rebound": true
+      },
+      "description": "Upgraded V10 line: the documented v13 rule set (v11 real-time management inherited from the base, v12 MACD entry gate, v13 EMA-rebound entry). Research version: the frozen gate has not promoted it. The structural setup, risk cap, R:R >= 1.5 and one-position envelope are the inherited v10 rules; 1m fast-window entries are disabled (see state().deviations).",
+      "summary": "V13: v10 structure + MACD gate OR EMA-rebound entry; fixed 0.01 lot, one position.",
+      "details": "Entry requires the v10 structural setup (5m/15m SuperTrend agreement, 5m EMA20 side, retest, RSI filter, R:R >= 1.5, risk <= 10 USD) and then either the v12 MACD gate (fresh 5m cross, 1m momentum, no conflicting HTF solids) or the v13 EMA-rebound path (1m EMA20 / 5m EMA14-20 cluster, 1m confirmation, cluster stop <= 1.5 A1). Management is the inherited six-stage ladder with the live mark price, evaluated on every position poll (~5 s), faster than the v11 25 s cadence.",
+      "indicators": [
+        "5m SuperTrend(10,3)",
+        "15m SuperTrend",
+        "5m EMA14/20",
+        "1m EMA20",
+        "MACD(12,26,9) histogram",
+        "RSI14",
+        "ATR14",
+        "range20"
+      ]
+    },
+    {
+      "name": "xau_supertrend_1m_v2",
+      "strategy": "app.strategies.xau_supertrend_v2:XauSuperTrendV2",
+      "enabled": true,
+      "weight": 0.5,
+      "budget_usdt": 5000.0,
+      "risk_per_trade_usdt": 8.0,
+      "max_open_positions": 1,
+      "priority": -20,
+      "params": {
+        "supertrend_period": 10,
+        "supertrend_multiplier": 3.0,
+        "tp_points": 5.0,
+        "sl_points": 5.0,
+        "cooldown_sec": 60,
+        "quantity_lots": 0.01,
+        "trend_gate": true,
+        "trend_ema_fast": 12,
+        "trend_ema_slow": 48
+      },
+      "description": "Upgraded SuperTrend member: the 1m flip stays the trigger, but a 5m EMA12/48 trend gate vetoes flips against the higher-timeframe direction. Research candidate: the 2026-12-09 sample split (winners +7.95 over 41, losers -95.28 over 56) is in-sample and has not passed the frozen gate. The gate re-warms after a data gap.",
+      "summary": "1m SuperTrend flip + 5m EMA12/48 trend gate; fixed +/-5 USD TP/SL, 60 s cooldown.",
+      "details": "A closed 1m SuperTrend(10, 3.0) flip is emitted only when it agrees with the 5m EMA12/48 direction. Before 48 completed 5m bars (240 x 1m) every flip is vetoed. Fixed +5/-5 USD levels, 60 s cooldown, 0.01 lot, one position. A whole-bucket gap clears the 5m EMA and forces a re-warm instead of blending pre-gap and post-gap prices.",
+      "indicators": [
+        "1m SuperTrend(10,3.0)",
+        "5m EMA12/48",
+        "+/-5.00 USD TP/SL",
+        "60s cooldown"
+      ]
+    },
+    {
+      "name": "xau_bouncy_1m_v2",
+      "strategy": "app.strategies.xau_bouncy_v2:XauBouncyV2",
+      "enabled": true,
+      "weight": 0.5,
+      "budget_usdt": 5000.0,
+      "risk_per_trade_usdt": 2.0,
+      "max_open_positions": 1,
+      "priority": -10,
+      "params": {
+        "lots": 0.01,
+        "ema_fast": 9,
+        "ema_slow": 21,
+        "macd_fast": 12,
+        "macd_slow": 26,
+        "macd_signal": 9,
+        "rsi_period": 14,
+        "lookback": 20,
+        "range_sep_frac": 0.25,
+        "range_max_usd": 20.0,
+        "edge_frac": 0.1,
+        "rsi_oversold": 30.0,
+        "rsi_overbought": 70.0,
+        "max_risk_usd": 10.0,
+        "min_risk_usd": 0.5,
+        "min_tp_r": 1.0,
+        "be_r": 0.5,
+        "be_buffer_usd": 0.1,
+        "trail_after_r": 1.0,
+        "sl_buffer_usd": 0.3,
+        "cooldown_sec": 900,
+        "max_trades_per_day": 6
+      },
+      "description": "Upgraded Bouncy member: the 2026-11-26 backtest was NO EDGE (2,132 trades, 2,046 stop-outs, -7.59 bp/trade). This version applies the documented frequency reduction: RSI 30/70 instead of 35/65, a 10% edge band instead of 15%, a 20 USD range cap instead of 30, a 900 s cooldown and at most 6 accepted entries per UTC day. Research version; the frozen gate has not promoted it.",
+      "summary": "1m range fade, stricter: RSI 30/70, 10% edge band, 20 USD range cap, 900 s cooldown, 6 entries/day.",
+      "details": "Same range geometry as the base (EMA9/21 closeness, prior 20-bar range, MACD turning, structural SL and opposite-boundary TP, 0.5R breakeven and 1R trailing). The cap counts only accepted intents, so rejected geometry/risk plans do not exhaust the day. Fixed 0.01 lot, one position, max risk 10 USD per trade.",
+      "indicators": [
+        "1m EMA9/21",
+        "1m MACD(12,26,9)",
+        "1m RSI14",
+        "20-bar range",
+        "opposite-boundary TP",
+        "0.5R breakeven",
+        "1R trail(5 bars)"
+      ]
     }
   ],
   "guard": {

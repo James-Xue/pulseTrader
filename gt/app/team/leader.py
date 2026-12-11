@@ -24,6 +24,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from ..events import EventCalendar
 from ..indicators import SuperTrend
 from ..pt_control import Kline
 from ..strategies.base import StrategyBase
@@ -119,6 +120,11 @@ class TeamLeader(StrategyBase):
         self._last_bar_ms: dict[tuple[str, int], bool] = {}
         #: Last close per symbol for the K-line spike gate.
         self._last_close: dict[str, float] = {}
+        #: Operator-approved event calendar (P1). None = gate disabled.
+        self._events = (
+            EventCalendar(self.config.events_file)
+            if self.config.events_file else None
+        )
         # Orders submitted on this bar whose position the runner's cached
         # snapshot cannot show yet (it is polled every ~5 s). Each marker is
         # (created_ms, notional, is_buy, symbol) so both the position caps and
@@ -237,14 +243,17 @@ class TeamLeader(StrategyBase):
     def _warmup(self, ctx: Any) -> None:
         """Seed every member from the engine's kline buffer.
 
-        The engine keeps the last 500 closed 1m bars per symbol, so a fresh
+        The engine keeps up to 1000 closed 1m bars per symbol, so a fresh
         process does not have to wait ~11 minutes (M1) or ~15 hours (M3,
-        which needs 60 15m buckets) before it can evaluate. Warm-up only
-        updates indicators — members must not trade the history.
+        which needs 60 15m buckets = 900 1m bars) before it can evaluate.
+        Warm-up only updates indicators — members must not trade the history.
         """
         for symbol in self.symbols:
             try:
-                snapshot = ctx.get_market(symbol, self.market_type, klines=500)
+                # 1000 x 1m: enough for M3's 60 x 15m warm-up. The engine
+                # seeds this from its kline DB at startup; the REST poll alone
+                # would cap it at 500 (2026-12-11).
+                snapshot = ctx.get_market(symbol, self.market_type, klines=1000)
             except Exception as exc:
                 ctx.log("warmup: get_market(%s) failed: %s", symbol, exc)
                 continue
@@ -402,6 +411,20 @@ class TeamLeader(StrategyBase):
             age_ms = stale_now_ms - bar_ms
             if age_ms > self.config.max_mark_age_ms:
                 self._reject(member, ctx, f"stale_data:{age_ms}ms")
+                return
+
+        # Operator-approved event blackout (P1). Only NEW entries are
+        # blocked; open positions and their exits are untouched. The
+        # calendar is reloaded at most once a minute and is fail-open on a
+        # missing/invalid file.
+        # getattr: partial test construction (and older pickles) may lack the
+        # attribute; a missing calendar must mean "gate disabled", never an
+        # exception on the approval path.
+        events = getattr(self, "_events", None)
+        if events is not None:
+            window = events.active(self._now_ms())
+            if window is not None:
+                self._reject(member, ctx, f"event_blackout:{window.name}")
                 return
 
         problem = intent.geometry_error()

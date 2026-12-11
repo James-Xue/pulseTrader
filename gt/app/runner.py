@@ -354,6 +354,8 @@ class Runner:
 
         On the first connection the strategy must NOT see the last 500 bars as
         if they had just closed: that would fire a burst of stale signals.
+        (The leader's warm-up asks for 1000; this anchor sync only needs the
+        newest bar, so 500 is enough here.)
         We only record the newest closed bar as the anchor. After a reconnect
         the same call replays exactly the bars newer than the anchor.
         """

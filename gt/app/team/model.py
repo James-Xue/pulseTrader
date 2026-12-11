@@ -109,6 +109,11 @@ class TeamConfig:
     spike_pct: float = 0.03
     #: Persisted pause/kill/peak state; empty disables persistence.
     risk_state_file: str = ""
+    #: Operator-approved event blackout calendar (gt.events/1). Empty
+    #: disables the gate; a missing file is treated as an empty calendar, so
+    #: the mechanism can be enabled before the first FOMC window is approved.
+    #: Relative paths resolve against the repository root (config/..).
+    events_file: str = ""
     # CFD execution leverage. The paper venue locks notional / leverage as
     # margin, so a small account needs an explicit high value to trade one
     # 0.01 lot (~3,579 USD notional). 1.0 keeps legacy configs on full margin.
@@ -212,6 +217,7 @@ class TeamConfig:
             max_mark_age_ms=int(team.get("max_mark_age_ms", 180_000)),
             spike_pct=float(team.get("spike_pct", 0.03)),
             risk_state_file=str(team.get("risk_state_file", "")),
+            events_file=str(team.get("events_file", "")),
             leverage=float(team.get("leverage", 1.0)),
             contract_volume=dict(
                 team.get("contract_volume", {"XAUUSD": 100.0})
@@ -268,4 +274,12 @@ class TeamConfig:
             ) from exc
         if not isinstance(payload, dict):
             raise TeamConfigError(f"team config must be a JSON object: {file_path}")
-        return cls.from_dict(payload)
+        config = cls.from_dict(payload)
+        # Resolve the optional event calendar against the repository root
+        # (config/..), so the same relative path works from the research tree
+        # and from the vendored runtime regardless of the process CWD.
+        if config.events_file and not Path(config.events_file).is_absolute():
+            config.events_file = str(
+                (file_path.resolve().parent.parent / config.events_file)
+            )
+        return config

@@ -32,6 +32,14 @@ map inherits the globals.  Per-member changes follow the same "only new
 opens" rule: switching a member on never retro-opens its already-open
 simulated position.
 
+An optional ``members_enabled`` master map sits in front of both: an explicit
+``false`` disables that member's real mirror no matter what the globals or
+its ``members`` entry say, and a missing map or name means enabled.  A
+disabled member is disarmed, so re-enabling it re-seeds the positions that
+were open while it was off instead of back-filling them.  Mirrors that
+already exist keep following their simulated leg to the close, exactly like
+the explicit ``"off"`` mode.
+
 The executor never imports or executes pack code; it only reads JSON signals.
 """
 
@@ -40,6 +48,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,7 +63,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 STATE_SCHEMA = "gt.xau_pack.state/1"
 EXTERNAL_STATE_SCHEMA = "pulsetrader.external_state/1"
 ACK_SCHEMA = "gold.exec/1/ack"
-CONTROL_SCHEMA = "gt.xau_pack.control/3"
+CONTROL_SCHEMA = "gt.xau_pack.control/4"
+# Older generations that share the current semantics; refresh_control()
+# rewrites them to CONTROL_SCHEMA. /3 added the ``members`` map and /4 the
+# ``members_enabled`` master map on top of the same reverse/sync_real pair.
+COMPATIBLE_CONTROL_SCHEMAS = (
+    CONTROL_SCHEMA,
+    "gt.xau_pack.control/3",
+    "gt.xau_pack.control/2",
+)
 LEGACY_CONTROL_SCHEMA = "gt.xau_pack.control/1"
 # Per-member real-mirror modes. "sync" and "reverse" place real orders;
 # "off" disables that member's mirror even while a global switch is on. A
@@ -66,6 +83,11 @@ MAX_ACKS = 50
 # The executor polls at sub-second rate; without this an unavailable 8081
 # would be dialed twice per poll.
 REAL_RETRY_INTERVAL_MS = 5000
+# Position-id resolution is on the critical path for the mirror: the open is
+# already on the venue, and the close cannot start until its id is adopted.
+# Retry it fast for the first attempts instead of waiting the full action
+# backoff (2026-12-11: the 5 s throttle put the live leg 10+ s behind).
+REAL_RESOLVE_RETRY_MS = 250
 # Leverage the real mirror is sized against. Gate TradFi's XAUUSD ladder is
 # 5 / 10 / 20 / 50 / 100 / 200 / 500 / 1000 (verified 2026-12-10 against the
 # public symbol list; the engine now sends this rung in the CFD order body),
@@ -123,6 +145,24 @@ def _parse_member_modes(data: dict[str, Any]) -> dict[str, str]:
     return modes
 
 
+def _parse_member_enabled(data: dict[str, Any]) -> dict[str, bool]:
+    """Read the optional per-member master switches from a control payload.
+
+    Only real JSON booleans are kept: an entry that says anything else is
+    dropped so the member falls back to enabled, never to a guessed state.
+    An empty map (or a missing one) means every member stays enabled, which
+    keeps /2 and /3 files working unchanged.
+    """
+    raw = data.get("members_enabled")
+    if not isinstance(raw, dict):
+        return {}
+    enabled: dict[str, bool] = {}
+    for key, value in raw.items():
+        if isinstance(key, str) and key and isinstance(value, bool):
+            enabled[key] = value
+    return enabled
+
+
 def _exclusive_toggles(reverse: bool,
                        sync_real: bool) -> tuple[bool, bool, bool]:
     """Enforce the one-real-mode rule on a pair of switch values.
@@ -152,16 +192,17 @@ def _migrate_control(data: dict[str, Any]) -> tuple[bool, bool, bool, str]:
     * sync_real  -> preserved (same-direction mirroring is unchanged)
     * neither    -> preserved
 
-    Version 2 and 3 files only need the mutual-exclusion normalization; the
-    difference between them is the optional per-member ``members`` map, read
-    separately by _parse_member_modes.  Returns
+    Version 2, 3 and 4 files only need the mutual-exclusion normalization; the
+    differences between them are the optional per-member ``members`` and
+    ``members_enabled`` maps, read separately by _parse_member_modes and
+    _parse_member_enabled.  Returns
     (reverse, sync_real, rewrite_required, reason).
     """
     reverse = bool(data.get("reverse", False))
     sync_real = bool(data.get("sync_real", False))
     schema = str(data.get("schema") or "")
 
-    if schema in (CONTROL_SCHEMA, "gt.xau_pack.control/2"):
+    if schema in COMPATIBLE_CONTROL_SCHEMAS:
         reverse, sync_real, normalized = _exclusive_toggles(reverse, sync_real)
         return reverse, sync_real, normalized, (
             "both switches were on" if normalized else "")
@@ -243,6 +284,9 @@ class XauPackExecutor:
         # Per-member overrides (control file ``members`` map); empty means
         # every member inherits the global pair above.
         self.member_modes: dict[str, str] = {}
+        # Per-member master switches (control file ``members_enabled`` map).
+        # Missing name means enabled; only an explicit false disables.
+        self.member_enabled: dict[str, bool] = {}
         self.state: dict[str, Any] = _load_json(config.state_file, {})
         self.state.setdefault("schema", STATE_SCHEMA)
         self.state.setdefault("processed", [])
@@ -267,15 +311,41 @@ class XauPackExecutor:
         # it here, so re-enabling re-seeds instead of back-filling.
         self.state.setdefault("member_armed", [])
         self._control_mtime = 0.0
+        # Order-push wake-up: the loop sleeps at poll_interval_ms, and a sim
+        # fill/close must trigger the account mirror immediately rather than
+        # after the next tick (2026-12-11 latency requirement).
+        self._mirror_wake = threading.Event()
+        self._order_push_ready = False
 
     # -- lifecycle -------------------------------------------------------
 
     def connect(self) -> None:
         if self.sim is None:
             from app.pt_control import PtControlClient
+            # 15 s: the embedded engine's CFD open path includes venue REST
+            # work (~2-6 s observed). The 5 s default produced false
+            # timeouts while the order still landed (2026-12-11).
             self.sim = PtControlClient(host=self.config.sim_host,
-                                       port=self.config.sim_port)
+                                       port=self.config.sim_port,
+                                       timeout=15.0)
             self.sim.connect()
+            self._order_push_ready = False
+        # Order push is a latency hint only: reconcile_account() stays the
+        # source of truth. A client without the API (tests) keeps polling.
+        if not self._order_push_ready and hasattr(self.sim, "on_order"):
+            self.sim.on_order(self._on_sim_order)
+            if hasattr(self.sim, "subscribe_orders"):
+                try:
+                    self.sim.subscribe_orders([self.config.symbol],
+                                              market_type="cfd")
+                except Exception as exc:  # noqa: BLE001 - optional channel
+                    log.warning("sim order push unavailable (%s); polling",
+                                exc)
+            self._order_push_ready = True
+
+    def _on_sim_order(self, _update: Any) -> None:
+        """Reader-thread callback: wake the loop for an immediate mirror pass."""
+        self._mirror_wake.set()
 
     def connect_real(self, *, force: bool = False) -> Any | None:
         # Either switch means the real mirror is active; reverse is not a
@@ -288,7 +358,8 @@ class XauPackExecutor:
             from app.pt_control import PtControlClient
             try:
                 client = PtControlClient(host=self.config.real_host,
-                                         port=self.config.real_port)
+                                         port=self.config.real_port,
+                                         timeout=15.0)
                 client.connect()
                 self.real = client
             except Exception as exc:  # noqa: BLE001 - live sync is best effort
@@ -326,6 +397,7 @@ class XauPackExecutor:
                 # Invalid entries are dropped here; the member then inherits
                 # the globals instead of arming on a malformed value.
                 self.member_modes = _parse_member_modes(data)
+                self.member_enabled = _parse_member_enabled(data)
                 if str(data.get("schema") or "") != CONTROL_SCHEMA:
                     rewrite = True
                     reason = reason or "upgrading the control-file schema"
@@ -345,12 +417,16 @@ class XauPackExecutor:
                 "reverse": self.reverse,
                 "sync_real": self.sync_real,
                 "members": dict(sorted(self.member_modes.items())),
+                "members_enabled": dict(
+                    sorted(self.member_enabled.items())),
                 "updated_at": mapping.now_tz().isoformat(timespec="seconds"),
             })
 
     def set_control(self, *, reverse: bool | None = None,
                     sync_real: bool | None = None,
-                    members: dict[str, str] | None = None) -> dict[str, Any]:
+                    members: dict[str, str] | None = None,
+                    members_enabled: dict[str, bool] | None = None
+                    ) -> dict[str, Any]:
         # Turning one switch on explicitly turns the other off: both place
         # real orders (same direction vs opposite) and may never run
         # together. Passing both as True is contradictory; reverse wins
@@ -374,11 +450,21 @@ class XauPackExecutor:
                 if isinstance(key, str) and key
                 and isinstance(value, str) and value in MIRROR_MODES
             }
+        if members_enabled is not None:
+            # Same replace rule as the directional map: a member the caller
+            # omitted returns to enabled. Only real booleans are stored; a
+            # malformed value is dropped so it can never disable a member.
+            self.member_enabled = {
+                str(key): value
+                for key, value in members_enabled.items()
+                if isinstance(key, str) and key and isinstance(value, bool)
+            }
         payload = {
             "schema": CONTROL_SCHEMA,
             "reverse": self.reverse,
             "sync_real": self.sync_real,
             "members": dict(sorted(self.member_modes.items())),
+            "members_enabled": dict(sorted(self.member_enabled.items())),
             "updated_at": mapping.now_tz().isoformat(timespec="seconds"),
         }
         _atomic_write(self.config.control_file, payload)
@@ -1167,19 +1253,45 @@ class XauPackExecutor:
     # simulated account", not "the pack mirrors itself".
 
     def _account_active(self) -> bool:
-        """True while any operator switch asks the real account to follow."""
-        return (self.reverse or self.sync_real
-                or any(mode in ("sync", "reverse")
-                       for mode in self.member_modes.values()))
+        """True while any operator switch asks the real account to follow.
 
-    def _member_mode(self, row: dict[str, Any]) -> str:
-        """Effective real-mirror mode for one simulated position.
-
-        An explicit ``members`` entry wins; everything else inherits the
-        global pair (reverse wins if both were somehow set). "off" means the
-        row must not be mirrored, and an existing mirror keeps following it.
+        A member whose master switch is off never counts, even when its
+        ``members`` entry names a real mode: the master switch wins.
         """
-        member = _member_of_strategy(str(row.get("strategy_id") or ""))
+        return (self.reverse or self.sync_real
+                or any("off" != self._member_effective_mode(member)
+                       for member in self.member_modes))
+
+    def _member_is_enabled(self, member: str) -> bool:
+        """Master switch for one member; only an explicit false disables.
+
+        The map is optional, so a /2 or /3 file (or a control file the Team
+        page has not written yet) leaves every member enabled.
+        """
+        return not (member and self.member_enabled.get(member) is False)
+
+    def _member_is_explicit(self, member: str) -> bool:
+        """True when the file carries an explicit policy for this member.
+
+        Either the directional ``members`` entry or the ``members_enabled``
+        entry counts: both are operator decisions about that member, so both
+        own the arming edge instead of the global pair. This is what stops a
+        disabled-then-re-enabled member from back-filling a position that
+        opened while it was off.
+        """
+        return bool(member) and (member in self.member_modes
+                                 or member in self.member_enabled)
+
+    def _member_effective_mode(self, member: str) -> str:
+        """Effective real-mirror mode for one member name.
+
+        Resolution order:
+        1. An explicit ``members_enabled: false`` forces "off" (master wins).
+        2. An explicit ``members`` mode wins.
+        3. Otherwise the global pair applies (reverse beats sync).
+        """
+        if not self._member_is_enabled(member):
+            return "off"
         explicit = self.member_modes.get(member) if member else None
         if explicit in MIRROR_MODES:
             return explicit
@@ -1188,6 +1300,15 @@ class XauPackExecutor:
         if self.sync_real:
             return "sync"
         return "off"
+
+    def _member_mode(self, row: dict[str, Any]) -> str:
+        """Effective real-mirror mode for one simulated position.
+
+        "off" means the row must not be mirrored, and an existing mirror
+        keeps following it to the close.
+        """
+        member = _member_of_strategy(str(row.get("strategy_id") or ""))
+        return self._member_effective_mode(member)
 
     @staticmethod
     def _account_levels(row: dict[str, Any], reversed_: bool
@@ -1243,7 +1364,7 @@ class XauPackExecutor:
         except Exception as exc:  # noqa: BLE001 - retried on a later poll
             log.warning("account mirror position lookup failed: %s", exc)
             self._discard_real_client()
-            rec["resolve_next_ms"] = now_ms + REAL_RETRY_INTERVAL_MS
+            rec["resolve_next_ms"] = now_ms + REAL_RESOLVE_RETRY_MS
             return "unknown"
         matches = [row for row in rows
                    if str(row.get("strategy_id") or "").startswith(client_id)]
@@ -1282,11 +1403,22 @@ class XauPackExecutor:
             rec["real_position_id"] = str(matches[-1].get("position_id") or "")
             rec["real_exchange_position_id"] = str(
                 matches[-1].get("exchange_position_id") or "") or exchange_id
+            # The open carried real_sl/real_tp. If the venue already shows
+            # them, record them as applied so the first _account_sync does
+            # not issue a redundant modify (2026-12-11 400-loop).
+            want_sl = float(rec.get("real_sl") or 0.0)
+            want_tp = float(rec.get("real_tp") or 0.0)
+            have_sl = float(matches[-1].get("sl_price") or 0.0)
+            have_tp = float(matches[-1].get("tp_price") or 0.0)
+            if (want_sl and want_tp
+                    and abs(have_sl - want_sl) < 1e-9
+                    and abs(have_tp - want_tp) < 1e-9):
+                rec["applied_sl"], rec["applied_tp"] = want_sl, want_tp
             rec.pop("resolve_next_ms", None)
             log.warning("account mirror resolved %s -> real position %s",
                         client_id, rec["real_position_id"])
             return "resolved"
-        rec["resolve_next_ms"] = now_ms + REAL_RETRY_INTERVAL_MS
+        rec["resolve_next_ms"] = now_ms + REAL_RESOLVE_RETRY_MS
         return "absent"
 
     @staticmethod
@@ -1414,10 +1546,32 @@ class XauPackExecutor:
             log.warning("account REAL mirror modify %s sl=%s tp=%s",
                         real_id, sl, tp)
         else:
-            # The engine may have rebuilt its local position id (restart).
-            # Drop it so the next pass re-resolves from the exchange id
-            # instead of retrying a dead id forever.
-            rec["real_position_id"] = ""
+            # A 400 on modify is usually the venue's id/semantics, not a
+            # stale engine id. Keeping the id avoids the 5 s resolve/modify
+            # churn (2026-12-11); clear it only when the real book no longer
+            # carries the position (a restart rebuilt its local id).
+            rows = self._real_positions()
+            if rows is not None:
+                exchange_id = str(rec.get("real_exchange_position_id") or "")
+                current = next(
+                    (row for row in rows
+                     if str(row.get("position_id") or "") == real_id
+                     or (exchange_id
+                         and str(row.get("exchange_position_id") or "")
+                         == exchange_id)),
+                    None)
+                if current is None:
+                    rec["real_position_id"] = ""
+                else:
+                    new_id = str(current.get("position_id") or "")
+                    if new_id and new_id != real_id:
+                        # The engine rebuilt its local id across a restart:
+                        # retry against the id the book carries now instead
+                        # of re-resolving from scratch.
+                        rec["real_position_id"] = new_id
+                        log.warning(
+                            "account real mirror %s -> %s after restart",
+                            real_id, new_id)
             self._account_defer(rec)
         return True
 
@@ -1488,6 +1642,10 @@ class XauPackExecutor:
            member independently of the globals (even while both globals are
            off). "off" skips a member's new opens; mirrors that already
            exist keep following their simulated legs to the close.
+        6. Per-member master switch (``members_enabled``): an explicit
+           false behaves exactly like "off" for the arming edge, so a
+           disabled member is disarmed and re-enabling it re-seeds the
+           positions that were open meanwhile instead of back-filling them.
         """
         active = self._account_active()
         mirrors: dict[str, Any] = self.state.setdefault("account_mirror", {})
@@ -1529,10 +1687,12 @@ class XauPackExecutor:
         if global_on and not self.state.get("account_mirror_armed"):
             for key, row in by_key.items():
                 member = _member_of_strategy(str(row.get("strategy_id") or ""))
-                if member and member in self.member_modes:
+                if member and self._member_is_explicit(member):
                     # An explicit member policy owns its own arming edge
                     # below. Seeding here would swallow a fresh open of a
-                    # member that is already armed (2026-12-10 review).
+                    # member that is already armed (2026-12-10 review). A
+                    # ``members_enabled`` entry counts as explicit policy so
+                    # a disabled member is seeded when it is re-enabled.
                     continue
                 mirrors.setdefault(key, {"ignored": True})
             self.state["account_mirror_armed"] = True
@@ -1547,19 +1707,25 @@ class XauPackExecutor:
         # Per-member arming. An explicit on-mode arms the member once seen —
         # even with an empty book, so the member's first trade mirrors — and
         # every row it already holds becomes an ignored record (a setting
-        # change never retro-opens). An explicit off disarms it, so turning
-        # it back on re-seeds instead of back-filling. The armed set is
-        # persisted to keep that rule across restarts.
+        # change never retro-opens). An explicit off or a members_enabled
+        # false disarms it, so turning it back on re-seeds instead of
+        # back-filling. The armed set is persisted to keep that rule across
+        # restarts.
         armed = {str(member) for member in (self.state.get("member_armed") or [])}
-        # A member that disappears from the map (entry removed, or dropped as
-        # invalid) inherits the globals again. Its stale arming flag must not
-        # survive, or re-adding it would skip the no-retro seeding.
+        # A member that disappears from both maps (entry removed, or dropped
+        # as invalid) inherits the globals again. Its stale arming flag must
+        # not survive, or re-adding it would skip the no-retro seeding.
         for member in list(armed):
-            if member not in self.member_modes:
+            if not self._member_is_explicit(member):
                 armed.discard(member)
                 changed = True
-        for member, mode in self.member_modes.items():
+        # The master-switch map can name a member the directional map never
+        # mentions (it then inherits the globals), so walk the union.
+        for member in sorted(set(self.member_modes) | set(self.member_enabled)):
+            mode = self._member_effective_mode(member)
             if "off" == mode:
+                # Disabled now: drop the arming flag so the next enable
+                # re-seeds every position that opened in the meantime.
                 if member in armed:
                     armed.discard(member)
                     changed = True
@@ -1614,7 +1780,7 @@ class XauPackExecutor:
                 if "off" == self._member_mode(row):
                     continue
                 member = _member_of_strategy(str(row.get("strategy_id") or ""))
-                if member and member in self.member_modes:
+                if member and self._member_is_explicit(member):
                     # Explicit policy: only an armed member opens. The arming
                     # pass above guarantees a newly enabled member is armed
                     # and its pre-existing rows are ignored records.
@@ -1784,4 +1950,7 @@ class XauPackExecutor:
                 self.write_external_state()
             except Exception:  # noqa: BLE001 - keep the executor alive
                 log.exception("executor loop iteration failed")
-            time.sleep(interval)
+            # Wake immediately on a sim order event; the timeout keeps the
+            # normal poll cadence as a fallback (source of truth).
+            self._mirror_wake.wait(interval)
+            self._mirror_wake.clear()
