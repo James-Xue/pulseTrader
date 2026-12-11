@@ -375,13 +375,15 @@ Flickable {
         GridLayout {
             Layout.fillWidth: true
             // Two columns only when a full position row fits inside one card.
-            // The row is 574 px wide (Symbol min 80 + Strategy 100 + Side 48 +
-            // Qty 70 + Entry 88 + uPnL 88 + Action 64 + six 6 px gaps) and the
-            // card body is about root.width/2 - 54, so the comparison needs a
-            // page of roughly 1260 px. Below that the cards stack: a squeezed
-            // row would push the per-row Close button outside the card, and
-            // that button is the dashboard's only write action.
-            columns: root.width < 1280 ? 1 : 2
+            // Symbol is a compact fixed column; Strategy takes the remaining
+            // width so member names such as "xau_supertrend_1m_v2" are not
+            // clipped. The fixed part is ~494 px and Strategy needs at least
+            // ~140 px, so the card body must be ~634 px. The card body is
+            // about root.width/2 - 54, so the comparison needs a page of
+            // roughly 1400 px. Below that the cards stack: a squeezed row
+            // would push the per-row Close button outside the card, and that
+            // button is the dashboard's only write action.
+            columns: root.width < 1400 ? 1 : 2
             columnSpacing: Style.gap
             rowSpacing: Style.gap
 
@@ -462,7 +464,7 @@ Flickable {
                             spacing: Style.gapSmall
 
                             SelectableText {
-                                Layout.fillWidth: true
+                                Layout.preferredWidth: 100
                                 Layout.minimumWidth: 80
                                 text: qsTr("Symbol")
                                 color: Style.secondaryText
@@ -471,9 +473,13 @@ Flickable {
                             // Which strategy opened the position: the
                             // source attribution when the engine reports one
                             // (account mirror), else the client order tag
-                            // reduced to its strategy segment.
+                            // reduced to its strategy segment. This is the
+                            // flexible column: a fixed 100 px cell clipped
+                            // member names such as "xau_supertrend_1m_v2".
                             SelectableText {
-                                Layout.preferredWidth: 100
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 140
+                                Layout.preferredWidth: 180
                                 text: qsTr("Strategy")
                                 color: Style.secondaryText
                                 font.pixelSize: Style.fontSizeSmall
@@ -525,7 +531,7 @@ Flickable {
                                 spacing: Style.gapSmall
 
                                 SelectableText {
-                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 100
                                     Layout.minimumWidth: 80
                                     text: model.symbol === undefined ? "" : model.symbol
                                     color: Style.text
@@ -533,7 +539,9 @@ Flickable {
                                     elide: Text.ElideRight
                                 }
                                 SelectableText {
-                                    Layout.preferredWidth: 100
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 140
+                                    Layout.preferredWidth: 180
                                     text: positionsCard.controller
                                           ? positionsCard.controller.strategyLabel(
                                                 model.attribution === undefined
@@ -543,6 +551,7 @@ Flickable {
                                           : ""
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
+                                    elide: Text.ElideRight
                                 }
                                 SelectableText {
                                     Layout.preferredWidth: 48
