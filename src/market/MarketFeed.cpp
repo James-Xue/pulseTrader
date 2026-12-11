@@ -853,14 +853,21 @@ void MarketFeed::pollLoop(std::stop_token stoken)
         }
     };
 
+    // Gate's TradFi ticker endpoint allows 5 qps per IP; 200 ms is the
+    // corresponding floor. The request itself is normally slower.
+    constexpr auto kMinTickerInterval = std::chrono::milliseconds(200);
+
     while (!stoken.stop_requested())
     {
-        // Ticker: ~500 ms cadence (2 Hz), doubled from 1 Hz on 2026-12-11 at
-        // the operator's request. The TradFi ticker endpoint allows 5 qps per
-        // IP, so one symbol at 2 Hz uses ~40% of that bucket. A feed that
-        // mirrors another stack's cache (the co-hosted simulated account)
-        // disables this, so the two accounts mark against one shared quote.
-        // K-lines still poll below at one request per wall-clock minute.
+        const auto cycle_start = std::chrono::steady_clock::now();
+
+        // Ticker: request-latency-bound. The next request is sent as soon as
+        // the previous one returns; the only floor is the 200 ms pacing below,
+        // which keeps one symbol inside the TradFi ticker endpoint's 5 qps
+        // budget even when a response is unusually fast. A feed that mirrors
+        // another stack's cache (the co-hosted simulated account) disables
+        // this, so the two accounts mark against one shared quote. K-lines
+        // still poll below at one request per wall-clock minute.
         if (m_tickerPollingEnabled.load(std::memory_order_relaxed))
         {
             for (const auto &symbol : m_subscribedSymbols)
@@ -893,12 +900,23 @@ void MarketFeed::pollLoop(std::stop_token stoken)
             last_kline_minute = wall_minute;
         }
 
+        // Pace the cycle by the 5 qps endpoint budget, not by a fixed sleep.
+        // The request itself is usually slower than 200 ms, so the loop is
+        // latency-bound; the floor only engages when a response is fast.
         // Sleep in short chunks so stop() stays responsive; the mutex is held
-        // only per-request above, never during this wait. Two 250 ms chunks
-        // give the ticker its 500 ms cadence.
-        for (int i = 0; i < 2 && !stoken.stop_requested(); ++i)
+        // only per-request above, never during this wait.
+        const auto elapsed = std::chrono::steady_clock::now() - cycle_start;
+        if (elapsed < kMinTickerInterval)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                kMinTickerInterval - elapsed);
+            while (remaining.count() > 0 && !stoken.stop_requested())
+            {
+                const auto chunk =
+                    std::min(remaining, std::chrono::milliseconds(50));
+                std::this_thread::sleep_for(chunk);
+                remaining -= chunk;
+            }
         }
     }
 
