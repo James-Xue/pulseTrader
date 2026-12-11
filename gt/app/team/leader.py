@@ -117,6 +117,13 @@ class TeamLeader(StrategyBase):
         self._pause_day: int = -1
         #: Peak cumulative team PnL for the peak-drawdown brake.
         self._peak_pnl: float = 0.0
+        #: Account-equity brake baseline (2026-12-11). The ledger's round
+        #: trips miss venue exits whenever the fills poll drops them, so the
+        #: brake also tracks the simulated account's equity: a venue loss is
+        #: real money even when the ledger cannot attribute it.
+        self._initial_equity: float | None = None
+        self._daily_start_equity: float | None = None
+        self._daily_equity_day: int = -1
         self._last_bar_ms: dict[tuple[str, int], bool] = {}
         #: Last close per symbol for the K-line spike gate.
         self._last_close: dict[str, float] = {}
@@ -829,9 +836,36 @@ class TeamLeader(StrategyBase):
 
     def _refresh_risk(self, ctx: Any, now_ms: int | None = None) -> None:
         now_ms = self._now_ms() if now_ms is None else int(now_ms)
+        day = now_ms // 86_400_000
         daily_pnl = self._collect_pnl(ctx, now_ms)
         total_pnl = self._collect_total_pnl(ctx)
-        day = now_ms // 86_400_000
+        # Venue truth: the ledger only books round trips it could pair; a
+        # venue SL/TP exit whose fill the poll missed becomes an orphan and
+        # never reaches the brake (2026-12-11: ledger +18.75 vs account
+        # -9.53). Track the simulated account's equity and take the worse of
+        # the two views. The ledger still supplies per-member attribution.
+        equity = None
+        equity_getter = getattr(ctx, "account_equity", None)
+        if callable(equity_getter):
+            try:
+                equity = equity_getter()
+            except Exception:  # noqa: BLE001 - the ledger path remains
+                equity = None
+        if equity is not None:
+            if (self._daily_equity_day != day
+                    or self._daily_start_equity is None):
+                self._daily_start_equity = equity
+                self._daily_equity_day = day
+                self._save_risk_state()
+            if self._initial_equity is None:
+                self._initial_equity = equity
+                # The persisted ledger peak belongs to a different book;
+                # carrying it into the equity view would manufacture a
+                # drawdown on the first pass.
+                self._peak_pnl = 0.0
+                self._save_risk_state()
+            daily_pnl = min(daily_pnl, equity - self._daily_start_equity)
+            total_pnl = min(total_pnl, equity - self._initial_equity)
         if total_pnl > self._peak_pnl:
             self._peak_pnl = total_pnl
             self._save_risk_state()
@@ -897,11 +931,18 @@ class TeamLeader(StrategyBase):
         self._pause_day = int(data.get("pause_day", -1))
         self._kill_done = bool(data.get("kill_done", False))
         self._peak_pnl = float(data.get("peak_pnl", 0.0))
+        initial = data.get("initial_equity_usdt")
+        self._initial_equity = float(initial) if initial is not None else None
+        daily = data.get("daily_start_equity_usdt")
+        self._daily_start_equity = float(daily) if daily is not None else None
+        self._daily_equity_day = int(data.get("daily_equity_day", -1))
         log.info(
-            "team risk state restored: paused=%s kill=%s peak=%.2f",
+            "team risk state restored: paused=%s kill=%s peak=%.2f "
+            "equity_base=%s",
             self._paused,
             self._kill_done,
             self._peak_pnl,
+            self._initial_equity,
         )
 
     def _save_risk_state(self) -> None:
@@ -915,6 +956,9 @@ class TeamLeader(StrategyBase):
             "pause_day": self._pause_day,
             "kill_done": self._kill_done,
             "peak_pnl": self._peak_pnl,
+            "initial_equity_usdt": self._initial_equity,
+            "daily_start_equity_usdt": self._daily_start_equity,
+            "daily_equity_day": self._daily_equity_day,
         }
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

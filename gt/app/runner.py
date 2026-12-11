@@ -144,6 +144,24 @@ class RunContext:
             symbol, market_type, klines=klines, book_levels=book_levels
         )
 
+    def account_equity(self) -> float | None:
+        """Simulated account equity in USD, or None when unavailable.
+
+        The team brakes must see the venue's money, not only the ledger's
+        round trips: a venue SL/TP exit whose fill the poll missed becomes an
+        orphan, and the ledger then reports a profit while the account is
+        losing (2026-12-11: ledger +18.75 vs account -9.53). This is a local
+        read-only control call; it never places an order.
+        """
+        try:
+            client = self._runner._require_client()
+            account = client.call("get_account") or {}
+            cfd = account.get("cfd") or {}
+            total = cfd.get("total")
+            return float(total) if total is not None else None
+        except Exception:  # noqa: BLE001 - the ledger path is the fallback
+            return None
+
     def cancel_order(self, order_id: str) -> dict[str, Any]:
         """Cancel one resting order.
 
@@ -525,7 +543,24 @@ class Runner:
         prefix = f"{self.strategy.name}:"
         for report in reports:
             client_order_id = str(report.get("client_order_id") or "")
-            if client_order_id.startswith(prefix):
+            order_id = str(report.get("order_id") or "")
+            # The engine may put the exit order id in `order_id` while
+            # `client_order_id` keeps the ENTRY id: a paper venue exit can
+            # report order_id=paper_exit_pp-744_2 with
+            # client_order_id=xau_team:...:000002. Checking only the client id
+            # booked the exit as a second entry, merged the position to 0.02
+            # and lost the round trip (2026-12-11). An exit-shaped order id
+            # therefore wins over the inherited client id.
+            exit_id = order_id if order_id.startswith(
+                ("close_", "ext_close_", "paper_exit_")
+            ) else client_order_id
+            if exit_id.startswith(("close_", "ext_close_", "paper_exit_")):
+                key = self._exit_ledger_key(exit_id)
+                if key is None:
+                    continue  # Another strategy's close.
+                strategy_id = key
+                is_exit = True
+            elif client_order_id.startswith(prefix):
                 strategy_id = self._ledger_key(client_order_id)
                 is_exit = False
                 # Remember which member owns this engine position so the
@@ -536,14 +571,6 @@ class Runner:
                 )
                 if reference:
                     self._position_ledger_keys[reference] = strategy_id
-            elif client_order_id.startswith(
-                ("close_", "ext_close_", "paper_exit_")
-            ):
-                key = self._exit_ledger_key(client_order_id)
-                if key is None:
-                    continue  # Another strategy's close.
-                strategy_id = key
-                is_exit = True
             else:
                 continue  # Someone else's fill (another strategy or manual).
             closed = self.ledger.record_report(

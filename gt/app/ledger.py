@@ -870,8 +870,17 @@ class Ledger:
                     quanto_multiplier=quanto_multiplier,
                     fill_time_ns=_as_int(row["fill_time_ns"]),
                     order_id=str(row["order_id"]),
-                    is_exit=client_order_id.startswith(
-                        ("close_", "ext_close_", "paper_exit_")
+                    # The engine can carry the ENTRY id in client_order_id
+                    # while the exit id lives in order_id (paper_exit_pp-N_M).
+                    # Both shapes must classify as exits, or a rebuild turns
+                    # the exit into a second entry (0.02 position, no trip).
+                    is_exit=(
+                        str(row["order_id"]).startswith(
+                            ("close_", "ext_close_", "paper_exit_")
+                        )
+                        or client_order_id.startswith(
+                            ("close_", "ext_close_", "paper_exit_")
+                        )
                     ),
                     exchange_position_id=str(row["exchange_position_id"] or ""),
                     epoch=int(row["epoch"] or 0),
