@@ -122,7 +122,7 @@ confirmed in the live API.
 | Aspect | Spot / Futures | CFD (TradFi) |
 |---|---|---|
 | API namespace | `/api/v4/spot/*`, `/api/v4/futures/usdt/*` | `/api/v4/tradfi/*` |
-| Market data | WebSocket (order book, tickers, klines) | **REST only** — poll tickers (~1s) + klines (1m) |
+| Market data | WebSocket (order book, tickers, klines) | **REST only** — poll tickers (~500ms) + klines (1m) |
 | Account | Spot / futures balance (USDT) | MT5 CFD account, **USD settlement** |
 | Funding | Deposits / exchange transfer | USDT transfer via `/tradfi/transactions` |
 | Quantity | Base currency / integer contracts | **Lots** (`volume`, 0.01 min for XAUUSD) |
