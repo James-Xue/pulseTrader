@@ -239,7 +239,7 @@
     {
       "name": "xau_supertrend_1m_v2",
       "strategy": "app.strategies.xau_supertrend_v2:XauSuperTrendV2",
-      "enabled": true,
+      "enabled": false,
       "weight": 0.5,
       "budget_usdt": 5000.0,
       "risk_per_trade_usdt": 8.0,
