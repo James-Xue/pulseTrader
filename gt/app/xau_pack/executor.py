@@ -1635,6 +1635,31 @@ class XauPackExecutor:
                      if str(row.get("exchange_position_id") or "")
                      == exchange_id), None)
             if current is None:
+                # Last resort: a restart rewrites a restored CFD position's
+                # local id and drops the client attribution (origin=manual).
+                # If the exchange id was never captured at open, both keys go
+                # blind; adopt the single same-symbol/side/lots position and
+                # close it instead of dropping the record and leaving an
+                # unmanaged real leg behind (2026-12-11 XAUUSD_Sell_sync).
+                reversed_ = bool(rec.get("reversed", False))
+                want_side = str(rec.get("side") or "")
+                if reversed_:
+                    want_side = "sell" if want_side == "buy" else "buy"
+                want_lots = float(rec.get("lots") or 0.0)
+                candidates = [
+                    row for row in rows
+                    if str(row.get("symbol") or "") == self.config.symbol
+                    and str(row.get("side") or "") == want_side
+                    and abs(float(row.get("quantity") or 0.0) - want_lots)
+                    < 1e-9
+                ]
+                if len(candidates) == 1:
+                    current = candidates[0]
+                    log.warning(
+                        "account real mirror %s adopted the only matching "
+                        "real position %s for the close",
+                        real_id, current.get("position_id"))
+            if current is None:
                 log.info("account real mirror %s is already flat; dropping it",
                          real_id)
                 return True
@@ -1645,6 +1670,9 @@ class XauPackExecutor:
                 log.warning("account real mirror %s -> %s after restart",
                             real_id, new_id)
                 rec["real_position_id"] = new_id
+                rec["real_exchange_position_id"] = (
+                    str(current.get("exchange_position_id") or "")
+                    or exchange_id)
         self._account_defer(rec)
         return False
 
