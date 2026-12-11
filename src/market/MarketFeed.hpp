@@ -5,7 +5,7 @@
 // and subscribes to Gate.io WebSocket channels to route incoming events to the appropriate
 // data structure. Supports spot, futures and TradFi CFD markets via MarketType parameter.
 // CFD has no WebSocket market data — MarketType::Cfd switches the feed to a REST
-// polling loop (ticker request-latency-bound with a 200ms floor, klines ~60s) driven by a dedicated std::jthread.
+// polling loop (ticker request-latency-bound with a 200ms yield, klines ~60s) driven by a dedicated std::jthread.
 //
 // Usage:
 //   MarketFeed feed(&ws_client, rest_client);                    // spot (default)
@@ -81,7 +81,7 @@ class MarketFeed
     ///   - spot.order_book (incremental order book, 10 levels, 100ms interval)
     ///   - spot.candlesticks (1-minute K-lines)
     ///
-    /// MarketType::Cfd instead spawns a REST poll thread (ticker request-latency-bound with a 200ms floor, 1m klines ~60s).
+    /// MarketType::Cfd instead spawns a REST poll thread (ticker request-latency-bound with a 200ms yield, 1m klines ~60s).
     ///
     /// Also loads symbol metadata from REST (SymbolRegistry).
     void start(const std::vector<Symbol> &symbols);

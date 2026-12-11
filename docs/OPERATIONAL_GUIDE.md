@@ -879,7 +879,7 @@ Check the following checklist item by item:
 
 1. **Funds transfer**: USDT → CFD account goes through `POST /api/v4/tradfi/transactions`
    (`asset=USDT`, `type=deposit`); the CFD account settles in **USD**
-2. **Market data**: CFDs have no WebSocket, so the ticker is polled over REST (request-latency-bound, 200 ms floor) together with 1m klines (~60s; 500 bars are backfilled immediately on the first call); query it with `get_market XAUUSD`
+2. **Market data**: CFDs have no WebSocket, so the ticker is polled over REST (request-latency-bound, 200 ms yield) together with 1m klines (~60s; 500 bars are backfilled immediately on the first call); query it with `get_market XAUUSD`
 3. **Strategy compatibility**: momentum / mean_reversion / supertrend (kline-driven) work;
    orderbook_scalper has no order-book data and cannot be used
 4. **Order semantics**: volume is in lots (0.01 step), side `1=sell / 2=buy`,

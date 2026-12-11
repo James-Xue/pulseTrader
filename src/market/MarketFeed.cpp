@@ -854,13 +854,12 @@ void MarketFeed::pollLoop(std::stop_token stoken)
     };
 
     // Gate's TradFi ticker endpoint allows 5 qps per IP; 200 ms is the
-    // corresponding floor. The request itself is normally slower.
-    constexpr auto kMinTickerInterval = std::chrono::milliseconds(200);
+    // corresponding floor. The request itself is normally slower, so the
+    // loop runs request-latency-bound and then yields this short window.
+    constexpr auto kTickerYieldInterval = std::chrono::milliseconds(200);
 
     while (!stoken.stop_requested())
     {
-        const auto cycle_start = std::chrono::steady_clock::now();
-
         // Ticker: request-latency-bound. The next request is sent as soon as
         // the previous one returns; the only floor is the 200 ms pacing below,
         // which keeps one symbol inside the TradFi ticker endpoint's 5 qps
@@ -900,23 +899,20 @@ void MarketFeed::pollLoop(std::stop_token stoken)
             last_kline_minute = wall_minute;
         }
 
-        // Pace the cycle by the 5 qps endpoint budget, not by a fixed sleep.
-        // The request itself is usually slower than 200 ms, so the loop is
-        // latency-bound; the floor only engages when a response is fast.
+        // Yield the shared REST mutex for a short window after every cycle,
+        // even when the request itself took longer than 200 ms. A tight retry
+        // loop starved the engine's order/position REST calls on the same
+        // mutex: the first mirrored open after the latency-bound change
+        // waited ~8.5 s between its risk reservation and the venue submit
+        // (2026-12-11). The ticker still runs at about 1/(request + 200 ms),
+        // far above the old fixed 500 ms sleep and inside the 5 qps budget.
         // Sleep in short chunks so stop() stays responsive; the mutex is held
         // only per-request above, never during this wait.
-        const auto elapsed = std::chrono::steady_clock::now() - cycle_start;
-        if (elapsed < kMinTickerInterval)
+        for (auto slept = std::chrono::milliseconds(0);
+             slept < kTickerYieldInterval && !stoken.stop_requested();
+             slept += std::chrono::milliseconds(50))
         {
-            auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-                kMinTickerInterval - elapsed);
-            while (remaining.count() > 0 && !stoken.stop_requested())
-            {
-                const auto chunk =
-                    std::min(remaining, std::chrono::milliseconds(50));
-                std::this_thread::sleep_for(chunk);
-                remaining -= chunk;
-            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
     }
 
