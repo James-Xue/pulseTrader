@@ -1500,6 +1500,18 @@ class XauPackExecutor:
             log.error("account REAL mirror open failed for %s (%s): %s",
                       sim_id, rec.get("strategy_id"), exc)
             self._discard_real_client()
+            # A JSON-RPC error is a definitive engine verdict: the order was
+            # NOT placed. Mark the record ignored instead of resolving it on
+            # every pass. Retrying later would open an old simulation leg at
+            # a moved price with stale SL/TP, violating the "only new opens"
+            # rule. A transport error (no .code) may have landed; defer it so
+            # _account_resolve can adopt the position from the real book.
+            if isinstance(getattr(exc, "code", None), int):
+                rec["ignored"] = True
+                rec["ignore_reason"] = f"rejected by engine: {exc}"
+                log.warning("account REAL mirror %s ignored: %s",
+                            sim_id, exc)
+                return rec
             self._account_defer(rec)
             return rec
         log.warning("account REAL mirror open %s %s lots=%s sl=%s tp=%s id=%s",
@@ -1526,7 +1538,21 @@ class XauPackExecutor:
                 return True
             return False
         if not rec.get("real_position_id"):
-            if "resolved" == self._account_resolve(rec):
+            resolved = self._account_resolve(rec)
+            if "resolved" == resolved:
+                changed = True
+            elif "absent" == resolved:
+                # A successful real-book snapshot proves the open never
+                # landed (for example a lost reply whose order the engine
+                # rejected). Never retro-open the old simulation leg; mark
+                # the record ignored so it stops querying and the sim/real
+                # divergence is explicit instead of silently retrying.
+                rec["ignored"] = True
+                rec["ignore_reason"] = "real order absent from the book"
+                log.warning(
+                    "account REAL mirror %s ignored: real order absent",
+                    rec.get("sim_exchange_position_id")
+                    or rec.get("strategy_id"))
                 changed = True
         reversed_ = bool(rec.get("reversed", False))
         _, sl, tp = self._account_levels(row, reversed_)
