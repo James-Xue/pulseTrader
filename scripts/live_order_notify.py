@@ -117,12 +117,12 @@ def format_row(row: dict) -> tuple[str, str]:
             body += f" · fee {abs(fees):.2f}"
         if strategy and not strategy.startswith(CLOSE_PREFIXES):
             body += f"\n{strategy}"
-        return "pulseTrader 实盘平仓", body
+        return "pulseTrader Live Close", body
 
     body = f"{symbol} {side} {quantity:g} @ {price:.2f}"
     if strategy:
         body += f"\n{strategy}"
-    return "pulseTrader 实盘开仓", body
+    return "pulseTrader Live Open", body
 
 
 def main() -> int:
@@ -138,7 +138,8 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.test:
-        notify("pulseTrader 通知测试", "实盘开仓/平仓提醒已就绪")
+        notify("pulseTrader Notification Test",
+               "Live fill notifications are ready.")
         return 0
 
     seen_filled: set[str] = set()
