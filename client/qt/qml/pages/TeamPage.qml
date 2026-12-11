@@ -85,11 +85,11 @@ ColumnLayout {
     /// Relative column weights, shared by the header and every row. Nine
     /// columns could not survive the 860 px window; budget and risk/trade are
     /// merged into one two-line cell, and symbols moved under the member name.
-    /// The mirror cell is a 2x2 grid (master switch + both direction boxes),
-    /// so its width is the widest row (~113 px at the small font), not the sum
-    /// of all three; the weight below reflects that and was verified at both
-    /// the 860 px floor and the default window.
-    readonly property var weights: [1.5, 1.7, 2.0, 0.55, 0.7, 1.05, 0.95, 1.2]
+    /// The mirror cell holds the master switch and both direction boxes on one
+    /// line (~196 px at the small font), so it takes a larger share than the
+    /// numeric columns; these weights keep the three boxes on one line at the
+    /// 860 px floor while still leaving the amounts enough room.
+    readonly property var weights: [1.5, 1.55, 2.65, 0.55, 0.7, 1.05, 0.95, 1.1]
 
     /// Effective real-mirror mode for one roster row.
     /// 1. An explicit `members` entry (sync/reverse/off) always wins.
@@ -537,21 +537,26 @@ ColumnLayout {
                     // explicitly off, which overrides an enabled global switch.
                     // Existing mirror positions are never re-oriented by a
                     // change here (only new opens follow the new mode).
+                    // The three boxes share one row instead of a 2x2 grid so
+                    // the row height stays uniform; the weights above reserve
+                    // the width they need at the 860 px floor.
                     GridLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: root.weights[2]
                         Layout.minimumWidth: 0
-                        columns: 2
-                        columnSpacing: 2
+                        columns: 3
+                        columnSpacing: 4
                         rowSpacing: 0
                         visible: "leader" !== modelData.role
 
                         MacCheckBox {
                             id: memberOnBox
                             text: qsTr("On")
-                            // One pixel smaller so the 2x2 mirror grid fits
-                            // at the 860 px window floor.
+                            // One pixel smaller and a tighter indicator gap so
+                            // the three boxes fit side by side at the 860 px
+                            // window floor without wrapping.
                             font.pixelSize: Style.fontSizeSmall - 1
+                            spacing: 6
                             // The master switch is the safe/unsafe gate, not
                             // a direction: it writes immediately and needs no
                             // confirmation. Its binding re-syncs from the poll.
@@ -570,6 +575,7 @@ ColumnLayout {
                             id: syncMirrorBox
                             text: qsTr("Sync")
                             font.pixelSize: Style.fontSizeSmall - 1
+                            spacing: 6
                             // A disabled master greys the direction boxes but
                             // keeps their checked state readable, so the stored
                             // direction is not lost while the member is off.
@@ -604,6 +610,7 @@ ColumnLayout {
                             id: reverseMirrorBox
                             text: qsTr("Reverse")
                             font.pixelSize: Style.fontSizeSmall - 1
+                            spacing: 6
                             enabled: root.memberEnabled(modelData)
                             onToggled: {
                                 root.requestMemberMode(modelData, "reverse", checked)
