@@ -88,6 +88,25 @@ REAL_RETRY_INTERVAL_MS = 5000
 # Retry it fast for the first attempts instead of waiting the full action
 # backoff (2026-12-11: the 5 s throttle put the live leg 10+ s behind).
 REAL_RESOLVE_RETRY_MS = 250
+# A transport timeout does not prove the open failed: the venue can fill the
+# order seconds later (measured 2026-12-11: Gate filled 12 s after the 15 s
+# client timeout). Keep the mirror pending this long before an empty real book
+# is accepted as proof that the order never landed. Adopting a late fill is far
+# cheaper than leaving an unmanaged real position behind; a definitive coded
+# engine rejection still ignores the record immediately, while the engine's
+# "outcome unknown" code (9107) gets the same grace as a client timeout.
+ACCOUNT_OPEN_GRACE_MS = 180000
+# Engine verdict "the order may have reached the exchange"
+# (ControlOrderOutcomeUnknown, pulseTrader src/core/PulseError.hpp): its REST
+# POST failed after the order may have been delivered. It travels in two
+# shapes: the socket transport wraps every error in the JSON-RPC envelope
+# (-32603) and puts the PulseError code in ``error.data.code``; the embedded
+# transport raises the raw code as ``error.code`` with no data.
+OUTCOME_UNKNOWN_CODE = 9107
+# The fingerprint fallback may only adopt a position opened around the time
+# the order was sent; a manual or another member's same-side/0.01-lot
+# position that appears later in the grace window must not be captured.
+OPEN_TIME_TOLERANCE_MS = 120000
 # Leverage the real mirror is sized against. Gate TradFi's XAUUSD ladder is
 # 5 / 10 / 20 / 50 / 100 / 200 / 500 / 1000 (verified 2026-12-10 against the
 # public symbol list; the engine now sends this rung in the CFD order body),
@@ -114,6 +133,28 @@ def _load_json(path: Path, default: dict[str, Any]) -> dict[str, Any]:
         return data if isinstance(data, dict) else default
     except (OSError, json.JSONDecodeError):
         return default
+
+
+def _is_ambiguous_open_error(exc: BaseException) -> bool:
+    """True when a failed real open may still have reached the venue.
+
+    A client-side timeout or a dropped socket never returns a venue verdict.
+    The engine's 9107 means its own REST POST failed after the order may have
+    been delivered. Both must keep the mirror pending so a late fill is
+    adopted; only a definitive engine verdict may ignore the record.
+    """
+    if isinstance(exc, TimeoutError):
+        return True
+    code = getattr(exc, "code", None)
+    if not isinstance(code, int):
+        # No engine verdict at all (for example PtConnectionError): the
+        # request may have reached the engine, so it is not a rejection.
+        return True
+    if OUTCOME_UNKNOWN_CODE == code:
+        return True
+    data = getattr(exc, "data", None)
+    data_code = data.get("code") if isinstance(data, dict) else None
+    return isinstance(data_code, int) and OUTCOME_UNKNOWN_CODE == data_code
 
 
 def _member_of_strategy(strategy_id: str) -> str:
@@ -644,8 +685,13 @@ class XauPackExecutor:
             log.warning("REAL mirror %s resolved to real position %s",
                         view.strategy_id, view.real_position_id)
             return "resolved"
-        # The snapshot succeeded: no live real position carries this id.
+        # The snapshot succeeded, but a timed-out open may still be in flight.
+        # Keep it unresolved inside the grace window so reconcile() adopts a
+        # late fill instead of dropping the record and orphaning it.
         view.extra["real_resolve_next_ms"] = now_ms + 5000
+        deadline = int(view.extra.get("real_resolve_deadline_ms") or 0)
+        if deadline and now_ms < deadline:
+            return "unknown"
         return "absent"
 
     # -- ack -------------------------------------------------------------
@@ -959,6 +1005,21 @@ class XauPackExecutor:
         # mirrored, never whether an existing real position gets closed.
         # A close that cannot be confirmed keeps the record (marked pending)
         # so reconcile() retries; dropping it would orphan the real position.
+        if not view.real_position_id and view.extra.get(
+                "real_client_order_id"):
+            # The real open timed out and is still unresolved. Closing the
+            # simulated leg must not discard the correlation id: the venue
+            # may fill the order seconds later, and pending_closes is the
+            # only path that still knows to adopt and close it.
+            status = self._resolve_real_position(view)
+            if "unknown" == status:
+                view.extra["real_close_pending"] = True
+                self._defer_retry(view)
+                self._move_to_pending(view)
+                self._save_state()
+                return closed_id
+            # "resolved" falls through with the adopted id; "absent" proves
+            # no real leg exists and the record may be dropped below.
         if view.real_position_id:
             if self._mirror_close(view):
                 view.extra.pop("real_close_pending", None)
@@ -997,6 +1058,12 @@ class XauPackExecutor:
         # in reconcile() can still recover the real position instead of
         # leaving it untracked.
         view.extra["real_client_order_id"] = client_id
+        # Same late-fill window as the account mirror: a lost reply does not
+        # prove the pack's real order failed.
+        sent_ms = int(time.time() * 1000)
+        view.extra["real_open_sent_ms"] = sent_ms
+        view.extra["real_resolve_deadline_ms"] = (
+            sent_ms + ACCOUNT_OPEN_GRACE_MS)
         try:
             client.open_order(
                 self.config.symbol,
@@ -1014,6 +1081,15 @@ class XauPackExecutor:
             log.error("REAL mirror open failed for %s: %s",
                       view.strategy_id, exc)
             self._discard_real_client()
+            if not _is_ambiguous_open_error(exc):
+                # A definitive engine verdict: the order was not placed. Drop
+                # the correlation id and the grace so reconcile() does not
+                # spend three minutes resolving a rejected open.
+                view.extra.pop("real_resolve_deadline_ms", None)
+                view.extra.pop("real_client_order_id", None)
+                log.warning("REAL mirror %s rejected by engine: %s",
+                            view.strategy_id, exc)
+                return "failed"
             return "unconfirmed"
         log.warning("REAL mirror open %s %s lots=%s sl=%s tp=%s id=%s",
                     view.strategy_id, side, view.lots, stop, target,
@@ -1343,6 +1419,43 @@ class XauPackExecutor:
         rec["retry_next_ms"] = int(time.time() * 1000) + \
             REAL_RETRY_INTERVAL_MS
 
+    def _unclaimed_real_ids(self, rec: dict[str, Any]) -> set[str]:
+        """Real ids already referenced by another account-mirror record.
+
+        The unique-fingerprint fallback must never adopt a position another
+        mirror record already owns: two members can hold the same side and
+        lot size, and the second record would otherwise repoint its SL/TP at
+        the first position and close it with the wrong leg (2026-12-11
+        review).
+        """
+        claimed: set[str] = set()
+        for other in (self.state.get("account_mirror") or {}).values():
+            if other is rec:
+                continue
+            for field in ("real_position_id", "real_exchange_position_id"):
+                value = str(other.get(field) or "")
+                if value:
+                    claimed.add(value)
+        return claimed
+
+    @staticmethod
+    def _open_time_matches(rec: dict[str, Any],
+                           row: dict[str, Any]) -> bool:
+        """True when a fingerprint candidate opened around our send time.
+
+        A venue row without an open_time cannot be checked and is left to the
+        other guards; a row that reports a time far from our send is a
+        different position and must not be adopted.
+        """
+        sent = int(rec.get("open_sent_ms") or 0)
+        opened = row.get("open_time")
+        if not sent or opened is None:
+            return True
+        try:
+            return abs(int(opened) - sent) <= OPEN_TIME_TOLERANCE_MS
+        except (TypeError, ValueError):
+            return True
+
     def _account_resolve(self, rec: dict[str, Any]) -> str:
         """Recover the real position id of a mirror whose open may have landed.
 
@@ -1388,11 +1501,15 @@ class XauPackExecutor:
             if reversed_:
                 want_side = "sell" if want_side == "buy" else "buy"
             want_lots = float(rec.get("lots") or 0.0)
+            claimed = self._unclaimed_real_ids(rec)
             candidates = [
                 row for row in rows
                 if str(row.get("symbol") or "") == self.config.symbol
                 and str(row.get("side") or "") == want_side
                 and abs(float(row.get("quantity") or 0.0) - want_lots) < 1e-9
+                and str(row.get("position_id") or "") not in claimed
+                and str(row.get("exchange_position_id") or "") not in claimed
+                and self._open_time_matches(rec, row)
             ]
             if len(candidates) == 1:
                 log.warning(
@@ -1419,6 +1536,14 @@ class XauPackExecutor:
                         client_id, rec["real_position_id"])
             return "resolved"
         rec["resolve_next_ms"] = now_ms + REAL_RESOLVE_RETRY_MS
+        # A timed-out open can land seconds later. Only after the grace window
+        # does an empty book prove the order never landed; until then keep the
+        # record pending so the late fill is adopted instead of ignored
+        # (2026-12-11: pp-756 landed 12 s after the timeout, was marked
+        # absent, and lost 6.96 USD unmanaged against 0.96 USD of sim risk).
+        deadline = int(rec.get("resolve_deadline_ms") or 0)
+        if deadline and now_ms < deadline:
+            return "unknown"
         return "absent"
 
     @staticmethod
@@ -1478,6 +1603,15 @@ class XauPackExecutor:
         # Persist the id BEFORE sending: a lost response is recovered by
         # reconcile from the real position book, keyed on this id.
         rec["client_order_id"] = client_id
+        # A lost reply may still be in flight (see ACCOUNT_OPEN_GRACE_MS).
+        sent_ms = int(time.time() * 1000)
+        rec["open_sent_ms"] = sent_ms
+        rec["resolve_deadline_ms"] = sent_ms + ACCOUNT_OPEN_GRACE_MS
+        # Persist before the blocking call: a crash while open_order waits
+        # must not lose the correlation id, or the restart would submit a
+        # second real leg under the same deterministic client id.
+        self.state["account_mirror"][sim_id] = rec
+        self._save_state()
         try:
             client.open_order(
                 self.config.symbol,
@@ -1500,13 +1634,14 @@ class XauPackExecutor:
             log.error("account REAL mirror open failed for %s (%s): %s",
                       sim_id, rec.get("strategy_id"), exc)
             self._discard_real_client()
-            # A JSON-RPC error is a definitive engine verdict: the order was
-            # NOT placed. Mark the record ignored instead of resolving it on
-            # every pass. Retrying later would open an old simulation leg at
-            # a moved price with stale SL/TP, violating the "only new opens"
-            # rule. A transport error (no .code) may have landed; defer it so
-            # _account_resolve can adopt the position from the real book.
-            if isinstance(getattr(exc, "code", None), int):
+            # Only a definitive engine verdict may ignore the record: the
+            # order was NOT placed, and retro-opening an old simulated leg at
+            # a moved price with stale SL/TP would violate the "only new
+            # opens" rule. A transport failure that may have been delivered
+            # (client timeout, dropped socket, or the engine's 9107) must
+            # defer instead so _account_resolve can adopt a late fill from
+            # the real book.
+            if not _is_ambiguous_open_error(exc):
                 rec["ignored"] = True
                 rec["ignore_reason"] = f"rejected by engine: {exc}"
                 log.warning("account REAL mirror %s ignored: %s",
@@ -1646,12 +1781,17 @@ class XauPackExecutor:
                 if reversed_:
                     want_side = "sell" if want_side == "buy" else "buy"
                 want_lots = float(rec.get("lots") or 0.0)
+                claimed = self._unclaimed_real_ids(rec)
                 candidates = [
                     row for row in rows
                     if str(row.get("symbol") or "") == self.config.symbol
                     and str(row.get("side") or "") == want_side
                     and abs(float(row.get("quantity") or 0.0) - want_lots)
                     < 1e-9
+                    and str(row.get("position_id") or "") not in claimed
+                    and str(row.get("exchange_position_id") or "")
+                    not in claimed
+                    and self._open_time_matches(rec, row)
                 ]
                 if len(candidates) == 1:
                     current = candidates[0]
