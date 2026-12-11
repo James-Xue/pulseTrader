@@ -27,10 +27,16 @@ namespace pulse::client
 /// unchanged. Either switch places real orders, so the dashboard asks for
 /// confirmation before enabling it, and turning one on clears the other.
 ///
-/// `memberModes` carries the per-member overrides (control-file schema 3):
-/// member -> "sync" | "reverse" | "off". A member absent from the map
-/// inherits the two global switches above; an explicit "off" disables that
+/// `memberModes` carries the per-member direction overrides (control-file
+/// schema 4): member -> "sync" | "reverse" | "off". A member absent from the
+/// map inherits the two global switches above; an explicit "off" disables that
 /// member even while a global switch is on. The Team page edits this map.
+///
+/// `membersEnabled` is the per-member master switch (schema 4): member -> bool.
+/// A disabled member is effectively "off" for the real mirror while its
+/// sync/reverse choice is preserved for when it is re-enabled, and it wins
+/// over both the member map and the global switches. Neither map being present
+/// (schemas 2 and 3) means every member is enabled.
 class PackControl : public QObject
 {
     Q_OBJECT
@@ -41,6 +47,9 @@ class PackControl : public QObject
     /// Per-member overrides: member name -> "sync" | "reverse" | "off".
     /// Members not present inherit the global switches.
     Q_PROPERTY(QVariantMap memberModes READ memberModes NOTIFY changed)
+    /// Per-member master switches: member name -> bool. Members not present
+    /// are enabled (the contract's default for a missing entry).
+    Q_PROPERTY(QVariantMap membersEnabled READ membersEnabled NOTIFY changed)
     /// Absolute path of the control file (shown as a tooltip).
     Q_PROPERTY(QString path READ path CONSTANT)
     /// Last read/write error, empty when healthy.
@@ -59,6 +68,16 @@ class PackControl : public QObject
     /// Writing "off" is how a member overrides an enabled global switch;
     /// there is deliberately no UI that returns a member to inheriting.
     Q_INVOKABLE void setMemberMode(const QString &member, const QString &mode);
+
+    [[nodiscard]] QVariantMap membersEnabled() const { return m_membersEnabled; }
+    /// True unless the member carries an explicit `members_enabled` false.
+    /// A missing map or a missing member is enabled (the executor's default),
+    /// so an untouched roster behaves exactly as before schema 4.
+    Q_INVOKABLE bool memberEnabled(const QString &member) const;
+    /// Flip one member's master switch. The member's sync/reverse entry and the
+    /// global switches are preserved untouched: disabling is the safe state,
+    /// and re-enabling restores the direction that was already chosen.
+    Q_INVOKABLE void setMemberEnabled(const QString &member, bool enabled);
 
     [[nodiscard]] QString path() const { return m_path; }
     [[nodiscard]] QString lastError() const { return m_lastError; }
@@ -89,6 +108,7 @@ class PackControl : public QObject
     bool m_reverse{false};
     bool m_syncReal{false};
     QVariantMap m_memberModes;
+    QVariantMap m_membersEnabled;
     QString m_lastError;
     QTimer m_pollTimer;
 };

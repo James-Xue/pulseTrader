@@ -4,8 +4,11 @@
 //   1. sync_real and reverse are mutually exclusive (both place real orders);
 //   2. a control file carrying both is normalized to reverse and rewritten,
 //      matching the executor's migration of the old both-on state;
-//   3. per-member overrides (schema 3) round-trip through the file and an
-//      invalid value is dropped instead of arming a real order.
+//   3. per-member directions (schema 3) round-trip through the file and an
+//      invalid value is dropped instead of arming a real order;
+//   4. per-member master switches (schema 4) default to enabled when absent,
+//      round-trip through the file, and a disabled member keeps its direction;
+//   5. every write is schema 4 and preserves both member maps.
 
 #include "pack/PackControl.hpp"
 
@@ -61,6 +64,33 @@ QString writeControlFileWithMembers(const QTemporaryDir &dir,
     return path;
 }
 
+/// Write a control file carrying both per-member maps. The schema defaults to
+/// version 4; pass an older one to exercise the migration on read.
+QString writeControlFileFull(const QTemporaryDir &dir, bool reverse,
+                             bool syncReal, const QJsonObject &members,
+                             const QJsonObject &membersEnabled,
+                             const QString &schema =
+                                 QStringLiteral("gt.xau_pack.control/4"))
+{
+    const QString path = dir.filePath(QStringLiteral("control.json"));
+    QJsonObject object;
+    object[QStringLiteral("schema")] = schema;
+    object[QStringLiteral("reverse")] = reverse;
+    object[QStringLiteral("sync_real")] = syncReal;
+    object[QStringLiteral("members")] = members;
+    object[QStringLiteral("members_enabled")] = membersEnabled;
+
+    QFile file(path);
+
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        return QString();
+    }
+    file.write(QJsonDocument(object).toJson());
+    file.close();
+    return path;
+}
+
 QJsonObject readControlFile(const QString &path)
 {
     QFile file(path);
@@ -90,6 +120,14 @@ class PackControlTest : public QObject
     void memberModesRoundTrip();
     void memberModesIgnoreInvalidValues();
     void staleInstanceDoesNotClobberTheOtherSurface();
+    void schema4ParsesMasterSwitches();
+    void schema4DefaultEnabledWhenAbsent();
+    void schema4IgnoresInvalidMasterSwitches();
+    void masterSwitchTogglePersistsAndPreservesDirection();
+    void masterSwitchReadModifyWriteAcrossInstances();
+    void schema3MigratesToSchema4();
+    void schema3WithMasterMapPreservesIt();
+    void schema4MasterSwitchRoundTrip();
 
   private:
     QTemporaryDir *m_dir{ nullptr };
@@ -137,7 +175,7 @@ void PackControlTest::enablingReverseClearsSyncReal()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/3"));
+             QStringLiteral("gt.xau_pack.control/4"));
     QVERIFY(stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -171,7 +209,7 @@ void PackControlTest::loadNormalizesBothOnToReverse()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/3"));
+             QStringLiteral("gt.xau_pack.control/4"));
     QVERIFY(stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -189,7 +227,7 @@ void PackControlTest::loadClearsLegacyReverseOnly()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/3"));
+             QStringLiteral("gt.xau_pack.control/4"));
     QVERIFY(!stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -221,7 +259,7 @@ void PackControlTest::memberModesRoundTrip()
              QStringLiteral("reverse"));
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/3"));
+             QStringLiteral("gt.xau_pack.control/4"));
     const QJsonObject members =
         stored.value(QStringLiteral("members")).toObject();
     QCOMPARE(members.value(QStringLiteral("xau_bouncy_1m")).toString(),
@@ -279,6 +317,266 @@ void PackControlTest::staleInstanceDoesNotClobberTheOtherSurface()
     QCOMPARE(stored.value(QStringLiteral("members")).toObject()
                  .value(QStringLiteral("xau_bouncy_1m")).toString(),
              QStringLiteral("reverse"));
+}
+
+void PackControlTest::schema4ParsesMasterSwitches()
+{
+    // Version 4 carries both maps: a disabled member keeps its direction entry
+    // so re-enabling restores it without the operator choosing again.
+    const QJsonObject members{
+        { QStringLiteral("m_sync"), QStringLiteral("sync") },
+        { QStringLiteral("m_reverse"), QStringLiteral("reverse") },
+    };
+    const QJsonObject enabled{
+        { QStringLiteral("m_sync"), false },
+        { QStringLiteral("m_reverse"), true },
+    };
+    QVERIFY(!writeControlFileFull(*m_dir, false, true, members, enabled)
+                 .isEmpty());
+
+    pulse::client::PackControl pack;
+
+    QCOMPARE(pack.membersEnabled().size(), 2);
+    QVERIFY(!pack.memberEnabled(QStringLiteral("m_sync")));
+    QVERIFY(pack.memberEnabled(QStringLiteral("m_reverse")));
+    QCOMPARE(pack.memberModes().value(QStringLiteral("m_sync")).toString(),
+             QStringLiteral("sync"));
+    QCOMPARE(pack.memberModes()
+                 .value(QStringLiteral("m_reverse")).toString(),
+             QStringLiteral("reverse"));
+
+    // Reading a current-schema file must not rewrite it.
+    QCOMPARE(readControlFile(m_path).value(QStringLiteral("schema")).toString(),
+             QStringLiteral("gt.xau_pack.control/4"));
+}
+
+void PackControlTest::schema4DefaultEnabledWhenAbsent()
+{
+    // No members_enabled key at all: every member inherits the default (on),
+    // which keeps an untouched schema 4 file behaving like schema 3.
+    QVERIFY(!writeControlFile(*m_dir, false, false,
+                              QStringLiteral("gt.xau_pack.control/4"))
+                 .isEmpty());
+    pulse::client::PackControl pack;
+
+    QVERIFY(pack.membersEnabled().isEmpty());
+    QVERIFY(pack.memberEnabled(QStringLiteral("any_member")));
+
+    // A map that names one member leaves every other name enabled.
+    QVERIFY(!writeControlFileFull(
+                 *m_dir, false, false, QJsonObject{},
+                 QJsonObject{ { QStringLiteral("off_member"), false } })
+                 .isEmpty());
+    pulse::client::PackControl partial;
+    QVERIFY(!partial.memberEnabled(QStringLiteral("off_member")));
+    QVERIFY(partial.memberEnabled(QStringLiteral("other_member")));
+}
+
+void PackControlTest::schema4IgnoresInvalidMasterSwitches()
+{
+    // Non-boolean values and an empty name are dropped on read so the member
+    // inherits the default instead of a state the executor cannot interpret.
+    const QJsonObject enabled{
+        { QStringLiteral("good"), false },
+        { QStringLiteral("bad"), QStringLiteral("no") },
+        { QString(), true },
+    };
+    QVERIFY(!writeControlFileFull(*m_dir, false, false, QJsonObject{}, enabled)
+                 .isEmpty());
+
+    pulse::client::PackControl pack;
+
+    QCOMPARE(pack.membersEnabled().size(), 1);
+    QVERIFY(!pack.memberEnabled(QStringLiteral("good")));
+    QVERIFY(pack.memberEnabled(QStringLiteral("bad")));
+
+    // A subsequent write rewrites the sanitised map, so the invalid entries do
+    // not survive in the file either.
+    pack.setMemberEnabled(QStringLiteral("other"), false);
+    const QJsonObject storedEnabled =
+        readControlFile(m_path)
+            .value(QStringLiteral("members_enabled"))
+            .toObject();
+    QVERIFY(storedEnabled.contains(QStringLiteral("other")));
+    QVERIFY(storedEnabled.contains(QStringLiteral("good")));
+    QVERIFY(!storedEnabled.contains(QStringLiteral("bad")));
+    QVERIFY(!storedEnabled.contains(QString()));
+}
+
+void PackControlTest::masterSwitchTogglePersistsAndPreservesDirection()
+{
+    const QJsonObject members{
+        { QStringLiteral("m1"), QStringLiteral("reverse") },
+        { QStringLiteral("m2"), QStringLiteral("off") },
+    };
+    const QJsonObject enabled{
+        { QStringLiteral("m2"), false },
+    };
+    QVERIFY(!writeControlFileFull(*m_dir, false, true, members, enabled)
+                 .isEmpty());
+
+    pulse::client::PackControl pack;
+    QVERIFY(pack.memberEnabled(QStringLiteral("m1")));
+    QVERIFY(!pack.memberEnabled(QStringLiteral("m2")));
+
+    // Disabling writes immediately and touches neither the globals nor either
+    // member's direction entry: the stored direction is the re-enable state.
+    pack.setMemberEnabled(QStringLiteral("m1"), false);
+    QVERIFY(!pack.memberEnabled(QStringLiteral("m1")));
+
+    QJsonObject stored = readControlFile(m_path);
+    QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
+             QStringLiteral("gt.xau_pack.control/4"));
+    QVERIFY(!stored.value(QStringLiteral("members_enabled"))
+                 .toObject().value(QStringLiteral("m1")).toBool());
+    QVERIFY(!stored.value(QStringLiteral("members_enabled"))
+                 .toObject().value(QStringLiteral("m2")).toBool());
+    QCOMPARE(stored.value(QStringLiteral("members"))
+                 .toObject().value(QStringLiteral("m1")).toString(),
+             QStringLiteral("reverse"));
+    QCOMPARE(stored.value(QStringLiteral("members"))
+                 .toObject().value(QStringLiteral("m2")).toString(),
+             QStringLiteral("off"));
+    QVERIFY(stored.value(QStringLiteral("sync_real")).toBool());
+    QVERIFY(!stored.value(QStringLiteral("reverse")).toBool());
+
+    // Re-enabling flips only the master switch.
+    pack.setMemberEnabled(QStringLiteral("m1"), true);
+    QVERIFY(pack.memberEnabled(QStringLiteral("m1")));
+    stored = readControlFile(m_path);
+    QVERIFY(stored.value(QStringLiteral("members_enabled"))
+                .toObject().value(QStringLiteral("m1")).toBool());
+    QCOMPARE(stored.value(QStringLiteral("members"))
+                 .toObject().value(QStringLiteral("m1")).toString(),
+             QStringLiteral("reverse"));
+}
+
+void PackControlTest::masterSwitchReadModifyWriteAcrossInstances()
+{
+    // Same drift as staleInstanceDoesNotClobberTheOtherSurface, now for the
+    // master-switch map: the second surface's stale empty cache must not drop
+    // the first surface's entry, nor either direction entry.
+    const QJsonObject members{
+        { QStringLiteral("m1"), QStringLiteral("sync") },
+        { QStringLiteral("m2"), QStringLiteral("reverse") },
+    };
+    QVERIFY(!writeControlFileFull(*m_dir, true, false, members, QJsonObject{})
+                 .isEmpty());
+
+    pulse::client::PackControl first;
+    pulse::client::PackControl second;
+
+    first.setMemberEnabled(QStringLiteral("m1"), false);
+    second.setMemberEnabled(QStringLiteral("m2"), false);
+
+    const QJsonObject storedEnabled =
+        readControlFile(m_path)
+            .value(QStringLiteral("members_enabled"))
+            .toObject();
+    QVERIFY(!storedEnabled.value(QStringLiteral("m1")).toBool());
+    QVERIFY(!storedEnabled.value(QStringLiteral("m2")).toBool());
+
+    const QJsonObject storedMembers =
+        readControlFile(m_path).value(QStringLiteral("members")).toObject();
+    QCOMPARE(storedMembers.value(QStringLiteral("m1")).toString(),
+             QStringLiteral("sync"));
+    QCOMPARE(storedMembers.value(QStringLiteral("m2")).toString(),
+             QStringLiteral("reverse"));
+}
+
+void PackControlTest::schema3MigratesToSchema4()
+{
+    // Version 3 has directions but no master switches. Reading it must upgrade
+    // the file to version 4 with an empty (all enabled) map and keep the
+    // directions intact.
+    const QJsonObject members{
+        { QStringLiteral("m_old"), QStringLiteral("sync") },
+        { QStringLiteral("m_off"), QStringLiteral("off") },
+    };
+    QVERIFY(!writeControlFileWithMembers(*m_dir, members).isEmpty());
+
+    pulse::client::PackControl pack;
+
+    QVERIFY(pack.memberEnabled(QStringLiteral("m_old")));
+    QVERIFY(pack.memberEnabled(QStringLiteral("m_off")));
+    QCOMPARE(pack.memberModes().value(QStringLiteral("m_old")).toString(),
+             QStringLiteral("sync"));
+
+    const QJsonObject stored = readControlFile(m_path);
+    QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
+             QStringLiteral("gt.xau_pack.control/4"));
+    QCOMPARE(stored.value(QStringLiteral("members"))
+                 .toObject().value(QStringLiteral("m_old")).toString(),
+             QStringLiteral("sync"));
+    QCOMPARE(stored.value(QStringLiteral("members"))
+                 .toObject().value(QStringLiteral("m_off")).toString(),
+             QStringLiteral("off"));
+    QVERIFY(stored.contains(QStringLiteral("members_enabled")));
+    QCOMPARE(stored.value(QStringLiteral("members_enabled"))
+                 .toObject().size(), 0);
+}
+
+void PackControlTest::schema3WithMasterMapPreservesIt()
+{
+    // Older writers (or a partially upgraded tree) may leave a /3 file that
+    // already carries members_enabled. The migration rewrite must read the map
+    // for any current schema, not only for /4, or the rewrite silently drops
+    // the operator's master switches.
+    const QJsonObject members{
+        { QStringLiteral("m_old"), QStringLiteral("sync") },
+    };
+    const QJsonObject enabled{
+        { QStringLiteral("m_old"), false },
+        { QStringLiteral("m_new"), true },
+    };
+    QVERIFY(!writeControlFileFull(*m_dir, false, true, members, enabled,
+                                  QStringLiteral("gt.xau_pack.control/3"))
+                 .isEmpty());
+
+    pulse::client::PackControl pack;
+
+    QVERIFY(!pack.memberEnabled(QStringLiteral("m_old")));
+    QVERIFY(pack.memberEnabled(QStringLiteral("m_new")));
+    QCOMPARE(pack.memberModes().value(QStringLiteral("m_old")).toString(),
+             QStringLiteral("sync"));
+
+    const QJsonObject stored = readControlFile(m_path);
+    QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
+             QStringLiteral("gt.xau_pack.control/4"));
+    QVERIFY(!stored.value(QStringLiteral("members_enabled"))
+                 .toObject().value(QStringLiteral("m_old")).toBool());
+    QVERIFY(stored.value(QStringLiteral("members_enabled"))
+                .toObject().value(QStringLiteral("m_new")).toBool());
+}
+
+void PackControlTest::schema4MasterSwitchRoundTrip()
+{
+    QVERIFY(!writeControlFile(*m_dir, false, false,
+                              QStringLiteral("gt.xau_pack.control/4"))
+                 .isEmpty());
+    pulse::client::PackControl writer;
+
+    writer.setMemberEnabled(QStringLiteral("xau_upgraded_1m"), false);
+    writer.setMemberMode(QStringLiteral("xau_upgraded_1m"),
+                         QStringLiteral("reverse"));
+
+    // A second surface reads both maps back from the file.
+    pulse::client::PackControl reader;
+    QVERIFY(!reader.memberEnabled(QStringLiteral("xau_upgraded_1m")));
+    QCOMPARE(reader.memberModes()
+                 .value(QStringLiteral("xau_upgraded_1m")).toString(),
+             QStringLiteral("reverse"));
+
+    // A direction change preserves the master switch (read-modify-write).
+    writer.setMemberMode(QStringLiteral("xau_upgraded_1m"),
+                         QStringLiteral("sync"));
+    QVERIFY(!readControlFile(m_path)
+                 .value(QStringLiteral("members_enabled"))
+                 .toObject().value(QStringLiteral("xau_upgraded_1m")).toBool());
+    QCOMPARE(readControlFile(m_path)
+                 .value(QStringLiteral("members"))
+                 .toObject().value(QStringLiteral("xau_upgraded_1m")).toString(),
+             QStringLiteral("sync"));
 }
 
 QTEST_GUILESS_MAIN(PackControlTest)
