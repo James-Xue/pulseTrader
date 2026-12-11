@@ -330,11 +330,13 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
             << "maxDrawdown = 0.40\n"
             << "max_leverage = 1000\n"
             << "minAvailableAfterStopUsd = 6.0\n"
-            // P0 aggregate gate: at ~60 USD equity a 5% cap is ~3 USD, so
-            // the current 5 USD-stop members are rejected until the account
-            // grows (docs/llm-strategy-integration.md kill criterion).
+            // P0 aggregate gate. The operator raised the fraction from 5% to
+            // 10% on 2026-12-11: at ~56 USD equity the 5% cap was 2.79 USD,
+            // so the 5 USD-stop upgraded members could not mirror at all.
+            // 10% admits one 5.5 USD stop; a 10 USD-stop member is still
+            // rejected, and two consecutive stops approach the 20% breaker.
             // Raise the fraction deliberately, never silently.
-            << "maxAggregateStopRiskFraction = 0.05\n"
+            << "maxAggregateStopRiskFraction = 0.10\n"
             << "maxSameDirectionPositions = 1\n"
             << "protective_exit_enabled = false\n"
             << "maxOrdersPerSec = 5\n";
