@@ -75,12 +75,15 @@ QtObject {
         return fixed(value, 8)
     }
 
-    /// Quantity trimmed to at most six decimals, without trailing zeros.
-    function qty(value) {
+    /// Quantity trimmed to at most `digits` decimals (default six), without
+    /// trailing zeros. The dashboard passes 4: a raw contract count from a
+    /// legacy position otherwise renders as 0.59962293187056.
+    function qty(value, digits) {
         if (!has(value)) {
             return dash
         }
-        let text = Number(value).toFixed(6)
+        const places = undefined === digits ? 6 : digits
+        let text = Number(value).toFixed(places)
         while (text.indexOf(".") >= 0 && text.endsWith("0")) {
             text = text.substring(0, text.length - 1)
         }

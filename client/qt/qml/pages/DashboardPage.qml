@@ -693,8 +693,10 @@ Flickable {
                                 }
                                 SelectableText {
                                     Layout.preferredWidth: 70
+                                    // Formatted, not raw: a legacy fractional
+                                    // contract count printed 14 decimals.
                                     text: model.quantity === undefined
-                                          ? "" : String(model.quantity)
+                                          ? "" : Format.qty(model.quantity, 4)
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
                                     horizontalAlignment: Text.AlignRight

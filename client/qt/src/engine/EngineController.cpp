@@ -1125,7 +1125,18 @@ QString EngineController::strategyLabel(const QString& attribution,
         return tr("SIM mirror");
     }
 
-    // 4. Engine strategies (e.g. "momentum_scalper_BTC_USDT") and anything
+    // 4. Client order ids are not strategy names. A position restored from a
+    //    legacy paper state file has no attribution and carries the entry
+    //    order's id ("signalag-..." / "close_..." / "paper_exit_...").
+    //    Showing it reads as gibberish; label it honestly instead.
+    if (tag.startsWith(QStringLiteral("signalag-"))
+        || tag.startsWith(QStringLiteral("close_"))
+        || tag.startsWith(QStringLiteral("paper_exit_")))
+    {
+        return tr("Unattributed");
+    }
+
+    // 5. Engine strategies (e.g. "momentum_scalper_BTC_USDT") and anything
     //    else: the tag is already the name.
     return tag;
 }
