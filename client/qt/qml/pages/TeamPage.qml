@@ -18,6 +18,12 @@ ColumnLayout {
     id: root
 
     property var controller
+
+    /// ETH mode replaces the GT/XAU roster with the engine's own eth_* pack.
+    readonly property bool ethMode: root.controller
+                                    && root.controller.paperProfile === "eth"
+    readonly property bool ethRosterPresent: root.ethMode && root.rows.length > 0
+
     /// Member/mode staged by the mirror checkboxes while the confirmation
     /// dialog is open; the write happens only on confirm.
     property string pendingMember: ""
@@ -61,6 +67,24 @@ ColumnLayout {
     /// before the first reply, after a disconnect and after a successful empty
     /// reply for three different reasons.
     readonly property string dataState: {
+        if (root.ethMode) {
+            // ETH rows come from list_strategies, not from the positions feed.
+            if (root.ethRosterPresent) {
+                return "ready"
+            }
+            if (!root.controller) {
+                return "loading"
+            }
+            if (root.controller.connectionState
+                === EngineController.Disconnected
+                && root.controller.lastPositionsMs <= 0) {
+                return "error"
+            }
+            if (root.controller.connectionState !== EngineController.Ready) {
+                return "error"
+            }
+            return "loading"
+        }
         if (!root.controller) {
             return "loading"
         }
@@ -272,9 +296,31 @@ ColumnLayout {
         return value === true ? qsTr("enabled") : qsTr("disabled")
     }
 
+    /// ETH row status: enabled + running + paused from list_strategies.
+    function ethStatus(row) {
+        if (!row || !row.enabled) {
+            return qsTr("Off")
+        }
+        if (row.paused) {
+            return qsTr("Paused")
+        }
+        if (row.running) {
+            return qsTr("Running")
+        }
+        return qsTr("Stopped")
+    }
+
     spacing: 0
 
-    Component.onCompleted: if (root.controller) root.controller.fetchTradeHistory()
+    Component.onCompleted: {
+        if (!root.controller) {
+            return
+        }
+        root.controller.fetchTradeHistory()
+        if (root.ethMode) {
+            root.controller.fetchStrategyPerformance()
+        }
+    }
 
     // The page is built before the REST socket is Ready, so the first fetch is
     // dropped. Retry when the connection comes up (the controller de-dupes).
@@ -283,6 +329,9 @@ ColumnLayout {
         function onConnectionStateChanged() {
             if (root.controller) {
                 root.controller.fetchTradeHistory()
+                if (root.ethMode) {
+                    root.controller.fetchStrategyPerformance()
+                }
             }
         }
     }
@@ -294,21 +343,36 @@ ColumnLayout {
         interval: 10000
         running: true
         repeat: true
-        onTriggered: if (root.controller) root.controller.fetchTradeHistory()
+        onTriggered: {
+            if (!root.controller) {
+                return
+            }
+            root.controller.fetchTradeHistory()
+            if (root.ethMode) {
+                root.controller.fetchStrategyPerformance()
+            }
+        }
     }
 
     PageHeader {
         Layout.fillWidth: true
-        title: qsTr("Team")
-        subtitle: root.summaryPresent
-                  ? qsTr("%1 members · %2 open · %3 entries")
-                        .arg(Format.qty(root.summary.members))
-                        .arg(Format.qty(root.summary.open_positions))
-                        .arg(Format.qty(root.summary.entries))
-                  : (root.rosterPresent
-                     ? qsTr("%1 members · waiting for positions")
+        title: root.ethMode ? qsTr("ETH strategy team") : qsTr("Team")
+        subtitle: root.ethMode
+                  ? (root.ethRosterPresent
+                     ? qsTr("%1 strategies · %2 open · %3 trades")
                            .arg(Format.qty(root.summary.members))
-                     : qsTr("Waiting for the first positions reply"))
+                           .arg(Format.qty(root.summary.open_positions))
+                           .arg(Format.qty(root.summary.entries))
+                     : qsTr("Waiting for the ETH strategy list"))
+                  : (root.summaryPresent
+                     ? qsTr("%1 members · %2 open · %3 entries")
+                           .arg(Format.qty(root.summary.members))
+                           .arg(Format.qty(root.summary.open_positions))
+                           .arg(Format.qty(root.summary.entries))
+                     : (root.rosterPresent
+                        ? qsTr("%1 members · waiting for positions")
+                              .arg(Format.qty(root.summary.members))
+                        : qsTr("Waiting for the first positions reply")))
         // The mode is only authoritative once get_status has answered; before
         // that the controller holds the UI preference, which can disagree with
         // the engine during a paper/live switch.
@@ -339,6 +403,7 @@ ColumnLayout {
         }
 
         FreshnessLabel {
+            visible: !root.ethMode
             lastUpdatedMs: root.controller ? root.controller.lastGtMs : 0
             prefix: qsTr("GT")
             warningAfterMs: 10000
@@ -352,6 +417,9 @@ ColumnLayout {
                 }
                 root.controller.refreshAll()
                 root.controller.fetchTradeHistory()
+                if (root.ethMode) {
+                    root.controller.fetchStrategyPerformance()
+                }
             }
         }
     }
@@ -366,6 +434,7 @@ ColumnLayout {
             id: list
             anchors.fill: parent
             anchors.margins: Style.pad
+            visible: !root.ethMode
             clip: true
             spacing: 6
             model: root.rows
@@ -687,10 +756,186 @@ ColumnLayout {
             }
         }
 
+        // ETH mode: one row per engine eth_* instance. No budget/risk/mirror
+        // columns — those belong to the external GT roster, not the pack.
+        ListView {
+            id: ethList
+            anchors.fill: parent
+            anchors.margins: Style.pad
+            visible: root.ethMode
+            clip: true
+            spacing: 6
+            model: root.rows
+
+            header: Item {
+                width: ethList.width
+                height: 26
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: Style.gapSmall
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 150
+                        text: qsTr("Strategy")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 84
+                        text: qsTr("Status")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 60
+                        text: qsTr("Trades")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 64
+                        text: qsTr("Win rate")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 90
+                        text: qsTr("Net PnL")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 70
+                        text: qsTr("Fees")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 50
+                        text: qsTr("Open")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 100
+                        text: qsTr("Notional")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 90
+                        text: qsTr("uPnL")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                }
+            }
+
+            delegate: Rectangle {
+                width: ethList.width
+                height: 40
+                radius: Style.radius
+                color: Style.contentBackground
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: Style.gapSmall
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 150
+                        text: model.member === undefined ? "" : model.member
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        elide: Text.ElideRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 84
+                        text: root.ethStatus(model)
+                        color: model.running ? Style.upColor : Style.secondaryText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 60
+                        text: Format.qty(Number(model.trades || 0))
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 64
+                        text: (Number(model.win_rate || 0) * 100).toFixed(1) + "%"
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 90
+                        text: Format.signed(Number(model.net_pnl || 0))
+                        color: Number(model.net_pnl || 0) >= 0
+                               ? Style.upColor : Style.downColor
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 70
+                        text: Format.money(Number(model.fees || 0))
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 50
+                        text: Format.qty(Number(model.open_positions || 0))
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 100
+                        text: Format.money(Number(model.notional || 0))
+                        color: Style.text
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 90
+                        text: Format.signed(Number(model.unrealized_pnl || 0))
+                        color: Number(model.unrealized_pnl || 0) >= 0
+                               ? Style.upColor : Style.downColor
+                        font.pixelSize: Style.fontSizeSmall
+                        horizontalAlignment: Text.AlignRight
+                    }
+                }
+            }
+        }
+
         StateView {
             anchors.fill: parent
             state: root.dataState
             title: {
+                if (root.ethMode) {
+                    if ("loading" === root.dataState) {
+                        return qsTr("Loading ETH strategies…")
+                    }
+                    if ("error" === root.dataState) {
+                        return qsTr("ETH team data is unavailable")
+                    }
+                    return qsTr("No ETH strategies loaded")
+                }
                 if ("loading" === root.dataState) {
                     return qsTr("Loading team rows…")
                 }
@@ -700,6 +945,17 @@ ColumnLayout {
                 return qsTr("No attributed team entries")
             }
             message: {
+                if (root.ethMode) {
+                    if ("loading" === root.dataState) {
+                        return qsTr("Waiting for list_strategies from the engine.")
+                    }
+                    if ("error" === root.dataState) {
+                        return root.controller && root.controller.lastError.length > 0
+                               ? root.controller.lastError
+                               : qsTr("The control socket is disconnected.")
+                    }
+                    return qsTr("The ETH pack appears here once the engine reports its strategy instances.")
+                }
                 if ("loading" === root.dataState) {
                     return qsTr("Waiting for the first positions reply from the engine.")
                 }
@@ -717,6 +973,9 @@ ColumnLayout {
                 }
                 root.controller.refreshAll()
                 root.controller.fetchTradeHistory()
+                if (root.ethMode) {
+                    root.controller.fetchStrategyPerformance()
+                }
             }
         }
     }
@@ -905,7 +1164,8 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: Style.pad
         Layout.rightMargin: Style.pad
-        title: qsTr("Team ledger & exposure")
+        title: root.ethMode ? qsTr("ETH ledger & exposure")
+                            : qsTr("Team ledger & exposure")
         subtitle: !root.statusPresent
                   ? qsTr("Waiting for the engine status")
                   : (root.paperLedgerPresent
@@ -1054,6 +1314,7 @@ ColumnLayout {
 
             ColumnLayout {
                 Layout.fillWidth: true
+                visible: !root.ethMode
                 spacing: 1
 
                 SelectableText {
@@ -1073,6 +1334,7 @@ ColumnLayout {
 
             ColumnLayout {
                 Layout.fillWidth: true
+                visible: !root.ethMode
                 spacing: 1
 
                 SelectableText {
@@ -1102,7 +1364,9 @@ ColumnLayout {
         SelectableText {
             Layout.fillWidth: true
             Layout.topMargin: Style.gap
-            text: qsTr("Amounts in USDT. Used compares open notional with the member budget; Free = budget − used. The risk envelope is the leader's daily-loss / peak-drawdown / kill brakes.")
+            text: root.ethMode
+                  ? qsTr("Amounts in USDT. Open notional is the sum of the ETH futures positions; trades and PnL are the engine's last-7-day per-strategy aggregates.")
+                  : qsTr("Amounts in USDT. Used compares open notional with the member budget; Free = budget − used. The risk envelope is the leader's daily-loss / peak-drawdown / kill brakes.")
             color: Style.labelText
             font.pixelSize: Style.fontSizeSmall
             wrapMode: TextEdit.Wrap

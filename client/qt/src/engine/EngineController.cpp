@@ -71,6 +71,7 @@ constexpr int kSignalsTimeoutMs = 10000;
 constexpr int kAccountTimeoutMs = 120000;
 constexpr int kMarketTimeoutMs = 15000;
 constexpr int kStrategiesTimeoutMs = 8000;
+constexpr int kStrategyPerformanceTimeoutMs = 8000;
 constexpr int kRiskTimeoutMs = 8000;
 constexpr int kParamsTimeoutMs = 8000;
 } // namespace
@@ -695,6 +696,22 @@ void EngineController::fetchTradeHistory()
     const qint64 id =
         m_rest->call(methods::kGetTradeHistory, params, kAccountTimeoutMs);
     m_inFlight.insert(id, PollKind::TradeHistory);
+}
+
+void EngineController::fetchStrategyPerformance()
+{
+    // ETH-only: the gold view is roster-driven and does not use aggregates.
+    if (QStringLiteral("eth") != m_paperProfile
+        || RpcClient::State::Ready != m_rest->state()
+        || isInFlight(PollKind::StrategyPerformance))
+    {
+        return;
+    }
+    QJsonObject params;
+    params[QStringLiteral("hours")] = 168; // seven days
+    const qint64 id = m_rest->call(methods::kGetStrategyPerformance, params,
+                                   kStrategyPerformanceTimeoutMs);
+    m_inFlight.insert(id, PollKind::StrategyPerformance);
 }
 
 void EngineController::fetchOlderTradeHistory()
@@ -1588,6 +1605,9 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         // handleArraySuccess(). If the engine ever answers with an object,
         // keep the last known list instead of clearing the page.
         break;
+    case PollKind::StrategyPerformance:
+        // Array-shaped as well; see handleArraySuccess().
+        break;
     case PollKind::Risk:
         m_riskModel->setFromJson(result);
         break;
@@ -1739,6 +1759,15 @@ void EngineController::loadTeamRoster()
 
 void EngineController::rebuildTeam()
 {
+    // ETH mode has no GT roster: the team is the engine's own eth_* pack.
+    // Branch before the XAU roster merge so the CFD member rows never leak
+    // into the ETH view.
+    if (QStringLiteral("eth") == m_paperProfile)
+    {
+        rebuildEthTeam();
+        return;
+    }
+
     // External traders are attributed by the client_order_id prefix the GT
     // runtime writes: `xau_team:<member>:<seq>`. PT records it as the
     // position's strategy_id and as the history row's client_order_id, so the
@@ -2021,6 +2050,174 @@ void EngineController::rebuildTeam()
     emit teamChanged();
 }
 
+void EngineController::rebuildEthTeam()
+{
+    // The pack's five instances, as the engine reports them. Names are
+    // display-trimmed (the symbol suffix is implied by the ETH page).
+    QVariantList rows;
+    double totalTrades = 0.0;
+    double totalPnl = 0.0;
+    double totalFees = 0.0;
+    int totalOpen = 0;
+    double totalNotional = 0.0;
+    double totalUpnl = 0.0;
+
+    // One canonical base name per strategy. Historical rows carry the old
+    // generic class names (pre-rename) and exit rows may carry the bare
+    // instance name; both must fold into the same ETH row.
+    const auto baseName = [](QString tag) -> QString
+    {
+        tag = tag.trimmed();
+        static const QString suffix = QStringLiteral("_ETH_USDT");
+        if (tag.endsWith(suffix))
+        {
+            tag.chop(suffix.size());
+        }
+        if (QStringLiteral("ema_resonance_scalper") == tag)
+        {
+            return QStringLiteral("eth_ema_resonance_scalper");
+        }
+        if (QStringLiteral("mean_reversion_scalper") == tag)
+        {
+            return QStringLiteral("eth_mean_reversion_scalper");
+        }
+        if (QStringLiteral("momentum_scalper") == tag)
+        {
+            return QStringLiteral("eth_momentum_scalper");
+        }
+        if (QStringLiteral("supertrend_scalper") == tag)
+        {
+            return QStringLiteral("eth_supertrend_scalper");
+        }
+        return tag;
+    };
+
+    for (const QJsonValue value : m_strategiesRaw)
+    {
+        const QJsonObject strategy = value.toObject();
+        const QString id = strategy.value(QStringLiteral("id")).toString();
+        const QString symbol =
+            strategy.value(QStringLiteral("symbol")).toString();
+        if (QStringLiteral("ETH_USDT") != symbol
+            && !id.startsWith(QStringLiteral("eth_")))
+        {
+            continue;
+        }
+        const QString base = baseName(id);
+
+        double trades = 0.0;
+        double pnl = 0.0;
+        double fees = 0.0;
+        double weightedWinRate = 0.0;
+        for (const QJsonValue perfValue : m_strategyPerformance)
+        {
+            const QJsonObject perf = perfValue.toObject();
+            if (QStringLiteral("futures")
+                != perf.value(QStringLiteral("market_type")).toString())
+            {
+                continue;
+            }
+            if (baseName(perf.value(QStringLiteral("strategy_name")).toString())
+                != base)
+            {
+                continue;
+            }
+            const double count =
+                perf.value(QStringLiteral("trade_count")).toDouble();
+            trades += count;
+            pnl += perf.value(QStringLiteral("total_pnl")).toDouble();
+            fees += perf.value(QStringLiteral("total_fees")).toDouble();
+            weightedWinRate +=
+                perf.value(QStringLiteral("win_rate")).toDouble() * count;
+        }
+
+        int open = 0;
+        double notional = 0.0;
+        double upnl = 0.0;
+        for (const QVariant& posValue : m_positionsRaw)
+        {
+            const QVariantMap position = posValue.toMap();
+            if (QStringLiteral("futures")
+                != position.value(QStringLiteral("market_type")).toString())
+            {
+                continue;
+            }
+            QString tag = position.value(QStringLiteral("attribution")).toString();
+            if (tag.isEmpty())
+            {
+                tag = position.value(QStringLiteral("strategy_id")).toString();
+            }
+            if (baseName(tag) != base)
+            {
+                continue;
+            }
+            ++open;
+            notional += position.value(QStringLiteral("notional_value")).toDouble();
+            upnl += position.value(QStringLiteral("unrealized_pnl")).toDouble();
+        }
+
+        QVariantMap row;
+        row[QStringLiteral("member")] = base;
+        row[QStringLiteral("id")] = id;
+        row[QStringLiteral("symbols")] = symbol;
+        row[QStringLiteral("enabled")] =
+            strategy.value(QStringLiteral("enabled")).toBool();
+        row[QStringLiteral("running")] =
+            strategy.value(QStringLiteral("running")).toBool();
+        row[QStringLiteral("paused")] =
+            strategy.value(QStringLiteral("paused")).toBool();
+        row[QStringLiteral("auto_trade")] =
+            strategy.value(QStringLiteral("auto_trade")).toBool();
+        row[QStringLiteral("trades")] = trades;
+        row[QStringLiteral("net_pnl")] = pnl;
+        row[QStringLiteral("fees")] = fees;
+        row[QStringLiteral("win_rate")] =
+            trades > 0.0 ? weightedWinRate / trades : 0.0;
+        row[QStringLiteral("open_positions")] = open;
+        row[QStringLiteral("notional")] = notional;
+        row[QStringLiteral("unrealized_pnl")] = upnl;
+        rows.append(row);
+
+        totalTrades += trades;
+        totalPnl += pnl;
+        totalFees += fees;
+        totalOpen += open;
+        totalNotional += notional;
+        totalUpnl += upnl;
+    }
+
+    QVariantMap summary;
+    summary[QStringLiteral("members")] = rows.size();
+    summary[QStringLiteral("leader")] = QString();
+    summary[QStringLiteral("open_positions")] = totalOpen;
+    summary[QStringLiteral("notional")] = totalNotional;
+    summary[QStringLiteral("unrealized_pnl")] = totalUpnl;
+    summary[QStringLiteral("entries")] = totalTrades;
+    summary[QStringLiteral("mode")] = m_mode;
+    summary[QStringLiteral("equity")] =
+        m_paperStatus.value(QStringLiteral("equity_usdt")).toDouble();
+    summary[QStringLiteral("cash")] =
+        m_paperStatus.value(QStringLiteral("cash_usdt")).toDouble();
+    summary[QStringLiteral("fees")] =
+        m_paperStatus.value(QStringLiteral("fees_paid_usdt")).toDouble();
+    summary[QStringLiteral("margin_used")] =
+        m_paperStatus.value(QStringLiteral("margin_used_usdt")).toDouble();
+    // No leader envelope in ETH mode; the QML hides these cells.
+    summary[QStringLiteral("envelope_present")] = false;
+    summary[QStringLiteral("capital_usdt")] = 0.0;
+    summary[QStringLiteral("daily_loss_usdt")] = 0.0;
+    summary[QStringLiteral("max_drawdown_usdt")] = 0.0;
+    summary[QStringLiteral("kill_usdt")] = 0.0;
+    summary[QStringLiteral("max_open_positions")] = 0;
+    summary[QStringLiteral("eth_team")] = true;
+    summary[QStringLiteral("fees_reported")] = totalFees;
+    summary[QStringLiteral("net_pnl")] = totalPnl;
+
+    m_teamRows = rows;
+    m_teamSummary = summary;
+    emit teamChanged();
+}
+
 void EngineController::handleArraySuccess(qint64 id, const QJsonArray& result)
 {
     auto it = m_inFlight.find(id);
@@ -2031,7 +2228,15 @@ void EngineController::handleArraySuccess(qint64 id, const QJsonArray& result)
     const PollKind kind = it.value();
     m_inFlight.erase(it);
 
-    // list_strategies is the only array-shaped read-only method. Anything
+    if (PollKind::StrategyPerformance == kind)
+    {
+        m_strategyPerformance = result;
+        markFresh(kind);
+        rebuildEthTeam();
+        return;
+    }
+
+    // list_strategies is the other array-shaped read-only method. Anything
     // else is a protocol surprise; dropping it is safer than guessing a route.
     if (PollKind::Strategies != kind)
     {
@@ -2041,6 +2246,12 @@ void EngineController::handleArraySuccess(qint64 id, const QJsonArray& result)
     m_strategiesRaw = result;
     m_strategiesModel->setRows(result);
     markFresh(kind);
+    // ETH mode's team rows are seeded from this list; rebuild them before the
+    // selection early-returns below can swallow the update.
+    if (QStringLiteral("eth") == m_paperProfile)
+    {
+        rebuildEthTeam();
+    }
 
     // A selected instance that vanished (engine restart, config reload) must
     // clear the panel instead of leaving stale parameters on screen.
@@ -2222,6 +2433,7 @@ void EngineController::clearSessionData()
     m_gtStatus.clear();
     m_signalAggregate.clear();
     m_strategiesRaw = QJsonArray{};
+    m_strategyPerformance = QJsonArray{};
     m_lastSuccessMs.clear();
     m_kindErrors.clear();
     m_kindErrorMs.clear();

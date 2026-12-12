@@ -24,6 +24,9 @@ inline const QString kGetMarket = QStringLiteral("get_market");
 /// the other two return objects.
 inline const QString kListStrategies = QStringLiteral("list_strategies");
 inline const QString kGetStrategyParams = QStringLiteral("get_strategy_params");
+/// Per-strategy aggregate PnL/fees/win-rate (ETH team view).
+inline const QString kGetStrategyPerformance =
+    QStringLiteral("get_strategy_performance");
 inline const QString kGetRisk = QStringLiteral("get_risk");
 inline const QString kGetGoldTrader = QStringLiteral("get_gold_trader");
 /// Embedded GT runtime status (process-global; P4 pins it to the sim stack).

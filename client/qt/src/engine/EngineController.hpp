@@ -304,6 +304,10 @@ public:
     /// One-shot fetch of the persisted history (opens the dialog).
     Q_INVOKABLE void fetchTradeHistory();
 
+    /// Fetch per-strategy aggregates for the ETH team view. The Team page
+    /// calls this on its 10 s cadence; the reply arrives as a top-level array.
+    Q_INVOKABLE void fetchStrategyPerformance();
+
     /// Filter the persisted history to one LOCAL calendar day ("yyyy-MM-dd");
     /// an empty string restores every date. A malformed day is ignored.
     Q_INVOKABLE void setHistoryDate(const QString& day);
@@ -488,6 +492,8 @@ private:
         Account,
         Market,
         Strategies,
+        /// get_strategy_performance: array of per-strategy aggregates.
+        StrategyPerformance,
         Risk,
         StrategyParams,
         GoldTrader,
@@ -517,6 +523,9 @@ private:
     void issueStrategyParams(const QString& strategyId);
     /// Recompute the external-trader view from raw positions + history.
     void rebuildTeam();
+    /// ETH-mode replacement for rebuildTeam(): rows are the engine's
+    /// eth_* strategies, not the GT/XAU roster.
+    void rebuildEthTeam();
     /// Load the GT runner's member roster (optional external config).
     void loadTeamRoster();
     void handleSuccess(qint64 id, const QJsonObject& result);
@@ -634,6 +643,9 @@ private:
     /// Last `list_strategies` payload, so selectedStrategy() can return the
     /// row without a model-row lookup.
     QJsonArray m_strategiesRaw;
+    /// Last `get_strategy_performance` payload (lifetime aggregates used by
+    /// the ETH team view; the trade-history page has its own window).
+    QJsonArray m_strategyPerformance;
     QVariantMap m_goldTrader;
     QVariantMap m_gtStatus;
     QVariantMap m_signalAggregate;
