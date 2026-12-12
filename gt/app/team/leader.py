@@ -90,6 +90,10 @@ class TeamLeader(StrategyBase):
                 f"members must share one market type, got {sorted(markets)}"
             )
         self.market_type = markets.pop()
+        # Futures members (the ETH pack) size in whole contracts and have no
+        # exchange-native sl/tp on the engine's open_order path; CFD members
+        # (the gold team) keep the 0.01-lot grid and the mandatory stops.
+        self.is_futures = self.market_type == "futures"
 
         # Contract multiplier for the runner's ledger math. XAUUSD CFD is 100
         # ounces per 0.01 lot -> 100 per 1.0 lot; leaving this at the
@@ -439,10 +443,20 @@ class TeamLeader(StrategyBase):
             self._reject(member, ctx, f"geometry:{problem}")
             return
 
-        quantity = round(intent.quantity / LOT_STEP) * LOT_STEP
-        if abs(quantity - intent.quantity) > 1e-12 or quantity < LOT_STEP:
-            self._reject(member, ctx, f"lot_step:{intent.quantity}")
-            return
+        if self.is_futures:
+            # Futures trade in whole contracts: 1 ETH_USDT contract = 0.01
+            # ETH. The member params carry the contract count (e.g. 10); a
+            # fractional intent cannot be represented and is rejected rather
+            # than silently rounded into a different position size.
+            quantity = float(round(intent.quantity))
+            if quantity < 1.0 or abs(quantity - intent.quantity) > 1e-9:
+                self._reject(member, ctx, f"contracts:{intent.quantity}")
+                return
+        else:
+            quantity = round(intent.quantity / LOT_STEP) * LOT_STEP
+            if abs(quantity - intent.quantity) > 1e-12 or quantity < LOT_STEP:
+                self._reject(member, ctx, f"lot_step:{intent.quantity}")
+                return
 
         price = float(bar.close)
         quanto = float(self.config.contract_volume.get(intent.symbol, 1.0))
@@ -499,21 +513,29 @@ class TeamLeader(StrategyBase):
         self._seq += 1
         client_order_id = f"{self.name}:{member}:{self._seq:06d}"
 
+        order_kwargs: dict[str, Any] = {
+            # CFD has no order book: every entry is a market order. The
+            # engine's OrderRequest defaults to a LIMIT at price 0, which the
+            # venue (and Gate) rejects. The ETH paper team runs market orders
+            # too; a maker-first live model is still an open item.
+            "order_type": "market",
+            # Paper locks margin = notional / leverage; the team config
+            # carries the operator-chosen value.
+            "leverage": float(self.config.leverage),
+            "client_order_id": client_order_id,
+        }
+        if not self.is_futures:
+            # Exchange-native stops are a CFD mechanism. Futures entries rely
+            # on the strategy's software exits plus the venue's protection.
+            order_kwargs["sl_price"] = float(intent.sl_price)
+            order_kwargs["tp_price"] = float(intent.tp_price)
+
         try:
             response = ctx.open_order(
                 intent.symbol,
                 intent.side,
                 quantity,
-                # CFD has no order book: every entry is a market order. The
-                # engine's OrderRequest defaults to a LIMIT at price 0, which
-                # the venue (and Gate) rejects.
-                order_type="market",
-                # Paper CFD locks margin = notional / leverage; the team
-                # config carries the operator-chosen value (default 1.0).
-                leverage=float(self.config.leverage),
-                sl_price=float(intent.sl_price),
-                tp_price=float(intent.tp_price),
-                client_order_id=client_order_id,
+                **order_kwargs,
             )
         except Exception as exc:  # engine veto or transport failure
             self._reject(member, ctx, f"engine_veto:{exc}")

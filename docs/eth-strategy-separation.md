@@ -231,6 +231,29 @@ paper ledger or document the id mapping; do not rewrite the trade DB.
    cost-negative; the ETH pack must justify maker execution, a higher
    timeframe, or a volatility/regime filter before any live promotion.
 
+### 3.6 GT member roster on ETH paper (2026-12-12)
+
+The operator asked the ETH team to mirror the GT Python member set. The gold
+GT runtime cannot host futures members: the team config has no symbol/market
+field, the member classes hardcode `XAUUSD`/`cfd`, the leader uses a 0.01-lot
+grid with mandatory CFD sl/tp, and the embedded `stack="sim"` account is
+CFD-only. The ETH team therefore runs as a **standalone Python runner**
+against the ETH paper engine:
+
+- `gt/config/team.eth.paper.json` — the same seven enabled members with
+  `symbol="ETH_USDT"`, `market_type="futures"`, 10 contracts (0.1 ETH), and
+  USD distances/caps scaled for ETH (~1460 vs XAU ~4000).
+- `scripts/run-eth-team.py` — connects to `127.0.0.1:8082`, ledger
+  `data/eth-team-ledger.db`, fee 5 bp/side. The ETH paper profile enables
+  `[control] external_orders_enabled` for this caller-authoritative path.
+- `TeamLeader` gained a futures branch (whole contracts, no CFD sl/tp,
+  futures equity); the gold CFD path is unchanged.
+- The Team page loads the ETH roster when the paper profile is `eth` and
+  renders the GT member table (`eth_team:<member>:<seq>` attribution).
+- **Paper only.** Live GT-on-ETH needs a maker execution model and a reviewed
+  change to the sim-only/CFD GT runtime; the C++ ETH pack remains the live
+  path.
+
 ## 4. Phased delivery
 
 Every phase is independently shippable and must leave the gold side

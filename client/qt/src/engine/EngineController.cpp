@@ -2,10 +2,12 @@
 
 #include <QRegularExpression>
 
+#include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -1152,9 +1154,13 @@ QString EngineController::strategyLabel(const QString& attribution,
     // 1. GT team fills: "xau_team:<member>:<seq>" — the member IS the
     //    strategy. The team parser in rebuildTeam uses the same shape.
     static const QString teamPrefix = QStringLiteral("xau_team:");
-    if (tag.startsWith(teamPrefix))
+    static const QString ethTeamPrefix = QStringLiteral("eth_team:");
+    const QString selectedPrefix = tag.startsWith(teamPrefix)
+        ? teamPrefix
+        : (tag.startsWith(ethTeamPrefix) ? ethTeamPrefix : QString());
+    if (!selectedPrefix.isEmpty())
     {
-        const QString rest = tag.mid(teamPrefix.size());
+        const QString rest = tag.mid(selectedPrefix.size());
         const int colon = rest.indexOf(QLatin1Char(':'));
         return colon > 0 ? rest.left(colon) : rest;
     }
@@ -1680,16 +1686,45 @@ void EngineController::loadTeamRoster()
     // file is not an error — the page falls back to attributed rows. The env
     // override keeps other machines from needing this specific path.
     QString path = qEnvironmentVariable("GT_TEAM_CONFIG");
+    // ETH mode pairs with the ETH GT roster (team.eth.paper.json); the gold
+    // roster would show CFD members that can never be attributed on ETH.
+    // A missing ETH roster falls back to the C++ strategy table.
+    const bool wantEthRoster = QStringLiteral("eth") == m_paperProfile;
+    if (path.isEmpty() && wantEthRoster)
+    {
+        path = qEnvironmentVariable("PULSE_ETH_TEAM_CONFIG");
+        if (path.isEmpty())
+        {
+            QDir dir(QCoreApplication::applicationDirPath());
+            for (int depth = 0; depth < 8; ++depth)
+            {
+                const QString candidate = dir.filePath(
+                    QStringLiteral("gt/config/team.eth.paper.json"));
+                if (QFileInfo::exists(candidate))
+                {
+                    path = candidate;
+                    break;
+                }
+                if (!dir.cdUp())
+                {
+                    break;
+                }
+            }
+        }
+    }
     if (path.isEmpty())
     {
         path = QDir::homePath()
             + QStringLiteral(
                 "/1_Code/11_gold-trader-mind/config/team.paper.json");
     }
+    const bool ethRoster = wantEthRoster
+        && path.endsWith(QStringLiteral("team.eth.paper.json"));
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
     {
         m_teamRoster.clear();
+        m_ethGtRoster = false;
         return;
     }
     const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
@@ -1792,6 +1827,7 @@ void EngineController::loadTeamRoster()
         roster.append(row);
     }
     m_teamRoster = roster;
+    m_ethGtRoster = ethRoster;
 }
 
 void EngineController::rebuildTeam()
@@ -1799,7 +1835,7 @@ void EngineController::rebuildTeam()
     // ETH mode has no GT roster: the team is the engine's own eth_* pack.
     // Branch before the XAU roster merge so the CFD member rows never leak
     // into the ETH view.
-    if (QStringLiteral("eth") == m_paperProfile)
+    if (QStringLiteral("eth") == m_paperProfile && !m_ethGtRoster)
     {
         rebuildEthTeam();
         return;
@@ -1835,8 +1871,18 @@ void EngineController::rebuildTeam()
 
     const auto memberOf = [](const QString& id) -> QString
     {
-        static const QString prefix = QStringLiteral("xau_team:");
-        if (!id.startsWith(prefix))
+        static const QString xauPrefix = QStringLiteral("xau_team:");
+        static const QString ethPrefix = QStringLiteral("eth_team:");
+        QString prefix;
+        if (id.startsWith(xauPrefix))
+        {
+            prefix = xauPrefix;
+        }
+        else if (id.startsWith(ethPrefix))
+        {
+            prefix = ethPrefix;
+        }
+        else
         {
             return {};
         }
@@ -2081,6 +2127,12 @@ void EngineController::rebuildTeam()
         leaderEntry.value(QStringLiteral("kill_usdt")).toDouble();
     summary[QStringLiteral("max_open_positions")] =
         leaderEntry.value(QStringLiteral("max_open_positions")).toInt();
+    if (QStringLiteral("eth") == m_paperProfile)
+    {
+        // The ETH GT roster path (team.eth.paper.json). The Team page shows
+        // the member table instead of the C++ eth_* strategy table.
+        summary[QStringLiteral("eth_gt_team")] = true;
+    }
 
     m_teamRows = rows;
     m_teamSummary = summary;

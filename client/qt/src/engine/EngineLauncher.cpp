@@ -677,6 +677,10 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
         out << "enabled = true\n";
         out << "bindAddress = \"127.0.0.1\"\n";
         out << "port = 8082\n";
+        // The standalone ETH GT team runner (scripts/run-eth-team.py) places
+        // caller-authoritative futures orders through open_order. Paper only;
+        // the live monitor profile does not enable this gate.
+        out << "external_orders_enabled = true\n";
 
         out << "\n[sqlite]\n";
         out << "enabled = true\n";

@@ -637,6 +637,10 @@ private:
     /// Configured members from the GT runner's team JSON; empty when the
     /// file is absent (the page then shows only attributed traders).
     QVariantList m_teamRoster;
+    /// True when m_teamRoster came from the ETH GT team config
+    /// (gt/config/team.eth.paper.json). ETH mode then renders the GT member
+    /// table instead of the C++ eth_* strategy table.
+    bool m_ethGtRoster = false;
     bool m_tradingHalted = false;
     /// Mirror of `get_status.external_orders_enabled` (see the property doc).
     /// Written only from an engine reply, never from the UI's click.

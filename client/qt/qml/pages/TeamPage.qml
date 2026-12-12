@@ -22,6 +22,10 @@ ColumnLayout {
     /// ETH mode replaces the GT/XAU roster with the engine's own eth_* pack.
     readonly property bool ethMode: root.controller
                                     && root.controller.paperProfile === "eth"
+    /// ETH mode backed by the GT Python roster (team.eth.paper.json) rather
+    /// than the C++ eth_* strategy table.
+    readonly property bool ethGtTeam: root.ethMode
+                                      && root.summary.eth_gt_team === true
     readonly property bool ethRosterPresent: root.ethMode && root.rows.length > 0
 
     /// Member/mode staged by the mirror checkboxes while the confirmation
@@ -67,7 +71,12 @@ ColumnLayout {
     /// before the first reply, after a disconnect and after a successful empty
     /// reply for three different reasons.
     readonly property string dataState: {
-        if (root.ethMode) {
+        // The ETH GT roster is available as soon as the config loads; keep
+        // the member table visible even when no member has an open position.
+        if (root.ethGtTeam && root.rosterPresent) {
+            return "ready"
+        }
+        if (root.ethMode && !root.ethGtTeam) {
             // ETH rows come from list_strategies, not from the positions feed.
             if (root.ethRosterPresent) {
                 return "ready"
@@ -357,7 +366,7 @@ ColumnLayout {
     PageHeader {
         Layout.fillWidth: true
         title: root.ethMode ? qsTr("ETH strategy team") : qsTr("Team")
-        subtitle: root.ethMode
+        subtitle: root.ethMode && !root.ethGtTeam
                   ? (root.ethRosterPresent
                      ? qsTr("%1 strategies · %2 open · %3 trades")
                            .arg(Format.qty(root.summary.members))
@@ -434,7 +443,7 @@ ColumnLayout {
             id: list
             anchors.fill: parent
             anchors.margins: Style.pad
-            visible: !root.ethMode
+            visible: !root.ethMode || root.ethGtTeam
             clip: true
             spacing: 6
             model: root.rows
@@ -611,12 +620,14 @@ ColumnLayout {
                     // the width they need at the 860 px floor.
                     GridLayout {
                         Layout.fillWidth: true
-                        Layout.preferredWidth: root.weights[2]
+                        Layout.preferredWidth: root.ethMode ? 0 : root.weights[2]
                         Layout.minimumWidth: 0
                         columns: 3
                         columnSpacing: 4
                         rowSpacing: 0
-                        visible: "leader" !== modelData.role
+                        // The ETH team has no gold mirror: On/Sync/Reverse
+                        // would write the XAU pack control file.
+                        visible: !root.ethMode && "leader" !== modelData.role
 
                         MacCheckBox {
                             id: memberOnBox
@@ -762,7 +773,7 @@ ColumnLayout {
             id: ethList
             anchors.fill: parent
             anchors.margins: Style.pad
-            visible: root.ethMode
+            visible: root.ethMode && !root.ethGtTeam
             clip: true
             spacing: 6
             model: root.rows
@@ -1020,7 +1031,9 @@ ColumnLayout {
                            ? root.controller.lastError
                            : qsTr("The control socket is disconnected.")
                 }
-                return qsTr("Orders tagged xau_team:<member>:<seq> appear here once the GT runtime trades.")
+                return root.ethGtTeam
+                       ? qsTr("Orders tagged eth_team:<member>:<seq> appear here once the ETH team runner trades.")
+                       : qsTr("Orders tagged xau_team:<member>:<seq> appear here once the GT runtime trades.")
             }
             actionText: "error" === root.dataState ? qsTr("Retry") : ""
             onActionTriggered: {
