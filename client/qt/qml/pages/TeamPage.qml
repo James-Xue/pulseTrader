@@ -785,6 +785,18 @@ ColumnLayout {
                         font.pixelSize: Style.fontSizeSmall
                     }
                     SelectableText {
+                        Layout.preferredWidth: 56
+                        text: qsTr("On")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 60
+                        text: qsTr("Run")
+                        color: Style.labelText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+                    SelectableText {
                         Layout.preferredWidth: 84
                         text: qsTr("Status")
                         color: Style.labelText
@@ -861,6 +873,50 @@ ColumnLayout {
                         color: Style.text
                         font.pixelSize: Style.fontSizeSmall
                         elide: Text.ElideRight
+                    }
+                    // Two real controls, unlike the gold roster's On/Sync/
+                    // Reverse: ETH has no mirror, so "sync a direction to the
+                    // real account" does not exist here. On = auto_trade;
+                    // Run = the strategy thread is not paused.
+                    MacCheckBox {
+                        id: ethOnBox
+                        Layout.preferredWidth: 56
+                        text: qsTr("On")
+                        font.pixelSize: Style.fontSizeSmall - 1
+                        spacing: 6
+                        onToggled: {
+                            if (root.controller) {
+                                root.controller.setStrategyTrading(
+                                    modelData.id, checked)
+                            }
+                        }
+
+                        Binding {
+                            target: ethOnBox
+                            property: "checked"
+                            value: modelData.auto_trade === true
+                            restoreMode: Binding.RestoreBindingOrValue
+                        }
+                    }
+                    MacCheckBox {
+                        id: ethRunBox
+                        Layout.preferredWidth: 60
+                        text: qsTr("Run")
+                        font.pixelSize: Style.fontSizeSmall - 1
+                        spacing: 6
+                        onToggled: {
+                            if (root.controller) {
+                                root.controller.setStrategyPaused(
+                                    modelData.id, !checked)
+                            }
+                        }
+
+                        Binding {
+                            target: ethRunBox
+                            property: "checked"
+                            value: modelData.paused !== true
+                            restoreMode: Binding.RestoreBindingOrValue
+                        }
                     }
                     SelectableText {
                         Layout.preferredWidth: 84

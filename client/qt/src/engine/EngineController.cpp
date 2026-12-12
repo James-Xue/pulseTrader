@@ -714,6 +714,40 @@ void EngineController::fetchStrategyPerformance()
     m_inFlight.insert(id, PollKind::StrategyPerformance);
 }
 
+void EngineController::setStrategyTrading(const QString& strategyId,
+                                          bool enabled)
+{
+    if (strategyId.trimmed().isEmpty()
+        || RpcClient::State::Ready != m_rest->state()
+        || isInFlight(PollKind::StrategyControl))
+    {
+        return;
+    }
+    QJsonObject params;
+    params[QStringLiteral("strategy_id")] = strategyId.trimmed();
+    params[QStringLiteral("enabled")] = enabled;
+    const qint64 id = m_rest->call(methods::kSetStrategyTrading, params,
+                                   kAccountTimeoutMs);
+    m_inFlight.insert(id, PollKind::StrategyControl);
+}
+
+void EngineController::setStrategyPaused(const QString& strategyId,
+                                         bool paused)
+{
+    if (strategyId.trimmed().isEmpty()
+        || RpcClient::State::Ready != m_rest->state()
+        || isInFlight(PollKind::StrategyControl))
+    {
+        return;
+    }
+    QJsonObject params;
+    params[QStringLiteral("strategy_id")] = strategyId.trimmed();
+    const qint64 id = m_rest->call(
+        paused ? methods::kPauseStrategy : methods::kResumeStrategy, params,
+        kAccountTimeoutMs);
+    m_inFlight.insert(id, PollKind::StrategyControl);
+}
+
 void EngineController::fetchOlderTradeHistory()
 {
     if (m_tradeHistory.isEmpty()
@@ -1608,6 +1642,9 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
     case PollKind::StrategyPerformance:
         // Array-shaped as well; see handleArraySuccess().
         break;
+    case PollKind::StrategyControl:
+        // Array-shaped (the engine echoes the refreshed strategies list).
+        break;
     case PollKind::Risk:
         m_riskModel->setFromJson(result);
         break;
@@ -2233,6 +2270,19 @@ void EngineController::handleArraySuccess(qint64 id, const QJsonArray& result)
         m_strategyPerformance = result;
         markFresh(kind);
         rebuildEthTeam();
+        return;
+    }
+    if (PollKind::StrategyControl == kind)
+    {
+        // Write replies echo the refreshed list; fold it in so the checkbox
+        // binding settles on the engine's state, not the click.
+        m_strategiesRaw = result;
+        m_strategiesModel->setRows(result);
+        markFresh(kind);
+        if (QStringLiteral("eth") == m_paperProfile)
+        {
+            rebuildEthTeam();
+        }
         return;
     }
 

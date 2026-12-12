@@ -308,6 +308,13 @@ public:
     /// calls this on its 10 s cadence; the reply arrives as a top-level array.
     Q_INVOKABLE void fetchStrategyPerformance();
 
+    /// Per-strategy runtime controls used by the ETH team table.
+    /// setStrategyTrading flips the auto_trade gate; setStrategyPaused stops
+    /// or resumes the strategy thread. Both answer with the refreshed
+    /// strategies array.
+    Q_INVOKABLE void setStrategyTrading(const QString& strategyId, bool enabled);
+    Q_INVOKABLE void setStrategyPaused(const QString& strategyId, bool paused);
+
     /// Filter the persisted history to one LOCAL calendar day ("yyyy-MM-dd");
     /// an empty string restores every date. A malformed day is ignored.
     Q_INVOKABLE void setHistoryDate(const QString& day);
@@ -494,6 +501,9 @@ private:
         Strategies,
         /// get_strategy_performance: array of per-strategy aggregates.
         StrategyPerformance,
+        /// set_strategy_trading / pause_strategy / resume_strategy: answers
+        /// with the refreshed strategies array.
+        StrategyControl,
         Risk,
         StrategyParams,
         GoldTrader,

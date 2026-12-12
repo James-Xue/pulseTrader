@@ -24,6 +24,12 @@ inline const QString kGetMarket = QStringLiteral("get_market");
 /// the other two return objects.
 inline const QString kListStrategies = QStringLiteral("list_strategies");
 inline const QString kGetStrategyParams = QStringLiteral("get_strategy_params");
+/// Per-strategy runtime controls (ETH team view). All three answer with the
+/// refreshed list_strategies array.
+inline const QString kSetStrategyTrading =
+    QStringLiteral("set_strategy_trading");
+inline const QString kPauseStrategy = QStringLiteral("pause_strategy");
+inline const QString kResumeStrategy = QStringLiteral("resume_strategy");
 /// Per-strategy aggregate PnL/fees/win-rate (ETH team view).
 inline const QString kGetStrategyPerformance =
     QStringLiteral("get_strategy_performance");
