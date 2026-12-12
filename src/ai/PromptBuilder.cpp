@@ -122,8 +122,9 @@ Rules:
 - All param_deltas are signed adjustments to current parameter values
 - Keep deltas small and conservative (the system clamps extreme values)
 - Base your analysis on the data provided, not speculation
-- The same deltas are applied to EVERY strategy; keep them generic enough to
-  help all strategies without harming any single one
+- The same deltas are applied to every strategy in the SAME family (ETH vs
+  CFD/gold); keep them generic enough to help that family without harming any
+  single strategy
 - Use the per-strategy performance table: strategies with negative pnl or
   low win rate deserve targeted tightening (reduce order_quantity or raise
   min_confidence); well-performing strategies should get near-zero deltas
@@ -229,8 +230,9 @@ std::string PromptBuilder::userPrompt(
     out << "- cooldown_seconds: " << params.cooldown_seconds.load(std::memory_order_acquire) << "\n";
     out << "- stop_loss_pct: " << params.stop_loss_pct.load(std::memory_order_acquire) << "\n";
     out << "- take_profit_pct: " << params.take_profit_pct.load(std::memory_order_acquire) << "\n";
-    out << "- NOTE: these deltas apply to ALL strategies; the per-strategy "
-           "names/symbols are listed in the performance table below.\n\n";
+    out << "- NOTE: these deltas apply to all strategies in the same family; "
+           "the per-strategy names/symbols are listed in the performance table "
+           "below.\n\n";
 
     // --- Section F: Per-Strategy Recent Performance ---
     // Only included when the trades DB provides feedback. The LLM tunes

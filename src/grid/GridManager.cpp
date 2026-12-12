@@ -424,7 +424,12 @@ std::string GridManager::readTrendGate(std::int64_t /*now_ms*/) const
     // against that synthetic clock would wrongly expire real signals.
     const auto snap = m_board.snapshot();
     const auto &signals = snap.value("signals", nlohmann::json::array());
-    const std::string want_id = "eth_scalper_" + m_symbol;
+    // Configurable source (ETH pack separation): an empty override keeps the
+    // grandfathered "eth_scalper_<symbol>" gate, so existing BTC/ETH grids
+    // stay byte-identical at runtime.
+    const std::string want_id = m_cfg.trend_gate_source_id.empty()
+        ? ("eth_scalper_" + m_symbol)
+        : m_cfg.trend_gate_source_id;
     const std::int64_t now = nowMs();
     for (const auto &sig : signals)
     {

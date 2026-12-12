@@ -14,6 +14,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -669,6 +670,12 @@ PulseError validateConfig(const PulseConfig &cfg)
                           "(or [gold_trader] enabled = true)"};
     }
 
+    // Runtime id uniqueness (2026-12-12 ETH separation). The id is
+    // "<name>_<symbol>" (UnifiedScalper::id()) and keys the signal board, the
+    // parameter lookup and trade attribution. Two instances sharing an id
+    // would silently overwrite each other, so duplicates are a hard error.
+    std::set<std::string> runtime_ids;
+
     for (std::size_t i = 0; i < cfg.strategy.strategies.size(); ++i)
     {
         const auto &s = cfg.strategy.strategies[i];
@@ -685,6 +692,15 @@ PulseError validateConfig(const PulseConfig &cfg)
         {
             return PulseError{ErrorCode::ConfigValidationError,
                               prefix + ".symbol must not be empty"};
+        }
+
+        // Duplicate runtime id — see the set declaration above.
+        const std::string runtime_id = s.name + "_" + s.symbol;
+        if (!runtime_ids.insert(runtime_id).second)
+        {
+            return PulseError{ErrorCode::ConfigValidationError,
+                              prefix + " duplicates runtime id \"" + runtime_id
+                                  + "\" — strategy ids must be unique"};
         }
 
         // Symbol must appear in top-level symbols list.

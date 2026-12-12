@@ -165,6 +165,11 @@ class StrategyManager
     /// for control-plane access.
     [[nodiscard]] StrategyParams *paramsByName(const std::string &id) const;
 
+    /// Tuning family of the instance with this id ("" when unknown — legacy
+    /// configs carry no family tag). Used by the control plane to pick the
+    /// right parameter bounds for contract-sized families (ETH).
+    [[nodiscard]] std::string familyByName(const std::string &id) const;
+
   private:
     std::vector<std::unique_ptr<StrategyBase>> m_strategies;
     std::vector<std::jthread> m_threads;

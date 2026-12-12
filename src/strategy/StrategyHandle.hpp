@@ -23,6 +23,10 @@ struct StrategyHandle
     std::string symbol;      ///< Trading pair, e.g. "BTC_USDT".
     std::string market_type; ///< "spot" / "futures" / "cfd".
     StrategyParams *params{ nullptr }; ///< Hot-reload atomic parameters.
+    /// AI tuning family ("eth" / "cfd" / "" = legacy). Kept last so existing
+    /// aggregate initializers (tests, tooling) keep compiling; omitted →
+    /// empty, which preserves the pre-separation broadcast behavior.
+    std::string family;
 };
 
 } // namespace pulse::strategy

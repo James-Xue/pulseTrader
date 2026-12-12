@@ -241,6 +241,31 @@ TEST_F(GridManagerTest, StartHangsAllLevelsOnSlowPass)
     }
 }
 
+TEST_F(GridManagerTest, TrendGateSourceOverrideIsHonored)
+{
+    // ETH separation: the gate source is configurable. With an override, the
+    // legacy eth_scalper_ETH_USDT source must be ignored and the configured
+    // id must drive the bearish gate.
+    m_cfg.trend_gate_source_id = "custom_eth_gate";
+    m_manager = std::make_unique<GridManager>(
+        m_cfg, m_gateway, *m_board, &m_harness->feed, m_restMutex, m_stateDir);
+
+    setMid(2000.0);
+    pushCandles(2000.0);
+    TradingSignal sig;
+    sig.strategy_id = "custom_eth_gate";
+    sig.symbol = "ETH_USDT";
+    sig.type = SignalType::Flat;
+    sig.confidence = 0.0;
+    sig.indicators = { { "trend_state", "bearish" }, { "spike", 0 } };
+    m_board->publish(sig);
+
+    ASSERT_TRUE(ok(m_manager->start(nlohmann::json::object())));
+    driveTicks(250, baseMs());
+
+    EXPECT_EQ(4u, m_gateway.placed.size());
+}
+
 // ---------------------------------------------------------------------------
 // TP lifecycle
 // ---------------------------------------------------------------------------

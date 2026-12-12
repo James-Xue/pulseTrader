@@ -64,6 +64,12 @@ struct TradingSignal
     std::string reason;         ///< Human-readable explanation.
     MarketType market_type;     ///< Spot or Futures (for routing to correct executor).
 
+    /// Board-only state publish (e.g. EthScalper's per-candle trend_state).
+    /// True means: publish to the SignalBoard, but NEVER treat it as an exit
+    /// intent — a state Flat must not close positions the strategy does not
+    /// own (manual orders, other strategies' books). 2026-12-12 separation.
+    bool is_state{ false };
+
     /// Indicator snapshot at signal time (e.g. {"ema_fast": 4400.1, ...}).
     /// Published to the signal board; empty by default so the aggregator and
     /// all existing consumers are unaffected.
@@ -80,6 +86,7 @@ struct TradingSignal
         , timestamp{}
         , reason{}
         , market_type{ MarketType::Spot }
+        , is_state{ false }
         , indicators{ nlohmann::json::object() }
     {
     }

@@ -55,6 +55,9 @@ struct EntryContext
     double atr{ 0.0 };                   ///< ATR used for normalization (0 if n/a).
     std::string reason;                  ///< Human-readable signal reason.
     nlohmann::json indicators;           ///< Indicator snapshot (board/debug).
+    /// Board-only state publish: copied onto TradingSignal::is_state so the
+    /// engine never routes it into the Flat exit queue.
+    bool is_state{ false };
 };
 
 // ---------------------------------------------------------------------------

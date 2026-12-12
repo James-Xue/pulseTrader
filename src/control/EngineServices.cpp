@@ -1070,13 +1070,18 @@ bool EngineServices::setStrategyParam(const std::string &id,
     }
 
     // Clamp to the shared safety bounds (same table the AI pipeline uses) —
-    // parameters without an entry (ob_depth/supertrend_*) pass through.
+    // parameters without an entry (ob_depth/supertrend_*) pass through. The
+    // ETH family sizes orders in contracts, so its order_quantity uses the
+    // unit-aware bound instead of the base-currency 0.1 cap.
     const auto &bounds = ai::defaultParamBounds();
     const auto bit = bounds.find(param);
     double clamped = value;
     if (bounds.end() != bit)
     {
-        const auto &b = bit->second;
+        const auto &b = ("order_quantity" == param
+                            && "eth" == m_strategyMgr.familyByName(id))
+            ? ai::ethOrderQuantityBound()
+            : bit->second;
         clamped = std::clamp(value, b.hard_min, b.hard_max);
         if (std::abs(clamped - value) > 1e-12)
         {

@@ -189,7 +189,8 @@ std::vector<StrategyHandle> StrategyManager::allHandles()
     {
         const auto &cfg = s->context().config;
         result.push_back({ s->id(), s->name(), cfg.symbol,
-                           toString(cfg.market_type), &s->params() });
+                           toString(cfg.market_type), &s->params(),
+                           cfg.family });
     }
     return result;
 }
@@ -231,6 +232,18 @@ StrategyParams *StrategyManager::paramsByName(const std::string &id) const
         }
     }
     return nullptr;
+}
+
+std::string StrategyManager::familyByName(const std::string &id) const
+{
+    for (const auto &s : m_strategies)
+    {
+        if (s->id() == id)
+        {
+            return s->context().config.family;
+        }
+    }
+    return {};
 }
 
 // ---------------------------------------------------------------------------

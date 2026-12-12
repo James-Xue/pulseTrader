@@ -424,6 +424,10 @@ struct StrategyInstanceConfig
 {
     std::string name;                         ///< Strategy class name (e.g. "momentum_scalper").
     std::string symbol;                       ///< Trading pair (e.g. "BTC_USDT").
+    /// Tuning family for the AI pipeline ("eth" / "cfd" / "" = legacy).
+    /// Deltas from one family must never be applied to another family's
+    /// atomics; an empty tag preserves the pre-separation broadcast behavior.
+    std::string family;
     double order_quantity = 0.001;            ///< Base order size in base currency.
     double min_confidence = 0.6;              ///< Minimum confidence to emit a signal.
     bool enabled = true;                      ///< Whether this strategy is active.
@@ -440,6 +444,14 @@ struct StrategyInstanceConfig
     /// coin strategies via UnifiedScalper::customParam(key, fallback). Absent
     /// in legacy configs → empty map.
     std::map<std::string, double> custom_params;
+
+    /// Per-instance hot-reloadable parameter seeds: TOML instance-level
+    /// `atomic_params = { key = value }`. Keys are StrategyParams atomic keys
+    /// (order_quantity, min_confidence, ema_fast_period, ...). Applied after
+    /// the legacy scalar seeds (so an explicit table value wins) and unknown
+    /// keys are a hard startup error. Unlike set_strategy_param, these are
+    /// config and therefore survive a restart. Absent → empty map.
+    std::map<std::string, double> atomic_params;
 
     /// Scheduled-news event gate windows: TOML instance-level
     /// `news_windows = [{ time = "2026-09-16T18:00:00Z", ... }]` (array of
@@ -529,6 +541,10 @@ struct GridConfig
     bool enabled = false;            ///< Grid service active at startup (grid_start can override).
     std::string symbol = "ETH_USDT"; ///< Futures contract the grid trades.
     std::string market_type = "futures"; ///< "futures" only (validated).
+    /// SignalBoard source id for the trend gate. Empty keeps the legacy
+    /// "eth_scalper_<symbol>" source (grandfathered BTC/ETH signal source);
+    /// set it when the pack's producer id changes.
+    std::string trend_gate_source_id;
     int levels = 12;                 ///< Number of grid levels.
     double qty_per_level = 0.02;     ///< Contracts per level (2 × 0.01 ETH).
     std::string step_mode = "atr";   ///< "atr" (clamp(0.5×ATR15m)) | "fixed".

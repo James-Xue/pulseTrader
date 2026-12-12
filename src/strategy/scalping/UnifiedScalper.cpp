@@ -157,6 +157,7 @@ TradingSignal UnifiedScalper::buildSignal(const EntryContext &entry) const
     signal.price = entry.price;
     signal.reason = entry.reason;
     signal.indicators = entry.indicators;
+    signal.is_state = entry.is_state;
     return signal;
 }
 

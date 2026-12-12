@@ -116,9 +116,21 @@ Result<AnalysisResult> AiPipeline::run(
     //    the LLM changed and when.
     const auto &analysis = value(result);
     std::vector<heartbeat::OnParamUpdate> updates;
+    // Family scope (ETH separation, 2026-12-12): the prompt is built from
+    // handles[0]'s baseline, so its deltas may only touch handles of the same
+    // family. Legacy configs carry an empty family on every handle, which
+    // preserves the original broadcast behavior; a mixed ETH/CFD process can
+    // no longer cross-write atomics.
+    const std::string &prompt_family = handles[0].family;
+    std::size_t family_skipped = 0;
     for (const auto &handle : handles)
     {
-        auto batch = m_paramAdvisor.apply(analysis, *handle.params);
+        if (handle.family != prompt_family)
+        {
+            ++family_skipped;
+            continue;
+        }
+        auto batch = m_paramAdvisor.apply(analysis, *handle.params, handle.family);
         // Audit BEFORE moving the batch away (apply returns by value).
         if (m_changeLog != nullptr && !batch.empty())
         {
@@ -135,6 +147,13 @@ Result<AnalysisResult> AiPipeline::run(
         {
             updates = std::move(batch);
         }
+    }
+
+    if (0 < family_skipped)
+    {
+        PULSE_LOG_WARN("ai",
+            "AI deltas limited to family '{}': skipped {} handle(s) from "
+            "other families", prompt_family, family_skipped);
     }
 
     if (updates.empty())

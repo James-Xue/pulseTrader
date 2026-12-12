@@ -275,6 +275,27 @@ TEST(ConfigValidator, RejectsStrategySymbolNotInList)
     EXPECT_NE(std::string::npos, err.message.find("DOGE_USDT"));
 }
 
+TEST(ConfigValidator, RejectsDuplicateRuntimeId)
+{
+    // Two instances of the same class on the same symbol share
+    // "<name>_<symbol>" — the signal board / attribution key would collide.
+    auto cfg = valid_config();
+    cfg.strategy.strategies.push_back(cfg.strategy.strategies[0]);
+    auto err = validateConfig(cfg);
+    EXPECT_EQ(ErrorCode::ConfigValidationError, err.code);
+    EXPECT_NE(std::string::npos, err.message.find("duplicates runtime id"));
+}
+
+TEST(ConfigValidator, AcceptsSameNameOnDifferentSymbols)
+{
+    auto cfg = valid_config();
+    cfg.symbols.push_back("ETH_USDT");
+    auto inst = cfg.strategy.strategies[0];
+    inst.symbol = "ETH_USDT";
+    cfg.strategy.strategies.push_back(inst);
+    EXPECT_EQ(ErrorCode::Ok, validateConfig(cfg).code);
+}
+
 TEST(ConfigValidator, RejectsNegativeOrderQuantity)
 {
     auto cfg = valid_config();

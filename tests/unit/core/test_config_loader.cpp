@@ -493,6 +493,48 @@ poll_interval_ms = 500
     EXPECT_FALSE(strat.strategies[2].enabled);
 }
 
+TEST(ConfigLoader, ParseStrategy_AtomicParamsAndFamily)
+{
+    // ETH separation Phase 1: per-instance atomic seeds and the family tag
+    // ride the same strict inline-table channel as custom_params.
+    TempToml tmp(R"(
+[strategy]
+
+[[strategy.instances]]
+name = "eth_momentum_scalper"
+symbol = "ETH_USDT"
+family = "eth"
+order_quantity = 10
+atomic_params = { ema_fast_period = 12, ema_slow_period = 26.0 }
+)");
+
+    auto result = loadConfigFile(tmp.path());
+    ASSERT_TRUE(ok(result)) << error(result).message;
+
+    const auto &inst = value(result).strategy.strategies.at(0);
+    EXPECT_EQ("eth", inst.family);
+    ASSERT_EQ(2u, inst.atomic_params.size());
+    EXPECT_DOUBLE_EQ(12.0, inst.atomic_params.at("ema_fast_period"));
+    EXPECT_DOUBLE_EQ(26.0, inst.atomic_params.at("ema_slow_period"));
+}
+
+TEST(ConfigLoader, ParseStrategy_AtomicParamsRejectsNonNumber)
+{
+    TempToml tmp(R"(
+[strategy]
+
+[[strategy.instances]]
+name = "eth_momentum_scalper"
+symbol = "ETH_USDT"
+atomic_params = { ema_fast_period = "fast" }
+)");
+
+    auto result = loadConfigFile(tmp.path());
+    ASSERT_FALSE(ok(result));
+    EXPECT_NE(std::string::npos,
+              error(result).message.find("must be a number"));
+}
+
 TEST(ConfigLoader, ParseStrategy_SignalOnly)
 {
     // Explicit true.

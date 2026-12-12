@@ -71,9 +71,13 @@ class ParamAdvisor
     ///   2. params — the strategy parameters to update (modified in place)
     ///
     /// Returns: vector of OnParamUpdate events (one per changed parameter).
+    /// family selects unit-aware bounds: "eth" sizes orders in contracts
+    /// (10 contracts = 0.1 ETH), every other value (including the legacy
+    /// empty tag) keeps the base-currency defaults.
     std::vector<heartbeat::OnParamUpdate> apply(
             const AnalysisResult &result,
-            strategy::StrategyParams &params);
+            strategy::StrategyParams &params,
+            const std::string &family = {});
 
     /// Access the bounds map (read-only, for testing or inspection).
     [[nodiscard]] const std::unordered_map<std::string, ParamBound> &bounds() const;

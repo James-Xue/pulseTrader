@@ -50,18 +50,24 @@ ParamAdvisor::ParamAdvisor()
 // ---------------------------------------------------------------------------
 std::vector<heartbeat::OnParamUpdate> ParamAdvisor::apply(
         const AnalysisResult &result,
-        strategy::StrategyParams &params)
+        strategy::StrategyParams &params,
+        const std::string &family)
 {
     std::vector<heartbeat::OnParamUpdate> events;
     events.reserve(10); // at most 10 parameter updates per cycle
 
     const auto &d = result.param_deltas;
+    // Unit-aware order sizing: the ETH pack's order_quantity is a contract
+    // count (10 contracts = 0.1 ETH), so the base-currency cap does not apply.
+    const ParamBound order_qty_bound =
+        ("eth" == family) ? ethOrderQuantityBound()
+                          : m_bounds.at("order_quantity");
 
     // 1. order_quantity
     if (0.0 != d.order_quantity_delta)
     {
         events.push_back(applyOne("order_quantity", d.order_quantity_delta,
-                                   m_bounds.at("order_quantity"), params.order_quantity));
+                                   order_qty_bound, params.order_quantity));
     }
 
     // 2. min_confidence

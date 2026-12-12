@@ -3,6 +3,10 @@
 #include "strategy/StrategyRegistry.hpp"
 
 #include "logging/Logger.hpp"
+#include "strategy/eth/EthEmaResonanceScalper.hpp"
+#include "strategy/eth/EthMeanReversionScalper.hpp"
+#include "strategy/eth/EthMomentumScalper.hpp"
+#include "strategy/eth/EthSuperTrendScalper.hpp"
 #include "strategy/scalping/EmaResonanceScalper.hpp"
 #include "strategy/scalping/EthScalper.hpp"
 #include "strategy/scalping/IronTrader.hpp"
@@ -81,6 +85,14 @@ StrategyRegistry makeBuiltinStrategyRegistry()
     registry.registerStrategy<EthScalper>("eth_scalper");
     registry.registerStrategy<EmaResonanceScalper>("ema_resonance_scalper");
     registry.registerStrategy<IronTrader>("iron_trader");
+    // ETH pack identities (2026-12-12 separation): thin subclasses that keep
+    // the generic classes frozen for the XAU/CFD and grandfathered BTC paths.
+    registry.registerStrategy<EthMomentumScalper>("eth_momentum_scalper");
+    registry.registerStrategy<EthMeanReversionScalper>(
+        "eth_mean_reversion_scalper");
+    registry.registerStrategy<EthSuperTrendScalper>("eth_supertrend_scalper");
+    registry.registerStrategy<EthEmaResonanceScalper>(
+        "eth_ema_resonance_scalper");
     return registry;
 }
 

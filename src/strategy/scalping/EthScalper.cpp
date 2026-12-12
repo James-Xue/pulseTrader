@@ -131,8 +131,11 @@ std::optional<EntryContext> EthScalper::evaluateEntry(
     else
     {
         // State-only publish: no trade signal, but the board keeps the
-        // current trend gate / spike flag fresh for consumers.
+        // current trend gate / spike flag fresh for consumers. is_state keeps
+        // this Flat out of the engine's exit queue — a state publish must
+        // never close a manual or another strategy's position.
         e.type = SignalType::Flat;
+        e.is_state = true;
         e.confidence = 0.0;
         if (bearish_cross && spike)
         {

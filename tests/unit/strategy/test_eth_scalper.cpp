@@ -205,6 +205,8 @@ TEST(EthScalper, BearishCrossEmitsShortSignal)
     // v2 trend gate + spike flag ride along on the real signal too.
     EXPECT_EQ("bearish", ind.value("trend_state", ""));
     EXPECT_EQ(0, ind.value("spike", -1));
+    // A real entry is NOT a state publish — it may become an exit intent.
+    EXPECT_FALSE(sig.is_state);
 }
 
 TEST(EthScalper, BullishCrossPublishesStateOnly)
@@ -239,6 +241,9 @@ TEST(EthScalper, BullishCrossPublishesStateOnly)
     EXPECT_EQ("bullish", state.indicators.value("trend_state", ""));
     EXPECT_EQ(0, state.indicators.value("spike", -1));
     EXPECT_NE(std::string::npos, state.reason.find("bullish"));
+    // State publishes are board-only: the engine must never queue them as
+    // Flat exits (they could close a manual position).
+    EXPECT_TRUE(state.is_state);
 }
 
 TEST(EthScalper, SpikeFilterBlocksEntry)
@@ -268,6 +273,7 @@ TEST(EthScalper, SpikeFilterBlocksEntry)
     EXPECT_EQ(0.0, state.confidence);
     EXPECT_EQ(1, state.indicators.value("spike", -1));
     EXPECT_NE(std::string::npos, state.reason.find("spike"));
+    EXPECT_TRUE(state.is_state);
 }
 
 TEST(EthScalper, SpikeFilterAtrRelative)

@@ -69,4 +69,14 @@ defaultParamBounds()
     return kBounds;
 }
 
+/// ETH-pack order-sizing bounds (operator decision 2026-12-12). ETH sizes in
+/// contracts (10 contracts = 0.1 ETH); the generic table's 0.1 hard cap is
+/// base-currency sized and would clamp every ETH order to a single contract.
+/// Only order_quantity differs; every other tuning knob keeps the generic
+/// bounds.
+[[nodiscard]] inline ParamBound ethOrderQuantityBound()
+{
+    return { 10.0, 1.0, 1000.0 };
+}
+
 } // namespace pulse::ai

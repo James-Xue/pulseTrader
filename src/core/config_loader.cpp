@@ -630,11 +630,58 @@ PulseError parseRisk(const toml::value &root, RiskConfig &out)
     return {};
 }
 
+// Strict inline-table number map, shared by the instance-level
+// `custom_params` and `atomic_params` channels. Unlike the top-level
+// "unknown keys are silently ignored" policy, a malformed map is a hard
+// error: a typo'd key type silently changing strategy behavior is exactly
+// the failure mode these channels exist to prevent.
+static PulseError parseNumberMap(const toml::value &tbl, const char *key,
+                                 std::map<std::string, double> &out)
+{
+    if (!tbl.contains(key))
+    {
+        return {};
+    }
+
+    const toml::value &cp = tbl.at(key); // Real element ref (no temporary).
+    if (!cp.is_table())
+    {
+        return PulseError{ErrorCode::ConfigInvalidValue,
+                          std::string("strategy instance \"") + key
+                              + "\" must be an inline table (e.g. " + key
+                              + " = { key = 0.05 })"};
+    }
+
+    const auto &table = cp.as_table(); // Named ref (GCC -Wdangling-reference).
+    for (const auto &[map_key, value] : table)
+    {
+        double parsed = 0.0;
+        if (value.is_floating())
+        {
+            parsed = value.as_floating();
+        }
+        else if (value.is_integer())
+        {
+            parsed = static_cast<double>(value.as_integer());
+        }
+        else
+        {
+            return PulseError{ErrorCode::ConfigInvalidValue,
+                              std::string("strategy instance ") + key
+                                  + " key \"" + map_key
+                                  + "\" must be a number (int or float)"};
+        }
+        out[map_key] = parsed;
+    }
+    return {};
+}
+
 PulseError parseStrategyInstance(const toml::value &tbl,
                                    StrategyInstanceConfig &out)
 {
     out.name = toml::find_or(tbl, "name", out.name);
     out.symbol = toml::find_or(tbl, "symbol", out.symbol);
+    out.family = toml::find_or(tbl, "family", out.family);
     out.order_quantity =
         findDouble(tbl, "order_quantity", out.order_quantity);
     out.min_confidence =
@@ -691,36 +738,20 @@ PulseError parseStrategyInstance(const toml::value &tbl,
     // element). Parsed strictly — unlike the top-level "unknown keys are
     // silently ignored" policy, a malformed custom_params is a hard error so
     // a typo'd key type can't silently change strategy behavior.
-    if (tbl.contains("custom_params"))
+    if (auto err = parseNumberMap(tbl, "custom_params", out.custom_params);
+        ErrorCode::Ok != err.code)
     {
-        const toml::value &cp = tbl.at("custom_params"); // Real element ref (no temporary).
-        if (!cp.is_table())
-        {
-            return PulseError{ErrorCode::ConfigInvalidValue,
-                              "strategy instance \"custom_params\" must be an "
-                              "inline table (e.g. custom_params = { key = 0.05 })"};
-        }
+        return err;
+    }
 
-        const auto &cp_table = cp.as_table(); // Keep a named reference (GCC -Wdangling-reference).
-        for (const auto &[key, value] : cp_table)
-        {
-            double parsed = 0.0;
-            if (value.is_floating())
-            {
-                parsed = value.as_floating();
-            }
-            else if (value.is_integer())
-            {
-                parsed = static_cast<double>(value.as_integer());
-            }
-            else
-            {
-                return PulseError{ErrorCode::ConfigInvalidValue,
-                                  "strategy instance custom_params key \"" + key
-                                      + "\" must be a number (int or float)"};
-            }
-            out.custom_params[key] = parsed;
-        }
+    // Hot-reloadable per-instance parameter seeds (ETH separation Phase 1).
+    // Strict parse here; the strategy layer rejects unknown atomic keys when
+    // the instance is constructed, so a typo fails the engine start instead
+    // of being silently ignored.
+    if (auto err = parseNumberMap(tbl, "atomic_params", out.atomic_params);
+        ErrorCode::Ok != err.code)
+    {
+        return err;
     }
 
     // Major-news event gate windows: `news_windows = [{ time = "...", ... }]`
@@ -1779,6 +1810,8 @@ PulseError parseGrid(const toml::value &root, GridConfig &out)
     out.enabled = toml::find_or(sec, "enabled", out.enabled);
     out.symbol = toml::find_or(sec, "symbol", out.symbol);
     out.market_type = toml::find_or(sec, "market_type", out.market_type);
+    out.trend_gate_source_id = toml::find_or(
+        sec, "trend_gate_source_id", out.trend_gate_source_id);
     out.levels = toml::find_or(sec, "levels", out.levels);
     out.qty_per_level = toml::find_or(sec, "qty_per_level", out.qty_per_level);
     out.step_mode = toml::find_or(sec, "step_mode", out.step_mode);

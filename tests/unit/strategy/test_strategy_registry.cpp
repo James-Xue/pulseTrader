@@ -7,6 +7,10 @@
 //   - Duplicate registration is rejected (first registration wins).
 
 #include "strategy/StrategyRegistry.hpp"
+#include "strategy/eth/EthEmaResonanceScalper.hpp"
+#include "strategy/eth/EthMeanReversionScalper.hpp"
+#include "strategy/eth/EthMomentumScalper.hpp"
+#include "strategy/eth/EthSuperTrendScalper.hpp"
 #include "strategy/scalping/EmaResonanceScalper.hpp"
 #include "strategy/scalping/EthScalper.hpp"
 #include "strategy/scalping/IronTrader.hpp"
@@ -187,6 +191,55 @@ TEST(StrategyRegistry, CreatesEmaResonanceScalper)
     EXPECT_EQ("ema_resonance_scalper_ETH_USDT", strat->id());
 }
 
+// ---------------------------------------------------------------------------
+// ETH pack identities (2026-12-12 separation)
+// ---------------------------------------------------------------------------
+
+TEST(StrategyRegistry, CreatesEthMomentumScalper)
+{
+    const auto registry = makeBuiltinStrategyRegistry();
+    auto strat = registry.create("eth_momentum_scalper",
+        make_ctx("eth_momentum_scalper", "ETH_USDT"));
+    ASSERT_NE(nullptr, strat);
+    EXPECT_NE(nullptr, dynamic_cast<EthMomentumScalper *>(strat.get()));
+    EXPECT_NE(nullptr, dynamic_cast<MomentumScalper *>(strat.get()));
+    EXPECT_EQ("EthMomentumScalper", strat->name());
+    EXPECT_EQ("eth_momentum_scalper_ETH_USDT", strat->id());
+}
+
+TEST(StrategyRegistry, CreatesEthMeanReversionScalper)
+{
+    const auto registry = makeBuiltinStrategyRegistry();
+    auto strat = registry.create("eth_mean_reversion_scalper",
+        make_ctx("eth_mean_reversion_scalper", "ETH_USDT"));
+    ASSERT_NE(nullptr, strat);
+    EXPECT_NE(nullptr, dynamic_cast<EthMeanReversionScalper *>(strat.get()));
+    EXPECT_EQ("EthMeanReversionScalper", strat->name());
+    EXPECT_EQ("eth_mean_reversion_scalper_ETH_USDT", strat->id());
+}
+
+TEST(StrategyRegistry, CreatesEthSuperTrendScalper)
+{
+    const auto registry = makeBuiltinStrategyRegistry();
+    auto strat = registry.create("eth_supertrend_scalper",
+        make_ctx("eth_supertrend_scalper", "ETH_USDT"));
+    ASSERT_NE(nullptr, strat);
+    EXPECT_NE(nullptr, dynamic_cast<EthSuperTrendScalper *>(strat.get()));
+    EXPECT_EQ("EthSuperTrendScalper", strat->name());
+    EXPECT_EQ("eth_supertrend_scalper_ETH_USDT", strat->id());
+}
+
+TEST(StrategyRegistry, CreatesEthEmaResonanceScalper)
+{
+    const auto registry = makeBuiltinStrategyRegistry();
+    auto strat = registry.create("eth_ema_resonance_scalper",
+        make_ctx("eth_ema_resonance_scalper", "ETH_USDT"));
+    ASSERT_NE(nullptr, strat);
+    EXPECT_NE(nullptr, dynamic_cast<EthEmaResonanceScalper *>(strat.get()));
+    EXPECT_EQ("EthEmaResonanceScalper", strat->name());
+    EXPECT_EQ("eth_ema_resonance_scalper_ETH_USDT", strat->id());
+}
+
 TEST(StrategyRegistry, CreatesIronTrader)
 {
     const auto registry = makeBuiltinStrategyRegistry();
@@ -201,7 +254,7 @@ TEST(StrategyRegistry, RegisteredNamesListed)
 {
     const auto registry = makeBuiltinStrategyRegistry();
     const auto names = registry.registeredNames();
-    EXPECT_EQ(7u, names.size());
+    EXPECT_EQ(11u, names.size());
     EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "momentum_scalper"));
     EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "orderbook_scalper"));
     EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "mean_reversion_scalper"));
@@ -209,4 +262,8 @@ TEST(StrategyRegistry, RegisteredNamesListed)
     EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "eth_scalper"));
     EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "ema_resonance_scalper"));
     EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "iron_trader"));
+    EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "eth_momentum_scalper"));
+    EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "eth_mean_reversion_scalper"));
+    EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "eth_supertrend_scalper"));
+    EXPECT_NE(names.end(), std::find(names.begin(), names.end(), "eth_ema_resonance_scalper"));
 }

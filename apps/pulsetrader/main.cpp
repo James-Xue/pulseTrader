@@ -1685,6 +1685,23 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         strat->params().auto_trade.store(cfg.strategy.signal_only ? 0.0 : 1.0,
                                          std::memory_order_release);
 
+        // Per-instance atomic seeds (`atomic_params = { ... }`) land last so
+        // an explicit TOML value wins over the legacy scalar seeds above.
+        // Unknown keys are fatal: a silently ignored tuning knob is worse
+        // than a refused start. These are config (not runtime state), so they
+        // survive a restart unlike set_strategy_param.
+        for (const auto &[atomic_key, atomic_value] : inst_cfg.atomic_params)
+        {
+            if (!pulse::strategy::applyAtomicParam(strat->params(), atomic_key,
+                                                   atomic_value))
+            {
+                log->error("[L6] Unknown atomic_params key '{}' for strategy "
+                           "'{}' (symbol {}) — refusing to start",
+                           atomic_key, inst_cfg.name, inst_cfg.symbol);
+                return 2;
+            }
+        }
+
         log->info("[L6] Registered strategy: {} on {} (qty={}, conf={:.2f}, market={})",
                   inst_cfg.name, inst_cfg.symbol,
                   inst_cfg.order_quantity, inst_cfg.min_confidence,
@@ -1753,6 +1770,15 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             {
                 if (pulse::strategy::SignalType::Flat == sig.type)
                 {
+                    // State-only publishes (is_state) refresh the board but
+                    // are NOT exit intents: they must never close a position
+                    // the strategy does not own (e.g. a manual order or
+                    // another strategy's book). Only a real Flat exit is
+                    // queued for the close loop.
+                    if (sig.is_state)
+                    {
+                        return;
+                    }
                     // Exit intent — bypass the directional aggregator.
                     std::lock_guard flat_lock(flat_mutex);
                     pending_flats.push_back(sig);
