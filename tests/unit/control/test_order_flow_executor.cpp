@@ -1255,6 +1255,48 @@ TEST_F(OrderFlowTest, FuturesQuantoKeepsFullContractQuantity)
         << "1 contract fits within the budget at true notional";
 }
 
+// A control-plane close request carries OrderRequest's 1.0 multiplier default
+// (EngineServices::closePosition never resolved it). The flow must normalize
+// it from the registry BEFORE the risk gate: with 1.0, one ETH contract is
+// read as one ETH (~1460 USDT), capped to a fraction of the 300-USDT budget,
+// and the position is left half-open — exactly the 2026-12-12 ETH report.
+TEST_F(OrderFlowTest, CloseOrderResolvesQuantoBeforeRisk)
+{
+    rebuildTightStack();
+
+    auto registry = std::make_shared<market::SymbolRegistry>(
+        *m_restClient, MarketType::Futures);
+    market::SymbolInfo info;
+    info.symbol = "ETH_USDT";
+    info.market_type = MarketType::Futures;
+    info.quanto_multiplier = 0.01;
+    registry->upsert(info);
+    m_flow->setSymbolRegistry(registry);
+
+    const auto opened = m_positionMgr->openPosition(
+        "ETH_USDT", Side::Buy, 1.0, 1460.0, "test_strategy",
+        MarketType::Futures, 10.0, MarginMode::Cross, 0.01, 0.005);
+    ASSERT_TRUE(ok(opened));
+    // 1 contract at 1460 x 0.01 is 14.60 USDT — inside the 300 USDT budget.
+
+    OrderRequest close;
+    close.symbol = "ETH_USDT";
+    close.side = Side::Sell;
+    close.type = OrderType::Market;
+    close.quantity = 1.0;
+    close.market_type = MarketType::Futures;
+    close.leverage = 10.0;
+    close.reduce_only = true;
+    close.reference_price = 1460.0;
+    // Deliberately leave quanto_multiplier at OrderRequest's 1.0 default.
+
+    const auto placed = m_flow->placeOrder(close);
+    ASSERT_TRUE(ok(placed)) << error(placed).message;
+    ASSERT_EQ(1, m_placer->place_count);
+    EXPECT_DOUBLE_EQ(1.0, m_placer->placed[0].quantity)
+        << "close must keep the full contract quantity";
+}
+
 // A SELL fill with no matching long must OPEN a short position. Before the
 // fix, sells only closed longs — shorts were never recorded, leaving the risk
 // gate blind to real short exposure.

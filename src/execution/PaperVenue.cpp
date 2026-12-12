@@ -145,6 +145,7 @@ Result<OrderResponse> PaperVenue::place(const OrderRequest &req)
 
     order.order_id = prefix + std::to_string(m_seq);
     order.client_order_id = req.client_order_id;
+    order.attribution = req.attribution;
     order.symbol = req.symbol;
     order.side = req.side;
     order.type = req.type;
@@ -667,6 +668,7 @@ PaperVenue::openPositions(MarketType market_type) const
         row.tp_price = position.tp_price;
         row.open_time = position.open_time;
         row.client_order_id = position.client_order_id;
+        row.attribution = position.attribution;
         out.push_back(std::move(row));
     }
     return out;
@@ -822,6 +824,7 @@ nlohmann::json PaperVenue::toJson() const
                   position.open_time.time_since_epoch())
                   .count() },
             { "client_order_id", position.client_order_id },
+            { "attribution", position.attribution },
         });
     }
     return nlohmann::json{ { "seq", m_seq }, { "positions", positions } };
@@ -866,6 +869,7 @@ bool PaperVenue::restore(const nlohmann::json &j)
             row.value("open_time_ms", std::int64_t{ 0 }) } };
         position.client_order_id =
             row.value("client_order_id", std::string{});
+        position.attribution = row.value("attribution", std::string{});
 
         if (position.exchange_position_id.empty() || position.symbol.empty()
             || position.lots <= 0.0 || position.entry_price <= 0.0)
@@ -1130,6 +1134,7 @@ void PaperVenue::openPositionFromOrder(PendingOrder &order, double fill_price)
 
     position.open_time = std::chrono::system_clock::now();
     position.client_order_id = order.client_order_id;
+    position.attribution = order.attribution;
     order.exchange_position_id = position.exchange_position_id;
     m_positions.push_back(std::move(position));
 }

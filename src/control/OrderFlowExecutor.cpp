@@ -466,10 +466,26 @@ Result<execution::OrderResponse>
 OrderFlowExecutor::evaluateAndPlace(const execution::OrderRequest &req,
                                     bool announce_submit)
 {
+    // Normalize the futures contract multiplier from the symbol registry
+    // BEFORE the risk gate. Control-plane close orders are built from a
+    // position and carry OrderRequest's 1.0 default (EngineServices::
+    // closePosition never set it); the risk gate then read one contract as
+    // one ETH, computed a ~1462 USDT notional for a 1-contract close and
+    // shrank it to a fractional 0.400377 — leaving the position half-open
+    // and producing an untradeable contract count (2026-12-12 ETH report).
+    // The registry is the source of truth: qty is in contracts, so notional
+    // = qty * price * quanto_multiplier.
+    execution::OrderRequest normalized = req;
+    if (MarketType::Futures == normalized.market_type)
+    {
+        normalized.quanto_multiplier =
+            quantoMultiplierFor(normalized.symbol);
+    }
+
     // Evaluate exactly once, then place using that evaluation. Re-evaluating
     // after a Modified result double-counts the caller's own reservation and
     // rejects orders whose quantity was capped to the notional budget.
-    auto eval = m_riskMgr.evaluateOrder(req);
+    auto eval = m_riskMgr.evaluateOrder(normalized);
     if (risk::RiskDecision::Rejected == eval.decision)
     {
         // Preserve the actual risk reason code (halt, limit hit, ...)
@@ -478,7 +494,7 @@ OrderFlowExecutor::evaluateAndPlace(const execution::OrderRequest &req,
                               ? eval.reason_code : ErrorCode::OrderRejected;
         return PulseError{ code, eval.reason_message };
     }
-    return placeOrder(req, eval, announce_submit);
+    return placeOrder(normalized, eval, announce_submit);
 }
 
 Result<execution::OrderResponse>

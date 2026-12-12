@@ -243,7 +243,9 @@ TEST_F(PaperVenueTest, MissingContractVolumeIsRejected)
 
 TEST_F(PaperVenueTest, JsonRoundTripRestoresThePositionBook)
 {
-    placeAndFill(marketOrder(Side::Buy, 0.01, 3995.0, 4005.0));
+    OrderRequest req = marketOrder(Side::Buy, 0.01, 3995.0, 4005.0);
+    req.attribution = "momentum_scalper_XAUUSD";
+    placeAndFill(req);
     ASSERT_EQ(1u, venue.openPositionCount());
     const nlohmann::json saved = venue.toJson();
 
@@ -259,6 +261,7 @@ TEST_F(PaperVenueTest, JsonRoundTripRestoresThePositionBook)
     EXPECT_DOUBLE_EQ(3995.0, rows[0].sl_price);
     EXPECT_DOUBLE_EQ(4005.0, rows[0].tp_price);
     EXPECT_EQ("test-cid", rows[0].client_order_id);
+    EXPECT_EQ("momentum_scalper_XAUUSD", rows[0].attribution);
     EXPECT_FALSE(rows[0].exchange_position_id.empty());
 }
 

@@ -3608,9 +3608,14 @@ void EngineServices::importPaperPositions()
     {
         for (const auto &row : m_paperVenue->openPositions(market))
         {
+            // Prefer the persisted strategy attribution; legacy state files
+            // have none and fall back to the client order id (the historical
+            // behaviour, which showed "signalag-..." in the Strategy column).
+            const auto strategy_id = row.attribution.empty()
+                ? row.client_order_id : row.attribution;
             const auto opened = m_positionMgr.openPosition(
                 row.symbol, row.side, row.lots, row.entry_price,
-                row.client_order_id, market, row.leverage,
+                strategy_id, market, row.leverage,
                 MarginMode::Cross, row.quanto, m_cfg.paper.maintenance_rate,
                 row.sl_price, row.tp_price);
 

@@ -64,6 +64,9 @@ struct PaperPositionRow
     double tp_price{ 0.0 };
     Timestamp open_time{};
     std::string client_order_id;
+    /// Strategy attribution carried by the entry order (empty for legacy
+    /// state files written before this field existed).
+    std::string attribution;
 };
 
 /// Current protective stops of one venue position.
@@ -245,6 +248,9 @@ class PaperVenue final : public IOrderPlacer, public IOrderTracker
     {
         std::string order_id;
         std::string client_order_id;
+        /// Strategy attribution copied from the OrderRequest; persisted with
+        /// the position so a restart does not lose it.
+        std::string attribution;
         Symbol symbol;
         Side side{ Side::Buy };
         OrderType type{ OrderType::Market };
@@ -285,6 +291,9 @@ class PaperVenue final : public IOrderPlacer, public IOrderTracker
         MarketType market_type{ MarketType::Cfd };
         Timestamp open_time{};
         std::string client_order_id;
+        /// Strategy attribution carried by the entry order. Empty for legacy
+        /// state files; callers fall back to client_order_id.
+        std::string attribution;
     };
 
     /// Fresh mark or nullopt when the provider is absent, the quote is
