@@ -126,9 +126,24 @@ Result<OrderResponse> PaperVenue::place(const OrderRequest &req)
     std::lock_guard<std::mutex> lock(m_mutex);
     ++m_seq;
     PendingOrder order;
-    order.order_id = (MarketType::Futures == req.market_type
-                          ? "paper-fut-" : "paper-cfd-")
-                     + std::to_string(m_seq);
+
+    // Reduce-only futures orders are exits. The client's history merge keys
+    // "is this leg a close" off the order-id prefix (paper_exit_*), exactly
+    // like the CFD venue's TP/SL rows; without the tag a strategy close is
+    // recorded as an ordinary fill and the round trip renders as open with
+    // no close time (2026-12-12 ETH history report).
+    std::string prefix;
+
+    if (MarketType::Futures == req.market_type)
+    {
+        prefix = req.reduce_only ? "paper_exit_fut-" : "paper-fut-";
+    }
+    else
+    {
+        prefix = "paper-cfd-";
+    }
+
+    order.order_id = prefix + std::to_string(m_seq);
     order.client_order_id = req.client_order_id;
     order.symbol = req.symbol;
     order.side = req.side;

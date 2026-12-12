@@ -704,6 +704,96 @@ void TestEngineController::mergedHistoryPairsLegs()
                        QStringLiteral("close_XAUUSD_Buy_1") },
                      { QStringLiteral("market_type"), QStringLiteral("cfd") },
                      { QStringLiteral("exchange_position_id"), QString() } },
+        // A pre-fix paper-futures close: the venue stamped it paper-fut-N, so
+        // there is no exit prefix — the merge must infer it from the side.
+        QJsonObject{ { QStringLiteral("order_id"),
+                       QStringLiteral("paper-fut-1") },
+                     { QStringLiteral("client_order_id"),
+                       QStringLiteral("sig-1") },
+                     { QStringLiteral("symbol"), QStringLiteral("ETH_USDT") },
+                     { QStringLiteral("side"), QStringLiteral("buy") },
+                     { QStringLiteral("quantity"), 10.0 },
+                     { QStringLiteral("price"), 3000.0 },
+                     { QStringLiteral("time_ms"), 3000 },
+                     { QStringLiteral("fees"), 0.01 },
+                     { QStringLiteral("pnl"), 0.0 },
+                     { QStringLiteral("status"), QStringLiteral("filled") },
+                     { QStringLiteral("strategy"),
+                       QStringLiteral("eth_momentum_scalper_ETH_USDT") },
+                     { QStringLiteral("market_type"), QStringLiteral("futures") },
+                     { QStringLiteral("exchange_position_id"),
+                       QStringLiteral("pp-10") } },
+        QJsonObject{ { QStringLiteral("order_id"),
+                       QStringLiteral("paper-fut-2") },
+                     { QStringLiteral("client_order_id"),
+                       QStringLiteral("sig-2") },
+                     { QStringLiteral("symbol"), QStringLiteral("ETH_USDT") },
+                     { QStringLiteral("side"), QStringLiteral("sell") },
+                     { QStringLiteral("quantity"), 10.0 },
+                     { QStringLiteral("price"), 3010.0 },
+                     { QStringLiteral("time_ms"), 4000 },
+                     { QStringLiteral("fees"), 0.01 },
+                     { QStringLiteral("pnl"), 1.0 },
+                     { QStringLiteral("status"), QStringLiteral("filled") },
+                     { QStringLiteral("strategy"),
+                       QStringLiteral("eth_momentum_scalper_ETH_USDT") },
+                     { QStringLiteral("market_type"), QStringLiteral("futures") },
+                     { QStringLiteral("exchange_position_id"),
+                       QStringLiteral("pp-10") } },
+        // A partial reduce-only close (4 of 10) must NOT close the round trip.
+        QJsonObject{ { QStringLiteral("order_id"),
+                       QStringLiteral("paper-fut-3") },
+                     { QStringLiteral("client_order_id"),
+                       QStringLiteral("sig-3") },
+                     { QStringLiteral("symbol"), QStringLiteral("ETH_USDT") },
+                     { QStringLiteral("side"), QStringLiteral("buy") },
+                     { QStringLiteral("quantity"), 10.0 },
+                     { QStringLiteral("price"), 3000.0 },
+                     { QStringLiteral("time_ms"), 10000 },
+                     { QStringLiteral("fees"), 0.01 },
+                     { QStringLiteral("pnl"), 0.0 },
+                     { QStringLiteral("status"), QStringLiteral("filled") },
+                     { QStringLiteral("strategy"),
+                       QStringLiteral("eth_momentum_scalper_ETH_USDT") },
+                     { QStringLiteral("market_type"), QStringLiteral("futures") },
+                     { QStringLiteral("exchange_position_id"),
+                       QStringLiteral("pp-11") } },
+        QJsonObject{ { QStringLiteral("order_id"),
+                       QStringLiteral("paper-fut-4") },
+                     { QStringLiteral("client_order_id"),
+                       QStringLiteral("sig-4") },
+                     { QStringLiteral("symbol"), QStringLiteral("ETH_USDT") },
+                     { QStringLiteral("side"), QStringLiteral("sell") },
+                     { QStringLiteral("quantity"), 4.0 },
+                     { QStringLiteral("price"), 3010.0 },
+                     { QStringLiteral("time_ms"), 20000 },
+                     { QStringLiteral("fees"), 0.004 },
+                     { QStringLiteral("pnl"), 0.4 },
+                     { QStringLiteral("status"), QStringLiteral("filled") },
+                     { QStringLiteral("strategy"),
+                       QStringLiteral("eth_momentum_scalper_ETH_USDT") },
+                     { QStringLiteral("market_type"), QStringLiteral("futures") },
+                     { QStringLiteral("exchange_position_id"),
+                       QStringLiteral("pp-11") } },
+        // A lone untagged close (entry outside the fetched window) is an
+        // orphan exit, not a phantom open trade.
+        QJsonObject{ { QStringLiteral("order_id"),
+                       QStringLiteral("paper-fut-5") },
+                     { QStringLiteral("client_order_id"),
+                       QStringLiteral("sig-5") },
+                     { QStringLiteral("symbol"), QStringLiteral("ETH_USDT") },
+                     { QStringLiteral("side"), QStringLiteral("sell") },
+                     { QStringLiteral("quantity"), 10.0 },
+                     { QStringLiteral("price"), 3000.0 },
+                     { QStringLiteral("time_ms"), 30000 },
+                     { QStringLiteral("fees"), 0.01 },
+                     { QStringLiteral("pnl"), 1.0 },
+                     { QStringLiteral("status"), QStringLiteral("filled") },
+                     { QStringLiteral("strategy"),
+                       QStringLiteral("eth_momentum_scalper_ETH_USDT") },
+                     { QStringLiteral("market_type"), QStringLiteral("futures") },
+                     { QStringLiteral("exchange_position_id"),
+                       QStringLiteral("pp-12") } },
     };
 
     QHash<QTcpSocket*, QByteArray> buffers;
@@ -775,7 +865,7 @@ void TestEngineController::mergedHistoryPairsLegs()
                                  == EngineController::ConnectionState::Ready,
                              5000);
     controller.fetchTradeHistory();
-    QTRY_VERIFY_WITH_TIMEOUT(controller.mergedTradeHistory().size() == 2, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.mergedTradeHistory().size() == 5, 5000);
 
     const QVariantList orders = controller.mergedTradeHistory();
     const QVariantMap paired = orders.at(0).toMap();
@@ -804,6 +894,45 @@ void TestEngineController::mergedHistoryPairsLegs()
     // The id-less legacy exit is its own single-leg order.
     const QVariantMap unpaired = orders.at(1).toMap();
     QCOMPARE(unpaired.value(QStringLiteral("legs")).toList().size(), 1);
+
+    // A lone untagged close (entry outside the window) is an orphan exit.
+    const QVariantMap orphan = orders.at(2).toMap();
+    QCOMPARE(orphan.value(QStringLiteral("key")).toString(),
+             QStringLiteral("pp-12"));
+    QCOMPARE(orphan.value(QStringLiteral("status")).toString(),
+             QStringLiteral("closed"));
+    QCOMPARE(orphan.value(QStringLiteral("exit_time_ms")).toLongLong(),
+             static_cast<qint64>(30000));
+
+    // A partial reduce-only close (4 of 10) stays open: the remaining six
+    // lots must not disappear behind a fabricated close time.
+    const QVariantMap partial = orders.at(3).toMap();
+    QCOMPARE(partial.value(QStringLiteral("key")).toString(),
+             QStringLiteral("pp-11"));
+    QCOMPARE(partial.value(QStringLiteral("status")).toString(),
+             QStringLiteral("open"));
+    QCOMPARE(partial.value(QStringLiteral("quantity")).toDouble(), 10.0);
+    const QVariantList partialLegs =
+        partial.value(QStringLiteral("legs")).toList();
+    QCOMPARE(partialLegs.at(1).toMap()
+                 .value(QStringLiteral("is_exit")).toBool(),
+             true);
+
+    // The unprefixed paper-futures full close is inferred from its side:
+    // status closed and a real close time, not an eternal "open" row.
+    const QVariantMap inferred = orders.at(4).toMap();
+    QCOMPARE(inferred.value(QStringLiteral("key")).toString(),
+             QStringLiteral("pp-10"));
+    QCOMPARE(inferred.value(QStringLiteral("status")).toString(),
+             QStringLiteral("closed"));
+    QCOMPARE(inferred.value(QStringLiteral("exit_time_ms")).toLongLong(),
+             static_cast<qint64>(4000));
+    QCOMPARE(inferred.value(QStringLiteral("pnl")).toDouble(), 1.0);
+    const QVariantList inferredLegs =
+        inferred.value(QStringLiteral("legs")).toList();
+    QCOMPARE(inferredLegs.at(1).toMap()
+                 .value(QStringLiteral("is_exit")).toBool(),
+             true);
 }
 
 

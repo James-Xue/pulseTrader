@@ -484,12 +484,16 @@ TEST_F(PaperFuturesVenueTest, LimitFillPaysTheMakerRate)
 
 TEST_F(PaperFuturesVenueTest, ReduceOnlyOrderClosesAndRealisesPnl)
 {
-    placeAndFill(marketOrder(Side::Buy));
+    const std::string entry_id = placeAndFill(marketOrder(Side::Buy));
+    // An ordinary entry keeps the paper-fut- id; only closes are tagged.
+    EXPECT_EQ(0u, entry_id.rfind("paper-fut-", 0));
     price = 3100.0;
 
     OrderRequest close = marketOrder(Side::Sell);
     close.reduce_only = true;
-    placeAndFill(close);
+    const std::string close_id = placeAndFill(close);
+    // The history merge relies on this prefix to show the close time.
+    EXPECT_EQ(0u, close_id.rfind("paper_exit_fut-", 0));
 
     const auto snapshot = venue.accountSnapshot();
     EXPECT_EQ(0u, venue.openPositionCount());

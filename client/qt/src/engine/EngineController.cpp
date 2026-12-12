@@ -794,6 +794,52 @@ QVariantList EngineController::mergedTradeHistory() const
                                 .toLongLong();
                   });
 
+        // Older paper-futures closes carry no exit prefix (the venue used to
+        // stamp every fill "paper-fut-N"), so infer the close from the side
+        // sequence inside the venue-position group: the first non-exit leg
+        // sets the direction and a later opposite-side leg is an exit.
+        // Same-side legs are scale-ins, not exits. New rows are tagged by the
+        // venue (paper_exit_fut-*); this keeps pre-fix history readable.
+        QString entrySide;
+        for (const QVariant& legValue : legs)
+        {
+            const QVariantMap leg = legValue.toMap();
+            if (!leg.value(QStringLiteral("is_exit")).toBool())
+            {
+                entrySide = leg.value(QStringLiteral("side")).toString();
+                break;
+            }
+        }
+        if (!entrySide.isEmpty())
+        {
+            for (int i = 0; i < legs.size(); ++i)
+            {
+                QVariantMap leg = legs[i].toMap();
+                if (!leg.value(QStringLiteral("is_exit")).toBool()
+                    && leg.value(QStringLiteral("side")).toString()
+                           != entrySide)
+                {
+                    leg[QStringLiteral("is_exit")] = true;
+                }
+                legs[i] = leg;
+            }
+        }
+
+        // A lone untagged leg with a realised result is an orphan close whose
+        // entry fell outside the fetched window/page (the recorder stamps pnl
+        // only on closing fills). Without this it renders as a phantom open
+        // trade in the close's direction.
+        if (1 == legs.size())
+        {
+            QVariantMap leg = legs.first().toMap();
+            if (!leg.value(QStringLiteral("is_exit")).toBool()
+                && 0.0 != leg.value(QStringLiteral("pnl")).toDouble())
+            {
+                leg[QStringLiteral("is_exit")] = true;
+                legs[0] = leg;
+            }
+        }
+
         QVariantMap entry;
         QVariantList exits;
         for (const QVariant& legValue : legs)
@@ -845,10 +891,33 @@ QVariantList EngineController::mergedTradeHistory() const
             }
         }
 
-        // An open round trip has no close row yet. Attach the running
-        // excursions from the positions poll so the history view can show
-        // them before the trade finishes.
-        if (exits.isEmpty())
+        // Quantity accounting: a partial reduce-only close is still an OPEN
+        // round trip. Flipping the status to closed on the first exit would
+        // hide the remaining lots (e.g. 4 of 10 closed) and fabricate a close
+        // time for exposure that is still live.
+        double entryQty = 0.0;
+        double exitQty = 0.0;
+        for (const QVariant& legValue : legs)
+        {
+            const QVariantMap leg = legValue.toMap();
+            const double qty =
+                leg.value(QStringLiteral("quantity")).toDouble();
+            if (leg.value(QStringLiteral("is_exit")).toBool())
+            {
+                exitQty += qty;
+            }
+            else
+            {
+                entryQty += qty;
+            }
+        }
+        const bool fullyClosed =
+            !exits.isEmpty() && exitQty + 1e-9 >= entryQty;
+
+        // An open round trip (no exit yet, or only a partial close) still
+        // needs the running excursions from the positions poll so the history
+        // view can show them before the trade finishes.
+        if (!fullyClosed)
         {
             for (const QVariant& posValue : m_positionsRaw)
             {
@@ -900,8 +969,7 @@ QVariantList EngineController::mergedTradeHistory() const
             order[QStringLiteral("mae_usd")] = maeUsd;
         }
         order[QStringLiteral("status")] =
-            exits.isEmpty() ? QStringLiteral("open")
-                            : QStringLiteral("closed");
+            fullyClosed ? QStringLiteral("closed") : QStringLiteral("open");
         order[QStringLiteral("strategy")] =
             entry.value(QStringLiteral("strategy"));
         // The entry leg carries the leverage the position was opened with;
@@ -910,7 +978,7 @@ QVariantList EngineController::mergedTradeHistory() const
             entry.value(QStringLiteral("leverage"));
         order[QStringLiteral("client_order_id")] =
             entry.value(QStringLiteral("client_order_id"));
-        order[QStringLiteral("sort_ms")] = exits.isEmpty() ? entryMs : exitMs;
+        order[QStringLiteral("sort_ms")] = fullyClosed ? exitMs : entryMs;
         // A fill from before the v2 schema has no venue id, so it cannot be
         // paired with its counterpart; the UI labels it instead of pretending
         // it is a complete round trip.
