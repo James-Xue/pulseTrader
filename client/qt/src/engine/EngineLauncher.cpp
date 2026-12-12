@@ -85,6 +85,70 @@ QString tomlString(const QString& value)
     return out;
 }
 
+/// Read the checked-in ETH pack — the canonical five-instance definition.
+/// Empty when the repository root is unknown or the file is missing; callers
+/// then use appendEthPackEmbedded().
+QString readEthPack(const QString& repoRoot)
+{
+    if (repoRoot.isEmpty())
+    {
+        return {};
+    }
+
+    QFile file(QDir(repoRoot).filePath(QStringLiteral("config/eth-pack.toml")));
+
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    {
+        return {};
+    }
+
+    return QString::fromUtf8(file.readAll());
+}
+
+/// Embedded copy of the config/eth-pack.toml instance blocks (keep the two in
+/// sync; the file additionally carries explanatory comments). Used by the
+/// standalone build and by Qt tests whose repository root is synthetic.
+/// Operator decisions pinned here: 200x cross, post-only, 10 contracts,
+/// family = "eth".
+void appendEthPackEmbedded(QTextStream& out)
+{
+    const auto appendInstance = [&out](const char* name,
+                                       const char* customParams)
+    {
+        out << "\n[[strategy.instances]]\n";
+        out << "name = \"" << name << "\"\n";
+        out << "symbol = \"ETH_USDT\"\n";
+        out << "market_type = \"futures\"\n";
+        out << "family = \"eth\"\n";
+        out << "leverage = 200\n";
+        out << "margin_mode = \"cross\"\n";
+        out << "order_type = \"post_only\"\n";
+        out << "order_quantity = 10\n";
+        out << "min_confidence = 0.6\n";
+        out << "enabled = true\n";
+        out << "poll_interval_ms = 500\n";
+
+        if (nullptr != customParams && '\0' != customParams[0])
+        {
+            out << customParams << "\n";
+        }
+    };
+
+    appendInstance("eth_momentum_scalper", "");
+    appendInstance("eth_mean_reversion_scalper", "");
+    appendInstance("eth_supertrend_scalper", "");
+    appendInstance(
+        "eth_scalper",
+        "custom_params = { eth_spike_filter_usd = 120, "
+        "eth_spike_filter_pct = 1.5, eth_spike_filter_atr = 3.0, "
+        "eth_atr_step = 0.05, eth_min_confidence_scale = 20.0 }");
+    appendInstance(
+        "eth_ema_resonance_scalper",
+        "custom_params = { res_ema_p1 = 7, res_ema_p2 = 14, "
+        "res_ema_p3 = 30, res_ema_p4 = 60, res_ema_p5 = 200, "
+        "res_conf_scale = 2.0 }");
+}
+
 /// Split "BTC_USDT, ETH_USDT" into a normalized watchlist for the engine's
 /// `watch_symbols`. Uppercase, deduplicated, capped at 12; falls back to the
 /// historical default when the profile has no valid entry.
@@ -570,51 +634,34 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
         out << "signal_aggregator_threshold = 0.7\n";
         out << "signal_cooldown_sec = 30\n";
 
-        const auto appendInstance = [&out](const char* name,
-                                           const char* customParams)
+        // Phase 1 (ETH separation): the five instance blocks live in the
+        // checked-in config/eth-pack.toml — the single source of truth for
+        // names, sizing, leverage and execution semantics. A missing file
+        // (standalone build, or the Qt tests that pass a synthetic repo root)
+        // falls back to the embedded copy; both shapes are pinned by
+        // tst_secretstore.
+        const QString pack = readEthPack(repoRoot);
+
+        if (!pack.trimmed().isEmpty())
         {
-            out << "\n[[strategy.instances]]\n";
-            out << "name = \"" << name << "\"\n";
-            out << "symbol = \"ETH_USDT\"\n";
-            out << "market_type = \"futures\"\n";
-            out << "leverage = 10\n";
-            out << "margin_mode = \"cross\"\n";
-            // Basic order unit (operator decision 2026-12-12): 10 contracts =
-            // 0.1 ETH. One contract (0.01 ETH) was too small to be meaningful.
-            out << "order_quantity = 10\n";
-            out << "min_confidence = 0.6\n";
-            out << "enabled = true\n";
-            out << "poll_interval_ms = 500\n";
+            out << "\n" << pack;
 
-            if (nullptr != customParams && '\0' != customParams[0])
+            if (!pack.endsWith(QLatin1Char('\n')))
             {
-                out << customParams << "\n";
+                out << "\n";
             }
-        };
-
-        appendInstance("momentum_scalper", "");
-        appendInstance("mean_reversion_scalper", "");
-        appendInstance("supertrend_scalper", "");
-        // The confidence scales are load-bearing: with the engine defaults the
-        // EMA-distance confidence never clears 0.6 and the strategy is muted
-        // (2026-08-23 finding). Keep the calibrated values.
-        appendInstance(
-            "eth_scalper",
-            "custom_params = { eth_spike_filter_usd = 120, "
-            "eth_spike_filter_pct = 1.5, eth_spike_filter_atr = 3.0, "
-            "eth_atr_step = 0.05, eth_min_confidence_scale = 20.0 }");
-        appendInstance(
-            "ema_resonance_scalper",
-            "custom_params = { res_ema_p1 = 7, res_ema_p2 = 14, "
-            "res_ema_p3 = 30, res_ema_p4 = 60, res_ema_p5 = 200, "
-            "res_conf_scale = 2.0 }");
+        }
+        else
+        {
+            appendEthPackEmbedded(out);
+        }
 
         // Envelope for the 10-contract unit (operator decision 2026-12-12):
         // 10 contracts = 0.1 ETH, i.e. ~146 USDT at $1460 and ~300 USDT at
         // $3000. The 600 USDT caps admit two concurrent 10-contract positions
         // up to roughly $3000 ETH; maxOpenPositions still bounds the book to
-        // two entries. Margin at 10x is ~15-30 USDT per entry inside the
-        // 100 USDT paper wallet.
+        // two entries. Leverage is 200x cross: margin is ~0.75-1.5 USDT per
+        // entry, while the cross account equity absorbs the drawdown.
         out << "\n[risk]\n";
         out << "maxPositionNotional = 600\n";
         out << "maxPositionNotionalFutures = 600\n";
@@ -622,7 +669,7 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
         out << "maxOpenPositions = 2\n";
         out << "maxDailyDrawdown = 0.5\n";
         out << "maxDrawdown = 0.5\n";
-        out << "max_leverage = 10\n";
+        out << "max_leverage = 200\n";
         out << "protective_exit_enabled = false\n";
         out << "maxOrdersPerSec = 5\n";
 
@@ -746,16 +793,17 @@ QString EngineLauncher::buildMonitorConfig(const QString& apiKey,
                                            const QString& network,
                                            const QString& proxy,
                                            int port,
-                                           const QString& runtimeDir)
+                                           const QString& runtimeDir,
+                                           const QString& repoRoot)
 {
     const bool testnet = QStringLiteral("testnet") == network;
 
     QString config;
     QTextStream out(&config);
 
-    out << "# Generated by the pulseTrader client (ETH live monitor).\n"
-        << "# Read-only real-account engine: signal-only, no GT/sim, no "
-           "auto-trading.\n\n";
+    out << "# Generated by the pulseTrader client (ETH live trading).\n"
+        << "# Real-account engine: the five ETH strategies trade with 200x\n"
+        << "# cross and post-only execution; no GT/sim, gold stack stopped.\n\n";
     out << "symbols = [\"ETH_USDT\"]\n";
     out << "watch_symbols = [\"ETH_USDT\"]\n";
     out << "active_market = \"futures\"\n\n";
@@ -777,28 +825,60 @@ QString EngineLauncher::buildMonitorConfig(const QString& apiKey,
         << "toConsole = true\n"
         << "toFile = false\n";
 
-    // One signal-only strategy satisfies the validator's "at least one
-    // strategy" rule. signal_only=true seeds auto_trade=0, so the real
-    // account is monitored and never traded by this engine.
+    // Real-account ETH trading engine (operator decision 2026-12-12): the
+    // five ETH strategies run against the live futures account with 200x
+    // cross and post-only execution. The gold GT/sim stack stays stopped in
+    // ETH mode, so this process is the only live engine on the account.
     out << "\n[strategy]\n"
-        << "signal_only = true\n"
+        << "signal_only = false\n"
         << "signal_aggregator_threshold = 0.7\n"
         << "signal_cooldown_sec = 30\n";
-    out << "\n[[strategy.instances]]\n"
-        << "name = \"momentum_scalper\"\n"
-        << "symbol = \"ETH_USDT\"\n"
-        << "market_type = \"futures\"\n"
-        << "leverage = 10\n"
-        << "margin_mode = \"cross\"\n"
-        // Signal-only, but keep the ETH pack's 10-contract basic unit so the
-        // monitor profile is a faithful preview of the real strategy set.
-        << "order_quantity = 10\n"
-        << "min_confidence = 0.6\n"
-        << "enabled = true\n"
-        << "poll_interval_ms = 500\n";
 
-    // Wire the futures feed/executor even though the strategy is signal-only:
-    // the LIVE account card and positions table read this stack.
+    const QString pack = readEthPack(repoRoot);
+
+    if (!pack.trimmed().isEmpty())
+    {
+        out << "\n" << pack;
+
+        if (!pack.endsWith(QLatin1Char('\n')))
+        {
+            out << "\n";
+        }
+    }
+    else
+    {
+        appendEthPackEmbedded(out);
+    }
+
+    // Real-account risk envelope (operator decision 2026-12-12): 200x cross,
+    // one 10-contract unit, at most two concurrent positions. Without this
+    // block the default max_leverage (10) would reject the 200x instance.
+    out << "\n[risk]\n"
+        << "maxPositionNotional = 600\n"
+        << "maxPositionNotionalFutures = 600\n"
+        << "maxSymbolNotional = 600\n"
+        << "maxOpenPositions = 2\n"
+        << "maxDailyDrawdown = 0.5\n"
+        << "maxDrawdown = 0.5\n"
+        << "max_leverage = 200\n"
+        << "maxOrdersPerSec = 5\n";
+
+    // Trade history: the live account card and the ETH history table read
+    // this DB. Only emitted when the repository root is known (the Qt tests
+    // pass a synthetic root and do not need a real DB path).
+    if (!repoRoot.isEmpty())
+    {
+        out << "\n[sqlite]\n"
+            << "enabled = true\n"
+            << "dbPath = \""
+            << tomlString(QDir(repoRoot).filePath(
+                   QStringLiteral("data/trades.db")))
+            << "\"\n"
+            << "record_signals = true\n";
+    }
+
+    // Wire the futures feed/executor: the LIVE account card, positions table
+    // and the order path all read this stack.
     out << "\n[execution]\n"
         << "markets = [\"futures\"]\n"
         << "\n[execution.symbols_by_market]\n"
@@ -846,6 +926,11 @@ bool EngineLauncher::startEthMonitor(const QString& apiKey,
     QDir().mkpath(runtimeDir);
     m_configPath = runtimeDir + QStringLiteral("/eth-monitor.toml");
 
+    // The repo root supplies config/eth-pack.toml and the live trades DB;
+    // without it the generated profile falls back to the embedded pack.
+    const QString repoRoot =
+        findRepoRoot(QCoreApplication::applicationFilePath());
+
     QFile configFile(m_configPath);
 
     if (!configFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
@@ -856,14 +941,11 @@ bool EngineLauncher::startEthMonitor(const QString& apiKey,
     }
 
     configFile.write(buildMonitorConfig(apiKey, apiSecret, network, proxy,
-                                        port, runtimeDir)
+                                        port, runtimeDir, repoRoot)
                          .toUtf8());
     configFile.close();
     QFile::setPermissions(m_configPath,
                           QFile::ReadOwner | QFile::WriteOwner);
-
-    const QString repoRoot =
-        findRepoRoot(QCoreApplication::applicationFilePath());
 
     m_process = new QProcess(this);
     m_process->setProgram(binary);

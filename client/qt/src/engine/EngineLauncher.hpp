@@ -95,22 +95,23 @@ public:
         const QString& market = QStringLiteral("cfd"),
         const QString& symbols = QStringLiteral("XAUUSD"));
 
-    /// Build the read-only LIVE monitor profile used by the ETH weekend mode:
-    /// the real futures account on the profile's credentials, one signal-only
-    /// ETH strategy (never auto-trades), [execution] futures wiring, and no
+    /// Build the real-account ETH trading profile used by the ETH mode: the
+    /// five ETH strategies auto-trade on the live futures account with 200x
+    /// cross and post-only execution, [execution] futures wiring, and no
     /// [gt]/[sim_account] — the gold stack stays stopped.
     [[nodiscard]] static QString buildMonitorConfig(
         const QString& apiKey, const QString& apiSecret,
         const QString& network, const QString& proxy,
-        int port, const QString& runtimeDir);
+        int port, const QString& runtimeDir,
+        const QString& repoRoot = QString());
 
-    /// Start the ETH LIVE monitor engine as an external process.
+    /// Start the ETH LIVE trading engine as an external process.
     ///
     /// The client's single in-process engine slot is occupied by the paper
-    /// engine, so the monitor always spawns the standalone `pulsetrader`
-    /// binary. It owns data/engine.lock and the control port (8081), exactly
-    /// like a normal live engine, but its generated profile has no strategies
-    /// that auto-trade and no gold team/sim stack.
+    /// engine, so this always spawns the standalone `pulsetrader` binary. It
+    /// owns data/engine.lock and the control port (8081), exactly like a
+    /// normal live engine, and trades the ETH pack against the real account
+    /// (2026-12-12 operator decision). The gold team/sim stack stays stopped.
     Q_INVOKABLE bool startEthMonitor(const QString& apiKey,
                                      const QString& apiSecret,
                                      const QString& network,

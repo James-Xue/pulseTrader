@@ -1,0 +1,93 @@
+# ETH strategy pack — canonical instance definitions (2026-12-12 separation).
+#
+# This file is the single source of truth for the five ETH strategy instances.
+# The client splices it verbatim into the generated ETH profile after the
+# [strategy] header (EngineLauncher::buildPaperConfig). Do not add XAU/CFD or
+# grandfathered BTC instances here — every line belongs to the ETH pack.
+#
+# Operator decisions (2026-12-12):
+#   1. 200x leverage, cross margin only (Gate ETH_USDT leverage_max = 200).
+#   2. Maker execution is mandatory: post-only limit orders, no taker
+#      fallback. Gate futures taker fees are 2.5x maker per side, so a taker
+#      entry round trip doubles the cost.
+#   3. Basic unit 10 contracts = 0.1 ETH; risk envelope 600 USDT notional
+#      and at most 2 concurrent positions.
+#   4. family = "eth" — AI deltas from this family never touch the gold/CFD
+#      family's atomics.
+#
+# Names must equal the class idPrefix and the runtime id is <name>_<symbol>.
+
+[[strategy.instances]]
+name = "eth_momentum_scalper"
+symbol = "ETH_USDT"
+market_type = "futures"
+family = "eth"
+leverage = 200
+margin_mode = "cross"
+order_type = "post_only"
+order_quantity = 10
+min_confidence = 0.6
+enabled = true
+poll_interval_ms = 500
+
+[[strategy.instances]]
+name = "eth_mean_reversion_scalper"
+symbol = "ETH_USDT"
+market_type = "futures"
+family = "eth"
+leverage = 200
+margin_mode = "cross"
+order_type = "post_only"
+order_quantity = 10
+min_confidence = 0.6
+enabled = true
+poll_interval_ms = 500
+
+[[strategy.instances]]
+name = "eth_supertrend_scalper"
+symbol = "ETH_USDT"
+market_type = "futures"
+family = "eth"
+leverage = 200
+margin_mode = "cross"
+order_type = "post_only"
+order_quantity = 10
+min_confidence = 0.6
+enabled = true
+poll_interval_ms = 500
+
+# ETH short signal source: EMA bearish cross only, three-way spike filter,
+# ATR-based take-profit hint. Every candle also publishes a Flat state signal
+# with trend_state/spike for the grid gate (is_state — never an exit intent).
+# The confidence scale is load-bearing: with the engine default the EMA
+# distance never clears 0.6 and the strategy is muted (2026-08-23 finding).
+[[strategy.instances]]
+name = "eth_scalper"
+symbol = "ETH_USDT"
+market_type = "futures"
+family = "eth"
+leverage = 200
+margin_mode = "cross"
+order_type = "post_only"
+order_quantity = 10
+min_confidence = 0.6
+enabled = true
+poll_interval_ms = 500
+custom_params = { eth_spike_filter_usd = 120, eth_spike_filter_pct = 1.5, eth_spike_filter_atr = 3.0, eth_atr_step = 0.05, eth_min_confidence_scale = 20.0 }
+
+# Five-period EMA full-alignment resonance (7/14/30/60/200). Transition
+# triggered, not per-candle. res_conf_scale 2.0 makes a typical alignment
+# clear the 0.6 gate (2026-08-23 calibration).
+[[strategy.instances]]
+name = "eth_ema_resonance_scalper"
+symbol = "ETH_USDT"
+market_type = "futures"
+family = "eth"
+leverage = 200
+margin_mode = "cross"
+order_type = "post_only"
+order_quantity = 10
+min_confidence = 0.6
+enabled = true
+poll_interval_ms = 500
+custom_params = { res_ema_p1 = 7, res_ema_p2 = 14, res_ema_p3 = 30, res_ema_p4 = 60, res_ema_p5 = 200, res_conf_scale = 2.0 }

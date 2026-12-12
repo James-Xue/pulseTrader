@@ -27,7 +27,7 @@ private slots:
     void configEmbedsGtRuntime();
     void paperConfigIsCredentialFree();
     void paperConfigEthFuturesProfile();
-    void monitorConfigIsSignalOnly();
+    void monitorConfigTradesEthPack();
 
 private:
     static QJsonObject samplePayload();
@@ -318,11 +318,32 @@ void TestSecretStore::paperConfigEthFuturesProfile()
     QCOMPARE(static_cast<int>(
                  config.count(QStringLiteral("market_type = \"futures\""))),
              5);
+    // Phase 0 identity split: every ETH instance uses its eth_* name.
     QVERIFY(config.contains(QStringLiteral("name = \"eth_scalper\"")));
     QVERIFY(config.contains(
-        QStringLiteral("name = \"ema_resonance_scalper\"")));
+        QStringLiteral("name = \"eth_ema_resonance_scalper\"")));
+    QVERIFY(config.contains(
+        QStringLiteral("name = \"eth_momentum_scalper\"")));
+    QVERIFY(config.contains(
+        QStringLiteral("name = \"eth_mean_reversion_scalper\"")));
+    QVERIFY(config.contains(
+        QStringLiteral("name = \"eth_supertrend_scalper\"")));
     QVERIFY(config.contains(
         QStringLiteral("eth_min_confidence_scale = 20.0")));
+
+    // Operator decisions 2026-12-12: 200x cross leverage and mandatory
+    // post-only maker execution on every ETH instance (no taker fallback).
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("\nleverage = 200"))),
+             5);
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("order_type = \"post_only\""))),
+             5);
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("family = \"eth\""))),
+             5);
+    QVERIFY(config.contains(QStringLiteral("max_leverage = 200")));
+    QVERIFY(config.contains(QStringLiteral("margin_mode = \"cross\"")));
 
     // Conservative risk envelope and venue economics.
     QVERIFY(config.contains(
@@ -350,11 +371,12 @@ void TestSecretStore::paperConfigEthFuturesProfile()
     QVERIFY(!config.contains(QStringLiteral("[sim_account]")));
 }
 
-void TestSecretStore::monitorConfigIsSignalOnly()
+void TestSecretStore::monitorConfigTradesEthPack()
 {
-    // The ETH LIVE monitor is a real-account engine: it must never auto-trade
-    // and must never carry the gold GT/sim stack. One signal-only strategy
-    // satisfies the validator and wires the futures account for the LIVE card.
+    // The ETH LIVE engine trades the five-strategy pack against the real
+    // account (operator decision 2026-12-12): 200x cross, post-only, 10
+    // contracts. It must never carry the gold GT/sim stack, and its risk
+    // envelope must admit 200x.
     const QString config = EngineLauncher::buildMonitorConfig(
         QStringLiteral("key-123"), QStringLiteral("secret-456"),
         QStringLiteral("mainnet"), QStringLiteral("http://127.0.0.1:7897"),
@@ -365,10 +387,18 @@ void TestSecretStore::monitorConfigIsSignalOnly()
     QVERIFY(config.contains(QStringLiteral("testnet = false")));
     QVERIFY(config.contains(QStringLiteral("apiKey = \"key-123\"")));
     QVERIFY(config.contains(QStringLiteral("apiSecret = \"secret-456\"")));
-    QVERIFY(config.contains(QStringLiteral("signal_only = true")));
+    QVERIFY(config.contains(QStringLiteral("signal_only = false")));
     QCOMPARE(static_cast<int>(
                  config.count(QStringLiteral("[[strategy.instances]]"))),
-             1);
+             5);
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("\nleverage = 200"))),
+             5);
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("order_type = \"post_only\""))),
+             5);
+    QVERIFY(config.contains(QStringLiteral("max_leverage = 200")));
+    QVERIFY(config.contains(QStringLiteral("maxOpenPositions = 2")));
     QVERIFY(config.contains(QStringLiteral("markets = [\"futures\"]")));
     QVERIFY(config.contains(QStringLiteral("port = 8081")));
     QVERIFY(config.contains(
