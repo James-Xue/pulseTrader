@@ -857,64 +857,64 @@ ColumnLayout {
                     SelectableText {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 150
-                        text: model.member === undefined ? "" : model.member
+                        text: modelData.member === undefined ? "" : modelData.member
                         color: Style.text
                         font.pixelSize: Style.fontSizeSmall
                         elide: Text.ElideRight
                     }
                     SelectableText {
                         Layout.preferredWidth: 84
-                        text: root.ethStatus(model)
-                        color: model.running ? Style.upColor : Style.secondaryText
+                        text: root.ethStatus(modelData)
+                        color: modelData.running ? Style.upColor : Style.secondaryText
                         font.pixelSize: Style.fontSizeSmall
                     }
                     SelectableText {
                         Layout.preferredWidth: 60
-                        text: Format.qty(Number(model.trades || 0))
+                        text: Format.qty(Number(modelData.trades || 0))
                         color: Style.text
                         font.pixelSize: Style.fontSizeSmall
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
                         Layout.preferredWidth: 64
-                        text: (Number(model.win_rate || 0) * 100).toFixed(1) + "%"
+                        text: (Number(modelData.win_rate || 0) * 100).toFixed(1) + "%"
                         color: Style.text
                         font.pixelSize: Style.fontSizeSmall
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
                         Layout.preferredWidth: 90
-                        text: Format.signed(Number(model.net_pnl || 0))
-                        color: Number(model.net_pnl || 0) >= 0
+                        text: Format.signed(Number(modelData.net_pnl || 0))
+                        color: Number(modelData.net_pnl || 0) >= 0
                                ? Style.upColor : Style.downColor
                         font.pixelSize: Style.fontSizeSmall
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
                         Layout.preferredWidth: 70
-                        text: Format.money(Number(model.fees || 0))
+                        text: Format.money(Number(modelData.fees || 0))
                         color: Style.text
                         font.pixelSize: Style.fontSizeSmall
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
                         Layout.preferredWidth: 50
-                        text: Format.qty(Number(model.open_positions || 0))
+                        text: Format.qty(Number(modelData.open_positions || 0))
                         color: Style.text
                         font.pixelSize: Style.fontSizeSmall
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
                         Layout.preferredWidth: 100
-                        text: Format.money(Number(model.notional || 0))
+                        text: Format.money(Number(modelData.notional || 0))
                         color: Style.text
                         font.pixelSize: Style.fontSizeSmall
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
                         Layout.preferredWidth: 90
-                        text: Format.signed(Number(model.unrealized_pnl || 0))
-                        color: Number(model.unrealized_pnl || 0) >= 0
+                        text: Format.signed(Number(modelData.unrealized_pnl || 0))
+                        color: Number(modelData.unrealized_pnl || 0) >= 0
                                ? Style.upColor : Style.downColor
                         font.pixelSize: Style.fontSizeSmall
                         horizontalAlignment: Text.AlignRight
