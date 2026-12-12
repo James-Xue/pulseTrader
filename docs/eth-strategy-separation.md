@@ -1,9 +1,13 @@
 # ETH Strategy Pack — Separation Design
 
-> Status: **approved** (2026-12-12); operator decisions recorded in §7. Phase 0
-> implementation has not started yet. This document is the source of truth for
-> how the ETH strategy family is separated from the existing XAUUSD/CFD
-> strategy surface.
+> Status: **implemented** (2026-12-12); operator decisions recorded in §7.
+> Phase 0 (identity), Phase 1 (config isolation / atomic_params / post-only)
+> and Phase 2 (family-scoped AI, unit-aware bounds, configurable grid gate,
+> state/exit split) are in the tree and green. Phase 3's live path is enabled:
+> ETH mode's 8081 real-account engine trades the pack. The remaining Phase 3
+> items are the maker fill model in the backtester and the 1R sizing study.
+> This document is the source of truth for how the ETH strategy family is
+> separated from the existing XAUUSD/CFD strategy surface.
 >
 > Operator decision: ETH strategies are initially modelled on the CFD
 > strategies, but will be optimised independently for ETH market conditions.
@@ -147,12 +151,21 @@ paper ledger or document the id mapping; do not rewrite the trade DB.
    `maxOpenPositions = 2`). **Maker (post-only) execution is mandatory**
    (operator decision 2026-12-12): Gate futures fees are 0.02% maker vs
    0.05% taker per side, so a taker round trip costs 2.5x the maker round
-   trip. ETH instances must be `maker_first` with a maker timeout; market
-   orders are reserved for catastrophe/forced exits (venue stop, risk
-   flatten). The current paper profile omits `order_type`, so Phase 1 must
-   set `maker_first`; a maker fill model in the backtester is a promotion
-   prerequisite. Every fee is rounded **UP** to 0.0001 USDT (never floor)
-   in the shared `fill_math` and the client displays four decimals.
+   trip. ETH instances use `order_type = "post_only"` — strict maker, no
+   taker fallback: a signal that cannot rest at the touch is dropped rather
+   than converted into a taker order. Market orders are reserved for
+   catastrophe/forced exits (venue stop, risk flatten). The current paper
+   profile omits `order_type`, so Phase 1 sets `post_only`; a maker fill
+   model in the backtester is a promotion prerequisite. Every fee is rounded
+   **UP** to 0.0001 USDT (never floor) in the shared `fill_math` and the
+   client displays four decimals.
+
+   **Leverage and margin (operator decision 2026-12-12):** every ETH
+   instance runs **200x, cross margin only** — Gate ETH_USDT advertises
+   `leverage_max = 200`, and the client's leverage endpoint always selects
+   cross (`leverage=0&cross_leverage_limit=200`). Isolated margin is not
+   used: isolated positions are liquidated too easily. `risk.max_leverage`
+   must therefore be 200 in the ETH profiles.
 5. **Separate risk/ledger.** The ETH paper profile already has its own
    ledger/lock/DB/port; keep the gold `[risk]` block untouched. A future live
    ETH profile carries its own risk envelope and capital.
@@ -223,6 +236,11 @@ paper ledger or document the id mapping; do not rewrite the trade DB.
 Every phase is independently shippable and must leave the gold side
 byte-identical.
 
+**Implementation status (2026-12-12):** Phase 0, Phase 1 and Phase 2 are
+shipped in the working tree. Phase 3 is partially shipped — live ETH execution
+is enabled through the ETH mode's 8081 engine; the maker fill model in the
+backtester and the 1R study remain open.
+
 ### Phase 0 — Identity and source of truth (smallest change)
 
 - Add the `eth_*` thin classes (className/idPrefix only) and register them.
@@ -257,8 +275,11 @@ byte-identical.
   shared framework stays frozen.
 - Backtest campaign across 1m/5m/15m/1h (maker + taker, 2026-08-01+, small
   grid, OOS) and a paper run with per-strategy attribution.
-- A future live ETH profile/process with its own capital, 1R sizing, exit
-  authority and risk book; the gold live stack is untouched.
+- Live ETH execution (2026-12-12 operator decision): ETH mode's 8081
+  real-account engine trades the five-instance pack directly — 200x cross,
+  post-only, its own risk envelope and the live trades DB — while the gold
+  GT/sim stack stays stopped. 1R sizing remains the next refinement once the
+  backtest campaign fixes the stop policy.
 - Result: ETH is a separately owned product line.
 
 ## 5. Regression gates (required on every ETH change)
@@ -305,18 +326,19 @@ approved shared-framework change.
    grandfather clause authorize new non-ETH uses of the `eth_` prefix.
 2. **ETH live capital, 1R sizing and exit authority** — provisional default
    (finalize at Phase 3 with concrete numbers): ETH live is a separate
-   profile/process with its own risk envelope and dedicated capital; sizing
-   starts at 10 contracts (0.1 ETH) and moves to a 1R rule (risk budget ÷
-   stop distance) once the backtest campaign fixes the stop policy; exits are
-   owned by the ETH strategy signals plus the engine's L7 protective exits,
-   exactly like BTC futures — never by GT/gold. The gold live stack and its
-   capital stay untouched.
+   profile/process with its own risk envelope and dedicated capital, running
+   200x **cross** margin (operator decision 2026-12-12); sizing starts at 10
+   contracts (0.1 ETH) and moves to a 1R rule (risk budget ÷ stop distance)
+   once the backtest campaign fixes the stop policy; exits are owned by the
+   ETH strategy signals plus the engine's L7 protective exits, exactly like
+   BTC futures — never by GT/gold. The gold live stack and its capital stay
+   untouched.
 3. **Maker vs taker** — **maker (post-only) is mandatory.** Gate futures
    maker 0.02% vs taker 0.05% per side means a taker round trip costs 2.5x
-   the maker round trip. The pack must not run taker by default; taker is
-   reserved for catastrophe/forced exits. The paper venue must be configured
-   `maker_first`, and the backtester needs a maker fill model before any
-   maker-first hypothesis is promoted.
+   the maker round trip. ETH instances use `order_type = "post_only"` with
+   **no taker fallback**: a signal that cannot rest at the touch is dropped.
+   Taker is reserved for catastrophe/forced exits. The backtester needs a
+   maker fill model before any maker-first hypothesis is promoted.
 4. **ETH timeframe** — evaluate **1m, 5m, 15m and 1h** in the backtest
    campaign. The pack may carry per-timeframe instances; promotion requires
    positive net edge after maker fees on an out-of-sample split, and no

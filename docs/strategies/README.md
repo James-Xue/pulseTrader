@@ -13,6 +13,15 @@
 | **EmaResonanceScalper** | Five-period resonance | Kline close price | Very low | ~201 kline bars | Strong one-directional trend |
 | **GoldTrader** (L7, exit-only) | Dynamic stop ladder | Ticker + 1m klines | n/a (no entry) | ~period+1 bars for SuperTrend | XAUUSD CFD |
 
+> **ETH pack (2026-12-12):** ETH strategies are separated into their own pack
+> under `eth_*` names, with an independent config
+> (`config/eth-pack.toml`), 200x cross margin and post-only execution. See
+> [eth-strategy-pack.md](eth-strategy-pack.md) and the per-strategy rules:
+> [momentum](eth-momentum-scalper.md),
+> [mean reversion](eth-mean-reversion-scalper.md),
+> [SuperTrend](eth-supertrend-scalper.md),
+> [EMA resonance](eth-ema-resonance-scalper.md).
+
 ---
 
 ## Pros and Cons Comparison
