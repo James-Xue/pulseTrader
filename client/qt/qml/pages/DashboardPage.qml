@@ -622,8 +622,10 @@ Flickable {
                                 font.pixelSize: Style.fontSizeSmall
                             }
                             SelectableText {
-                                Layout.preferredWidth: 70
-                                text: qsTr("Qty")
+                                Layout.preferredWidth: 110
+                                text: positionsCard.market === "futures"
+                                      ? qsTr("Qty (contracts)")
+                                      : qsTr("Qty (lots)")
                                 color: Style.secondaryText
                                 font.pixelSize: Style.fontSizeSmall
                                 horizontalAlignment: Text.AlignRight
@@ -692,9 +694,10 @@ Flickable {
                                     font.pixelSize: Style.fontSizeSmall
                                 }
                                 SelectableText {
-                                    Layout.preferredWidth: 70
-                                    // Formatted, not raw: a legacy fractional
-                                    // contract count printed 14 decimals.
+                                    Layout.preferredWidth: 110
+                                    // Contract count, formatted (a legacy
+                                    // fractional position printed 14 decimals).
+                                    // The header spells out the unit.
                                     text: model.quantity === undefined
                                           ? "" : Format.qty(model.quantity, 4)
                                     color: Style.text

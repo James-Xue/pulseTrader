@@ -637,8 +637,13 @@
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="626" />
-        <source>Qty</source>
-        <translation>数量</translation>
+        <source>Qty (contracts)</source>
+        <translation>数量（张）</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="626" />
+        <source>Qty (lots)</source>
+        <translation>数量（手）</translation>
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="633" />
@@ -2383,6 +2388,16 @@
         <translation>数量</translation>
     </message>
     <message>
+        <location filename="../qml/components/PositionDetailDialog.qml" line="59" />
+        <source>Quantity (contracts)</source>
+        <translation>数量（张）</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/PositionDetailDialog.qml" line="59" />
+        <source>Quantity (lots)</source>
+        <translation>数量（手）</translation>
+    </message>
+    <message>
         <location filename="../qml/components/PositionDetailDialog.qml" line="61" />
         <source>Notional</source>
         <translation>名义价值</translation>
@@ -2533,6 +2548,16 @@
         <location filename="../qml/pages/PositionsPage.qml" line="167" />
         <source>Qty</source>
         <translation>数量</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/PositionsPage.qml" line="167" />
+        <source>Qty (contracts)</source>
+        <translation>数量（张）</translation>
+    </message>
+    <message>
+        <location filename="../qml/pages/PositionsPage.qml" line="167" />
+        <source>Qty (lots)</source>
+        <translation>数量（手）</translation>
     </message>
     <message>
         <location filename="../qml/pages/PositionsPage.qml" line="168" />
@@ -4697,6 +4722,13 @@
         <location filename="../src/security/SecretStore.cpp" line="396" />
         <source>vault is corrupt</source>
         <translation>档案库已损坏</translation>
+    </message>
+</context>
+<context>
+    <name>EngineController</name>
+    <message>
+        <source>Unattributed</source>
+        <translation>未归因</translation>
     </message>
 </context>
 </TS>

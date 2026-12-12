@@ -299,10 +299,21 @@ void TestEngineController::strategyLabelFormatting()
                  QString(), QStringLiteral("sim_mirror:XAUUSD_Buy_2")),
              EngineController::tr("SIM mirror"));
 
-    // 5. Engine strategies and empty/manual positions.
+    // 5. Engine strategies: the symbol suffix is display-only and trimmed.
     QCOMPARE(controller.strategyLabel(
                  QString(), QStringLiteral("momentum_scalper_BTC_USDT")),
-             QStringLiteral("momentum_scalper_BTC_USDT"));
+             QStringLiteral("momentum_scalper"));
+    QCOMPARE(controller.strategyLabel(
+                 QStringLiteral("eth_ema_resonance_scalper_ETH_USDT"),
+                 QString()),
+             QStringLiteral("eth_ema_resonance_scalper"));
+    QCOMPARE(controller.strategyLabel(
+                 QString(), QStringLiteral("iron_trader_BTC_USDT")),
+             QStringLiteral("iron_trader"));
+    // A legacy order-id tag is not a strategy name.
+    QCOMPARE(controller.strategyLabel(
+                 QString(), QStringLiteral("signalag-mxk1vl4j-1")),
+             EngineController::tr("Unattributed"));
     QCOMPARE(controller.strategyLabel(QString(), QString()), QStringLiteral("—"));
 
     // 6. Whitespace-only values are treated as empty, not as a tag.

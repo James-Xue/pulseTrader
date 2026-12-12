@@ -164,7 +164,14 @@ ColumnLayout {
 
                 SelectableText { text: qsTr("Symbol"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.16) }
                 SelectableText { text: qsTr("Side"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.07) }
-                SelectableText { text: qsTr("Qty"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.11) }
+                SelectableText {
+                    text: root.marketIndex === 2 ? qsTr("Qty (lots)")
+                        : root.marketIndex === 3 ? qsTr("Qty (contracts)")
+                        : qsTr("Qty")
+                    color: Style.labelText
+                    font.pixelSize: 11
+                    Layout.preferredWidth: root.columnWidth(0.14)
+                }
                 SelectableText { text: qsTr("Entry"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.12) }
                 SelectableText { text: qsTr("uPnL"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.13) }
                 SelectableText { text: qsTr("Lev"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.07) }

@@ -56,7 +56,10 @@ Dialog {
               value: root.textOf(p.strategy_id) },
             { label: qsTr("Origin"),
               value: root.textOf(p.origin) },
-            { label: qsTr("Quantity"),
+            { label: "futures" === p.market_type
+                     ? qsTr("Quantity (contracts)")
+                     : ("cfd" === p.market_type
+                        ? qsTr("Quantity (lots)") : qsTr("Quantity")),
               value: Format.qty(p.quantity) },
             { label: qsTr("Notional"),
               value: Format.money(p.notional_value) },

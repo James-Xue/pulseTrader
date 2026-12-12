@@ -125,6 +125,9 @@ inline void to_json(nlohmann::json &j, const Position &p)
     j["market_type"] = (MarketType::Futures == p.market_type)   ? "futures"
                      : (MarketType::Cfd == p.market_type) ? "cfd"
                                                           : "spot";
+    // Contract multiplier: qty is in contracts for futures, so the base-asset
+    // quantity (and therefore the display) is qty * quanto_multiplier.
+    j["quanto_multiplier"] = p.quanto_multiplier;
     j["leverage"] = p.leverage;
     j["margin_mode"] = (MarginMode::Cross == p.margin_mode) ? "cross" : "isolated";
     j["margin_used"] = p.margin_used;

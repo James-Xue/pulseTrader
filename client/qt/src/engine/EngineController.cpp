@@ -1,5 +1,7 @@
 #include "engine/EngineController.hpp"
 
+#include <QRegularExpression>
+
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
@@ -1136,9 +1138,15 @@ QString EngineController::strategyLabel(const QString& attribution,
         return tr("Unattributed");
     }
 
-    // 5. Engine strategies (e.g. "momentum_scalper_BTC_USDT") and anything
-    //    else: the tag is already the name.
-    return tag;
+    // 5. Engine strategies: strip the symbol suffix for display
+    //    ("eth_momentum_scalper_ETH_USDT" -> "eth_momentum_scalper"). The
+    //    symbol is uppercase, so a lowercase name suffix (e.g. "_v2") is
+    //    never eaten.
+    static const QRegularExpression symbolSuffix(
+        QStringLiteral("_[A-Z0-9]+(?:_[A-Z0-9]+)?$"));
+    QString label = tag;
+    label.remove(symbolSuffix);
+    return label.isEmpty() ? tag : label;
 }
 
 void EngineController::setHistoryDate(const QString& day)
