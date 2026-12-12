@@ -53,7 +53,7 @@ old strategies do not emit Flat and their behavior is unchanged; 1003→1016 tes
 | `--no-api` / `--no-cache` | use only local stock / do not write back to sqlite |
 | `--db PATH` | kline_bars database (default `data/trades.db`) |
 | `--json PATH` | full JSON report (data sources, signals, trades, equity curve, params) |
-| `--fee-rate R` | <0 no fees; 0 market default (futures 0.0005 = 0.05% taker); >0 explicit |
+| `--fee-rate R` | <0 no fees; 0 market default (futures 0.0005 = 0.05% taker); >0 explicit. Every computed fee is rounded **UP** to 0.0001 USDT (operator ceiling rule, never floor), shared with the paper venue via `core/fill_math.hpp` |
 | `--close-mode` | `flip` (default, an opposite signal closes the old and opens the new) / `independent` (positions coexist) |
 
 ### Inert parameters (injected but not consumed by the M33 fill model)

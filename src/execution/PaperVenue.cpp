@@ -1,4 +1,5 @@
-// paper_venue.cpp — In-process simulated exchange for paper trading (P2: CFD).
+// paper_venue.cpp — In-process simulated exchange for paper trading
+// (CFD + USDT-M futures; spot is not modelled).
 //
 // See PaperVenue.hpp for the two load-bearing invariants. Every monetary
 // operation delegates to core/fill_math.hpp so the venue and the offline
@@ -44,14 +45,16 @@ PaperVenue::PaperVenue(const PaperConfig &cfg, std::vector<Symbol> symbols,
 
 Result<OrderResponse> PaperVenue::place(const OrderRequest &req)
 {
-    // 1. Scope + configuration gates. A symbol without a configured contract
-    //    size is rejected rather than defaulted: a 100x quanto error would
-    //    corrupt every notional and PnL number downstream.
-    if (MarketType::Cfd != req.market_type)
+    // 1. Scope + configuration gates. CFD and USDT-M futures are simulated;
+    //    spot is not (no venue model yet). A symbol without a configured
+    //    contract size is rejected rather than defaulted: a 100x quanto error
+    //    would corrupt every notional and PnL number downstream.
+    if (MarketType::Cfd != req.market_type
+        && MarketType::Futures != req.market_type)
     {
         return PulseError{ ErrorCode::InvalidOrder,
-                           std::string{"paper venue: only CFD orders are "
-                                       "simulated in P2 (got market_type "}
+                           std::string{"paper venue: only CFD and futures "
+                                       "orders are simulated (got market_type "}
                                + toString(req.market_type) + ")" };
     }
     if (0 == m_cfg.contract_volume.count(req.symbol))
@@ -72,7 +75,7 @@ Result<OrderResponse> PaperVenue::place(const OrderRequest &req)
     double price = req.price;
     if (OrderType::Market == req.type)
     {
-        const auto mark = freshMark(req.symbol, MarketType::Cfd, now_ms);
+        const auto mark = freshMark(req.symbol, req.market_type, now_ms);
         if (!mark.has_value())
         {
             return PulseError{ ErrorCode::InvalidOrder,
@@ -89,18 +92,32 @@ Result<OrderResponse> PaperVenue::place(const OrderRequest &req)
 
     // 3. Affordability. The ledger is the venue's authoritative cash; the
     //    engine's M22 gate runs the same arithmetic against freeMargin().
+    //    Reduce-only orders release margin instead of taking it, so they are
+    //    never blocked here; any fee is charged by the closing fill.
+    const PaperLeg leg = legFor(req.market_type);
     const double quanto = quantoFor(req.symbol);
     const double leverage = std::max(req.leverage, 1.0);
     const double notional = req.quantity * quanto * price;
     const double margin = core::fill_math::requiredMargin(notional, leverage);
-    const double fee = commissionFor(req.side, req.quantity);
-    if (!m_account.canAfford(PaperLeg::Cfd, margin + fee))
+
+    PendingOrder fee_probe;
+    fee_probe.symbol = req.symbol;
+    fee_probe.side = req.side;
+    fee_probe.type = req.type;
+    fee_probe.market_type = req.market_type;
+    fee_probe.requested_qty = req.quantity;
+    fee_probe.quanto = quanto;
+    const double fee = feeFor(fee_probe, price);
+
+    if (!req.reduce_only && !m_account.canAfford(leg, margin + fee))
     {
         return PulseError{ ErrorCode::InsufficientFreeMargin,
                            "paper venue: insufficient margin (need "
                                + std::to_string(margin + fee) + ", free "
-                               + std::to_string(m_account.snapshot().cfd
-                                                    .cash_usdt)
+                               + std::to_string(
+                                     (PaperLeg::Futures == leg)
+                                         ? m_account.snapshot().futures.cash_usdt
+                                         : m_account.snapshot().cfd.cash_usdt)
                                + ")" };
     }
 
@@ -109,7 +126,9 @@ Result<OrderResponse> PaperVenue::place(const OrderRequest &req)
     std::lock_guard<std::mutex> lock(m_mutex);
     ++m_seq;
     PendingOrder order;
-    order.order_id = "paper-cfd-" + std::to_string(m_seq);
+    order.order_id = (MarketType::Futures == req.market_type
+                          ? "paper-fut-" : "paper-cfd-")
+                     + std::to_string(m_seq);
     order.client_order_id = req.client_order_id;
     order.symbol = req.symbol;
     order.side = req.side;
@@ -121,6 +140,8 @@ Result<OrderResponse> PaperVenue::place(const OrderRequest &req)
     order.quanto = quanto;
     order.sl_price = req.sl_price.value_or(0.0);
     order.tp_price = req.tp_price.value_or(0.0);
+    order.market_type = req.market_type;
+    order.reduce_only = req.reduce_only;
     order.status = OrderStatus::Open;
     order.submit_time = std::chrono::system_clock::now();
     order.last_update_time = order.submit_time;
@@ -263,7 +284,7 @@ Result<OrderStatus> PaperVenue::pollOrderStatus(const std::string &order_id)
         else
         {
             // A resting order fills only when the mark crosses its price.
-            const auto mark = freshMarkLocked(order.symbol, MarketType::Cfd, now_ms);
+            const auto mark = freshMarkLocked(order.symbol, order.market_type, now_ms);
             bool crossed = false;
             if (mark.has_value())
             {
@@ -299,9 +320,37 @@ Result<OrderStatus> PaperVenue::pollOrderStatus(const std::string &order_id)
     return status;
 }
 
-void PaperVenue::reconcileAll() {}
+void PaperVenue::reconcileAll()
+{
+    // The tracker contract: poll every non-terminal order once. The venue has
+    // no WS channel, so this is the safety net that fills market orders when
+    // the placement path did not poll immediately.
+    std::vector<std::string> pending;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (const auto &entry : m_orders)
+        {
+            if (!entry.second.terminal)
+            {
+                pending.push_back(entry.first);
+            }
+        }
+    }
 
-void PaperVenue::reconcileAll(std::mutex & /*rest_mutex*/) {}
+    // Poll outside the lock: a terminal fill invokes the completion callback,
+    // which may re-enter order-flow state and must not run under m_mutex.
+    for (const auto &order_id : pending)
+    {
+        (void)pollOrderStatus(order_id);
+    }
+}
+
+void PaperVenue::reconcileAll(std::mutex & /*rest_mutex*/)
+{
+    // There is no REST traffic to serialize for an in-process venue; the
+    // per-order lock in reconcileAll() is the only concurrency guard needed.
+    reconcileAll();
+}
 
 std::vector<OrderSnapshot> PaperVenue::activeOrders() const
 {
@@ -435,10 +484,31 @@ double PaperVenue::quantoFor(const Symbol &symbol) const
 
 double PaperVenue::commissionFor(Side side, double lots) const
 {
-    // Gate TradFi charges the commission on the BUY leg only.
-    return (Side::Buy == side)
+    // Gate TradFi charges the commission on the BUY leg only. Fees follow the
+    // operator's ceiling rule (0.0001 USDT quantum, never rounded down).
+    const double commission = (Side::Buy == side)
         ? m_cfg.cfd_commission_usdt_per_lot * lots
         : 0.0;
+    return core::fill_math::ceilFee(commission);
+}
+
+double PaperVenue::feeFor(const PendingOrder &order,
+                          double fill_price) const
+{
+    if (MarketType::Cfd == order.market_type)
+    {
+        return commissionFor(order.side, order.requested_qty);
+    }
+
+    // Futures fee base is the notional. Market orders cross the spread
+    // (taker); resting limit-style orders are maker. The engine emits
+    // PostOnly on its maker-first path, so those pay the maker rate.
+    const bool maker = (OrderType::Limit == order.type
+                        || OrderType::PostOnly == order.type
+                        || OrderType::MakerFirst == order.type);
+    const double rate = maker ? m_cfg.maker_fee_rate : m_cfg.taker_fee_rate;
+    return core::fill_math::feeFor(order.requested_qty, fill_price,
+                                   order.quanto, order.market_type, rate);
 }
 
 void PaperVenue::tick(std::int64_t now_ms)
@@ -447,7 +517,8 @@ void PaperVenue::tick(std::int64_t now_ms)
     for (auto it = m_positions.begin(); it != m_positions.end();)
     {
         PaperPosition &position = *it;
-        const auto mark = freshMarkLocked(position.symbol, MarketType::Cfd, now_ms);
+        const auto mark =
+            freshMarkLocked(position.symbol, position.market_type, now_ms);
         if (!mark.has_value())
         {
             ++it;
@@ -527,12 +598,12 @@ double PaperVenue::unrealizedPnl(PaperLeg leg) const
     double total = 0.0;
     for (const PaperPosition &position : m_positions)
     {
-        const MarketType market = MarketType::Cfd;
-        if (legFor(market) != leg)
+        if (legFor(position.market_type) != leg)
         {
             continue;
         }
-        auto mark = freshMarkLocked(position.symbol, market, now_ms);
+        auto mark =
+            freshMarkLocked(position.symbol, position.market_type, now_ms);
         const double price = mark.has_value() ? mark->price : position.entry_price;
         total += core::fill_math::positionPnl(
             position.side, position.entry_price, price, position.lots,
@@ -562,7 +633,7 @@ PaperVenue::openPositions(MarketType market_type) const
     std::vector<PaperPositionRow> out;
     for (const PaperPosition &position : m_positions)
     {
-        if (MarketType::Cfd != market_type)
+        if (position.market_type != market_type)
         {
             continue;
         }
@@ -589,6 +660,12 @@ PaperVenue::openPositions(MarketType market_type) const
 std::optional<PaperStopState>
 PaperVenue::cfdStopState(const std::string &exchange_position_id) const
 {
+    return stopState(exchange_position_id);
+}
+
+std::optional<PaperStopState>
+PaperVenue::stopState(const std::string &exchange_position_id) const
+{
     std::lock_guard<std::mutex> lock(m_mutex);
     for (const PaperPosition &position : m_positions)
     {
@@ -614,11 +691,17 @@ PaperVenue::closeCfdPosition(const std::string &exchange_position_id,
         {
             continue;
         }
+        // This surface is the CFD close endpoint; futures closes go through
+        // reduce-only orders instead.
+        if (MarketType::Cfd != it->market_type)
+        {
+            continue;
+        }
         PaperPosition &position = *it;
         const double close_lots =
             std::min(lots > 0.0 ? lots : position.lots, position.lots);
         const auto mark =
-            freshMarkLocked(position.symbol, MarketType::Cfd, nowMs());
+            freshMarkLocked(position.symbol, position.market_type, nowMs());
         if (!mark.has_value())
         {
             return PulseError{ ErrorCode::InvalidOrder,
@@ -718,6 +801,7 @@ nlohmann::json PaperVenue::toJson() const
             { "locked_margin", position.locked_margin },
             { "sl_price", position.sl_price },
             { "tp_price", position.tp_price },
+            { "market_type", toString(position.market_type) },
             { "open_time_ms",
               std::chrono::duration_cast<std::chrono::milliseconds>(
                   position.open_time.time_since_epoch())
@@ -757,6 +841,12 @@ bool PaperVenue::restore(const nlohmann::json &j)
         position.locked_margin = row.value("locked_margin", 0.0);
         position.sl_price = row.value("sl_price", 0.0);
         position.tp_price = row.value("tp_price", 0.0);
+        // State files written before futures support carry no market_type;
+        // they are CFD positions by construction, so default to Cfd.
+        position.market_type =
+            ("futures" == row.value("market_type", std::string{ "cfd" }))
+                ? MarketType::Futures
+                : MarketType::Cfd;
         position.open_time = Timestamp{ std::chrono::milliseconds{
             row.value("open_time_ms", std::int64_t{ 0 }) } };
         position.client_order_id =
@@ -783,7 +873,7 @@ bool PaperVenue::restore(const nlohmann::json &j)
 Result<OrderStatus> PaperVenue::fillMarketOrder(PendingOrder &order,
                                                 std::int64_t now_ms)
 {
-    const auto mark = freshMarkLocked(order.symbol, MarketType::Cfd, now_ms);
+    const auto mark = freshMarkLocked(order.symbol, order.market_type, now_ms);
     if (!mark.has_value())
     {
         return OrderStatus::Pending; // stale: caller retries next poll
@@ -806,31 +896,185 @@ Result<OrderStatus> PaperVenue::fillMarketOrder(PendingOrder &order,
                                                 : (1.0 - factor);
     }
 
-    const double notional = order.requested_qty * order.quanto * fill_price;
+    // A reduce-only order is a close, not a new position. It is the futures
+    // close path (the engine sends it through OrderFlowExecutor); CFD closes
+    // keep using closeCfdPosition().
+    if (order.reduce_only)
+    {
+        return fillReduceOnlyOrder(order, fill_price,
+                                   std::chrono::system_clock::now());
+    }
+
+    const Timestamp now = std::chrono::system_clock::now();
+
+    // Futures one-way netting. Gate's USDT-M account nets, and the engine's
+    // completion handler nets the same way: an opposite fill first closes
+    // existing positions, then opens only the remainder. A hedge-style venue
+    // would leave the engine book flat while the venue held two positions
+    // (2026-12-12 smoke finding).
+    double close_fees = 0.0;
+    std::string closed_position_id;
+    double open_qty = order.requested_qty;
+
+    if (MarketType::Futures == order.market_type)
+    {
+        open_qty = closeOppositePositionsLocked(
+            order, order.requested_qty, fill_price, now, close_fees,
+            closed_position_id);
+    }
+
+    const PaperLeg leg = legFor(order.market_type);
+
+    // The fill only reduced existing exposure: there is nothing to open.
+    if (open_qty <= 1e-9)
+    {
+        order.filled_qty = order.requested_qty;
+        order.avg_fill_price = fill_price;
+        order.fees = close_fees;
+        order.exchange_position_id = closed_position_id;
+        order.last_update_time = now;
+        order.status = OrderStatus::Filled;
+        order.terminal = true;
+        return OrderStatus::Filled;
+    }
+
+    const double notional = open_qty * order.quanto * fill_price;
     const double margin =
         core::fill_math::requiredMargin(notional, order.leverage);
-    const double fee = commissionFor(order.side, order.requested_qty);
 
-    if (!m_account.canAfford(PaperLeg::Cfd, margin + fee))
+    // The open leg pays its own fee; the closed leg already paid its close
+    // fee inside closePositionLocked().
+    PendingOrder open_leg = order;
+    open_leg.requested_qty = open_qty;
+    const double open_fee = feeFor(open_leg, fill_price);
+
+    if (!m_account.canAfford(leg, margin + open_fee))
     {
-        // Never entered the book: a Cancelled terminal report is the correct
-        // signal here (the order was accepted by place(), then failed).
-        cancelOrderLocked(order, std::chrono::system_clock::now());
-        return OrderStatus::Cancelled;
+        // The close already happened; report the reduction as a Filled order
+        // so the engine book stays in sync, and skip the unaffordable open.
+        order.filled_qty = order.requested_qty - open_qty;
+        order.avg_fill_price = fill_price;
+        order.fees = close_fees;
+        order.exchange_position_id = closed_position_id;
+        order.last_update_time = now;
+        order.status = OrderStatus::Filled;
+        order.terminal = true;
+        return OrderStatus::Filled;
     }
 
-    if (!m_account.lockMargin(PaperLeg::Cfd, margin))
+    if (!m_account.lockMargin(leg, margin))
     {
-        cancelOrderLocked(order, std::chrono::system_clock::now());
-        return OrderStatus::Cancelled;
+        order.filled_qty = order.requested_qty - open_qty;
+        order.avg_fill_price = fill_price;
+        order.fees = close_fees;
+        order.exchange_position_id = closed_position_id;
+        order.last_update_time = now;
+        order.status = OrderStatus::Filled;
+        order.terminal = true;
+        return OrderStatus::Filled;
     }
-    m_account.chargeFee(PaperLeg::Cfd, fee);
 
-    order.filled_qty = order.requested_qty;
+    m_account.chargeFee(leg, open_fee);
+
+    // openPositionFromOrder() sizes the venue position from filled_qty, so
+    // stage the OPENED remainder there; the report still describes the whole
+    // fill (close + open) after the call.
+    order.filled_qty = open_qty;
     order.avg_fill_price = fill_price;
-    order.fees = fee;
-    order.last_update_time = std::chrono::system_clock::now();
+    order.fees = close_fees + open_fee;
+    order.last_update_time = now;
     openPositionFromOrder(order, fill_price);
+    order.filled_qty = order.requested_qty;
+    order.status = OrderStatus::Filled;
+    order.terminal = true;
+    return OrderStatus::Filled;
+}
+
+double PaperVenue::closeOppositePositionsLocked(const PendingOrder &order,
+                                                double quantity,
+                                                double fill_price,
+                                                Timestamp now,
+                                                double &fees_out,
+                                                std::string &first_position_id)
+{
+    double remaining = quantity;
+    const PaperLeg leg = legFor(order.market_type);
+
+    const auto feesNow = [this, leg]()
+    {
+        const auto snapshot = m_account.snapshot();
+        return (PaperLeg::Futures == leg) ? snapshot.futures.fees_paid_usdt
+                                          : snapshot.cfd.fees_paid_usdt;
+    };
+    const double fee_before = feesNow();
+
+    for (auto it = m_positions.begin();
+         it != m_positions.end() && remaining > 1e-9;)
+    {
+        PaperPosition &position = *it;
+
+        if (position.symbol != order.symbol
+            || position.market_type != order.market_type
+            || position.side == order.side)
+        {
+            ++it;
+            continue;
+        }
+
+        const double close_qty = std::min(remaining, position.lots);
+
+        if (first_position_id.empty())
+        {
+            first_position_id = position.exchange_position_id;
+        }
+
+        closePositionLocked(position, close_qty, fill_price, now,
+                            /*emit_exit=*/false, PaperExitReason::StopLoss);
+        remaining -= close_qty;
+
+        if (position.lots <= 1e-9)
+        {
+            it = m_positions.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    fees_out += feesNow() - fee_before;
+    return remaining;
+}
+
+OrderStatus PaperVenue::fillReduceOnlyOrder(PendingOrder &order,
+                                            double fill_price,
+                                            Timestamp now)
+{
+    // A reduce-only order can never open exposure: its quantity is capped by
+    // the venue's actual opposite-side book.
+    double fees_total = 0.0;
+    std::string first_position_id;
+    const double remaining = closeOppositePositionsLocked(
+        order, order.requested_qty, fill_price, now, fees_total,
+        first_position_id);
+    const double closed_total = order.requested_qty - remaining;
+
+    // No matching position: the exchange would reject the order. Report a
+    // terminal Cancelled so the engine releases the reservation.
+    if (closed_total <= 1e-9)
+    {
+        cancelOrderLocked(order, now);
+        return OrderStatus::Cancelled;
+    }
+
+    // A partial close (venue book smaller than the request) still reports
+    // Filled for the closed quantity; the engine only sends exact
+    // position-size closes, so this is defensive.
+    order.filled_qty = closed_total;
+    order.avg_fill_price = fill_price;
+    order.fees = fees_total;
+    order.last_update_time = now;
+    order.exchange_position_id = first_position_id;
     order.status = OrderStatus::Filled;
     order.terminal = true;
     return OrderStatus::Filled;
@@ -847,12 +1091,28 @@ void PaperVenue::openPositionFromOrder(PendingOrder &order, double fill_price)
     position.entry_price = fill_price;
     position.leverage = order.leverage;
     position.quanto = order.quanto;
+    position.market_type = order.market_type;
     position.locked_margin =
         core::fill_math::requiredMargin(order.filled_qty * order.quanto
                                             * fill_price,
                                         order.leverage);
     position.sl_price = order.sl_price;
     position.tp_price = order.tp_price;
+
+    // Futures floor. The paper venue cannot place exchange trigger orders,
+    // so the configured catastrophe stop becomes the position's stop when the
+    // entry order carries none. It is modelled by tick() exactly like a CFD
+    // stop: gap-honest fill at the observed mark.
+    if (MarketType::Futures == position.market_type
+        && position.sl_price <= 0.0
+        && m_cfg.futures_catastrophe_stop_pct > 0.0)
+    {
+        const double pct = m_cfg.futures_catastrophe_stop_pct;
+        position.sl_price = (Side::Buy == position.side)
+                                ? fill_price * (1.0 - pct)
+                                : fill_price * (1.0 + pct);
+    }
+
     position.open_time = std::chrono::system_clock::now();
     position.client_order_id = order.client_order_id;
     order.exchange_position_id = position.exchange_position_id;
@@ -904,13 +1164,31 @@ double PaperVenue::closePositionLocked(PaperPosition &position, double lots,
     const double margin_part = (position.lots > 0.0)
         ? position.locked_margin * (lots / position.lots)
         : 0.0;
-    // Closing a short is a BUY leg and pays the CFD commission.
-    const double fee = commissionFor(Side::Sell == position.side ? Side::Buy
-                                                                 : Side::Sell,
-                                     lots);
+    const PaperLeg leg = legFor(position.market_type);
 
-    m_account.releaseMargin(PaperLeg::Cfd, margin_part, realized);
-    m_account.chargeFee(PaperLeg::Cfd, fee);
+    // Fees follow the position's market:
+    //   1. CFD     — flat commission on the buy leg (existing model).
+    //   2. Futures — taker rate on the close notional. Venue-initiated
+    //                exits and engine closes both cross the spread here;
+    //                treating them as taker is the conservative choice.
+    double fee = 0.0;
+
+    if (MarketType::Cfd == position.market_type)
+    {
+        // Closing a short is a BUY leg and pays the CFD commission.
+        fee = commissionFor(Side::Sell == position.side ? Side::Buy
+                                                        : Side::Sell,
+                            lots);
+    }
+    else
+    {
+        fee = core::fill_math::feeFor(lots, fill_price, position.quanto,
+                                      MarketType::Futures,
+                                      m_cfg.taker_fee_rate);
+    }
+
+    m_account.releaseMargin(leg, margin_part, realized);
+    m_account.chargeFee(leg, fee);
 
     position.lots -= lots;
     position.locked_margin -= margin_part;
@@ -936,7 +1214,7 @@ double PaperVenue::closePositionLocked(PaperPosition &position, double lots,
         event.realized_pnl = realized;
         event.entry_price = position.entry_price;
         event.client_order_id = position.client_order_id;
-        event.market_type = MarketType::Cfd; // PaperVenue's only market (scope P2).
+        event.market_type = position.market_type;
         event.leverage = position.leverage;
         event.quanto = position.quanto;
         m_exits.push_back(std::move(event));

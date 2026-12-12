@@ -59,6 +59,16 @@ PulseError validatePaperConfig(const PulseConfig &cfg)
                            "[paper] CFD commission and swap must be >= 0" };
     }
 
+    // The futures catastrophe stop is a fraction of entry; 1.0 or more would
+    // mean "stop at zero or below", which the venue must never accept.
+    if (p.futures_catastrophe_stop_pct < 0.0
+        || p.futures_catastrophe_stop_pct >= 1.0)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[paper] futures_catastrophe_stop_pct must be in "
+                           "[0, 1)" };
+    }
+
     if (p.slippage_bps < 0.0 || p.slippage_bps > 100.0)
     {
         return PulseError{ ErrorCode::ConfigValidationError,

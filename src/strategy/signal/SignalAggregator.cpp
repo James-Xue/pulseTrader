@@ -49,10 +49,22 @@ void SignalAggregator::addSignal(const TradingSignal &signal)
     if (SignalType::Buy == signal.type)
     {
         state.buy_weighted_sum += weighted_confidence;
+
+        if (weighted_confidence > state.buy_leader_weight)
+        {
+            state.buy_leader = signal.strategy_id;
+            state.buy_leader_weight = weighted_confidence;
+        }
     }
     else
     {
         state.sell_weighted_sum += weighted_confidence;
+
+        if (weighted_confidence > state.sell_leader_weight)
+        {
+            state.sell_leader = signal.strategy_id;
+            state.sell_leader_weight = weighted_confidence;
+        }
     }
     state.weight_sum += weight;
     state.last_price = signal.price;
@@ -132,6 +144,10 @@ void SignalAggregator::evaluateAndEmit(const Symbol &symbol)
     consolidated.price = state.last_price;
     consolidated.market_type = state.market_type;
     consolidated.strategy_id = "signal_aggregator";
+    // Attribution only: the public id stays the aggregator's. The contributor
+    // is the instance whose weighted confidence dominated the winning side.
+    consolidated.contributor_id =
+        buy_dominant ? state.buy_leader : state.sell_leader;
     consolidated.timestamp = now();
     consolidated.reason = "Aggregated signal: "
         + std::to_string(state.buy_weighted_sum) + " buy vs "

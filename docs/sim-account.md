@@ -255,8 +255,10 @@ the live process.
 
 - **Duplicated market data**: the sim stack polls the public CFD REST feed.
   One extra poller per live engine; no WebSocket, no private calls.
-- **CFD-only venue**: futures/spot simulation remains unsupported until the
-  documented P3 venue extension.
+- **Co-hosted sim runtime is CFD-only**: the shared `PaperVenue` now also
+  models USDT-M futures for the standalone/embedded paper engine (the weekend
+  ETH mode, see `docs/eth-weekend-mode.md`), but `SimAccountRuntime` still
+  wires only the CFD feed and placer. Spot simulation remains unsupported.
 - **Operator cost**: the second control port is another surface; in P1 it is
   loopback plaintext (the Qt client's transport is plaintext too, and the live
   `[control]` token/TLS is not inherited). TLS/token parity is a follow-up.

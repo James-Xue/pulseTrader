@@ -133,6 +133,7 @@ static std::atomic<bool> g_stop_requested{ false };
 // each ready stack through it, skips the embedded REPL, and main() is not
 // compiled at all (see the bottom of this file).
 static pulse::engine::StackReady g_embedded_stack_ready;
+static pulse::engine::StackStopping g_embedded_stack_stopping;
 #endif
 
 static void signalHandler(int /*sig*/)
@@ -1178,10 +1179,16 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     {
         paper_account =
             std::make_unique<pulse::execution::PaperAccount>(cfg.paper);
+
+        // The venue accepts both markets it simulates. The list is advisory
+        // (the contract_volume map is the hard gate), but keeping it complete
+        // documents which symbols belong to the paper book.
+        std::vector<pulse::Symbol> paper_symbols(cfd_symbols.begin(),
+                                                  cfd_symbols.end());
+        paper_symbols.insert(paper_symbols.end(), futures_symbols.begin(),
+                             futures_symbols.end());
         paper_venue = std::make_unique<pulse::execution::PaperVenue>(
-            cfg.paper,
-            std::vector<pulse::Symbol>(cfd_symbols.begin(), cfd_symbols.end()),
-            *paper_account);
+            cfg.paper, std::move(paper_symbols), *paper_account);
         paper_store = std::make_unique<pulse::execution::PaperAccountStore>(
             cfg.paper.state_file, cfg.paper.snapshot_interval_ms);
 
@@ -1338,14 +1345,23 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         // Pull-based marks: a sink would fight MarketRecorder for the feed's
         // single sink slot, and a provider is immune to main-loop stalls.
         paper_venue->setMarkProvider(
-            [&cfd_feed, &cfg](const pulse::Symbol &symbol, pulse::MarketType)
+            [&cfd_feed, &futures_feed, &cfg](const pulse::Symbol &symbol,
+                                            pulse::MarketType market_type)
                 -> std::optional<pulse::execution::PaperMark>
             {
-                if (!cfd_feed)
+                // The venue simulates CFD (TradFi REST poll) and futures
+                // (USDT-M feed). Pick the matching cache: a futures paper
+                // order must never be marked from the CFD feed or vice versa.
+                pulse::market::MarketFeed *feed =
+                    (pulse::MarketType::Futures == market_type)
+                        ? futures_feed.get()
+                        : cfd_feed.get();
+
+                if (nullptr == feed)
                 {
                     return std::nullopt;
                 }
-                const auto ticker = cfd_feed->tickerCache().get(symbol);
+                const auto ticker = feed->tickerCache().get(symbol);
                 if (!ticker.has_value() || ticker->last <= 0.0
                     || ticker->timestamp <= 0)
                 {
@@ -1363,7 +1379,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                                                     ticker->timestamp,
                                                     ticker->bid, ticker->ask };
             });
-        log->info("[L1] Paper venue marks wired to the CFD ticker cache");
+        log->info("[L1] Paper venue marks wired to the CFD/futures ticker caches");
     }
 
     // Balance-only REST clients for markets with no strategies configured.
@@ -1821,12 +1837,19 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         position_mgr,
         drawdownGuard,
         spot_placer_impl ? spot_placer_impl.get() : nullptr,
-        futures_placer_impl ? futures_placer_impl.get() : nullptr,
+        // Paper mode replaces BOTH simulated markets with the in-process
+        // venue. Without the futures leg here a paper ETH strategy would
+        // resolve to the (credential-less) Gate executor and fail closed.
+        paper_venue
+            ? static_cast<pulse::execution::IOrderPlacer *>(paper_venue.get())
+            : (futures_placer_impl ? futures_placer_impl.get() : nullptr),
         paper_venue
             ? static_cast<pulse::execution::IOrderPlacer *>(paper_venue.get())
             : (cfd_placer_impl ? cfd_placer_impl.get() : nullptr),
         spot_tracker.get(),
-        futures_tracker.get(),
+        paper_venue
+            ? static_cast<pulse::execution::IOrderTracker *>(paper_venue.get())
+            : futures_tracker.get(),
         paper_venue
             ? static_cast<pulse::execution::IOrderTracker *>(paper_venue.get())
             : cfd_tracker.get(),
@@ -1895,11 +1918,28 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     }
     if (paper_venue && symbol_registry)
     {
-        // The authenticated /tradfi/symbols/detail load is blocked in paper,
-        // so XAUUSD's quanto would stay 1.0 and every notional would be 100x
-        // off. Seed from [paper.contract_volume] / [paper.price_tick].
+        // The authenticated symbol-detail load is blocked in paper, so the
+        // quanto would stay 1.0 and every notional would be off by the
+        // contract multiplier. Seed from [paper.contract_volume] /
+        // [paper.price_tick].
+        //
+        // The market type is inferred from the strategy instances that
+        // target the symbol. A paper ETH profile carries futures instances;
+        // the gold profile carries CFD ones. Unknown symbols keep the
+        // historical CFD default.
         for (const auto &entry : cfg.paper.contract_volume)
         {
+            pulse::MarketType market = pulse::MarketType::Cfd;
+
+            for (const auto &inst : cfg.strategy.strategies)
+            {
+                if (inst.symbol == entry.first)
+                {
+                    market = inst.market_type;
+                    break;
+                }
+            }
+
             pulse::market::SymbolInfo info{};
             info.symbol = entry.first;
             info.quanto_multiplier = entry.second;
@@ -1907,10 +1947,10 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             info.tick_size =
                 (cfg.paper.price_tick.end() != tick) ? tick->second : 0.0;
             info.trading_enabled = true;
-            info.market_type = pulse::MarketType::Cfd;
+            info.market_type = market;
             symbol_registry->upsert(info);
         }
-        log->info("[L1] Paper venue seeded {} CFD contract size(s)",
+        log->info("[L1] Paper venue seeded {} contract size(s)",
                   cfg.paper.contract_volume.size());
     }
     if (symbol_registry)
@@ -1994,7 +2034,9 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         futures_rest.get(),
         cfd_rest.get(),
         spot_tracker.get(),
-        futures_tracker.get(),
+        paper_venue
+            ? static_cast<pulse::execution::IOrderTracker *>(paper_venue.get())
+            : futures_tracker.get(),
         paper_venue
             ? static_cast<pulse::execution::IOrderTracker *>(paper_venue.get())
             : cfd_tracker.get(),
@@ -2390,6 +2432,26 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // The registry is copied into the server; the local copy is used by
     // the embedded REPL (both dispatch to the same EngineServices).
     auto control_registry = pulse::control::makeMethodRegistry(services);
+
+#ifdef PULSE_EMBEDDED
+    // Announce the stop while BOTH registries (this one and the sim stack's)
+    // are still alive: they are destroyed with this stack frame. The client
+    // uses the hook to close its dispatch gate and drain in-flight control
+    // calls, which is the only way to keep a live→paper switch from
+    // dereferencing a destroyed registry (2026-12-12 segfault). Declared
+    // after control_registry so it is destroyed before it.
+    struct EmbeddedStopGuard
+    {
+        ~EmbeddedStopGuard()
+        {
+            if (g_embedded_stack_stopping)
+            {
+                g_embedded_stack_stopping();
+            }
+        }
+    } embedded_stop_guard;
+#endif
+
     std::unique_ptr<pulse::control::JsonRpcServer> control_server;
     if (cfg.control.enabled)
     {
@@ -3218,6 +3280,18 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     log->info("──────────────────────────────────────────────────");
     log->info("Shutdown signal received. Stopping trading engine...");
 
+#ifdef PULSE_EMBEDDED
+    // Close the client's local dispatch gate BEFORE any layer is torn down.
+    // The hook flips liveness and waits for calls already executing, so a
+    // control method cannot run against a half-destroyed EngineServices
+    // (2026-12-12 live→paper switch segfault). The RAII guard below repeats
+    // this on early-return paths; the hook is idempotent.
+    if (g_embedded_stack_stopping)
+    {
+        g_embedded_stack_stopping();
+    }
+#endif
+
 #ifdef PULSE_ENABLE_GT
     // The GT runtime stops FIRST. stop() joins the interpreter thread
     // (bounded); the bootstrap joins its Python threads before returning, so
@@ -3597,9 +3671,10 @@ namespace pulse::engine
 {
 
 int runEmbedded(const std::string &configPath, StackReady onStackReady,
-                bool paper)
+                StackStopping onStackStopping, bool paper)
 {
     g_embedded_stack_ready = std::move(onStackReady);
+    g_embedded_stack_stopping = std::move(onStackStopping);
     g_stop_requested.store(false, std::memory_order_release);
 
     // runTrade() parses argv from index 0 (the CLI main already stripped the
@@ -3612,6 +3687,7 @@ int runEmbedded(const std::string &configPath, StackReady onStackReady,
 
     const int rc = runTrade(2, argv, paper);
     g_embedded_stack_ready = nullptr;
+    g_embedded_stack_stopping = nullptr;
     return rc;
 }
 

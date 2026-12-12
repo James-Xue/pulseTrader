@@ -55,6 +55,11 @@ struct TradingSignal
     double confidence;          ///< Signal strength in [0.0, 1.0].
     Price price;                ///< Reference price at generation time.
     std::string strategy_id;    ///< Unique ID of the emitting strategy.
+    /// For a consolidated aggregator signal, the instance id of the strongest
+    /// contributor (e.g. "eth_scalper_ETH_USDT"). Empty for raw signals. The
+    /// aggregator's own `strategy_id` stays "signal_aggregator" for protocol
+    /// compatibility; this field carries attribution without changing it.
+    std::string contributor_id;
     Timestamp timestamp;        ///< When the signal was generated.
     std::string reason;         ///< Human-readable explanation.
     MarketType market_type;     ///< Spot or Futures (for routing to correct executor).
@@ -71,6 +76,7 @@ struct TradingSignal
         , confidence{ 0.0 }
         , price{ 0.0 }
         , strategy_id{}
+        , contributor_id{}
         , timestamp{}
         , reason{}
         , market_type{ MarketType::Spot }

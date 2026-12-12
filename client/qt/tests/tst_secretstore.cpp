@@ -26,6 +26,8 @@ private slots:
     void configEscapesSecret();
     void configEmbedsGtRuntime();
     void paperConfigIsCredentialFree();
+    void paperConfigEthFuturesProfile();
+    void monitorConfigIsSignalOnly();
 
 private:
     static QJsonObject samplePayload();
@@ -293,6 +295,89 @@ void TestSecretStore::paperConfigIsCredentialFree()
     QVERIFY(config.contains(QStringLiteral("active_market = \"cfd\"")));
     QVERIFY(!config.contains(QStringLiteral("[gt]")));
     QVERIFY(!config.contains(QStringLiteral("[sim_account]")));
+}
+
+void TestSecretStore::paperConfigEthFuturesProfile()
+{
+    // The weekend ETH simulation is the same paper engine with a futures
+    // profile: ETH_USDT, the five built-in ETH strategies auto-trading, a
+    // 100 USDT ledger and its own state/db/lock so it never mixes with the
+    // gold paper ledger.
+    const QString config = EngineLauncher::buildPaperConfig(
+        QString(), QStringLiteral("/repo"), QStringLiteral("futures"),
+        QStringLiteral("ETH_USDT"));
+
+    QVERIFY(config.contains(QStringLiteral("symbols = [\"ETH_USDT\"]")));
+    QVERIFY(config.contains(QStringLiteral("active_market = \"futures\"")));
+    QVERIFY(config.contains(QStringLiteral("signal_only = false")));
+
+    // All five strategies, each on the futures market.
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("[[strategy.instances]]"))),
+             5);
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("market_type = \"futures\""))),
+             5);
+    QVERIFY(config.contains(QStringLiteral("name = \"eth_scalper\"")));
+    QVERIFY(config.contains(
+        QStringLiteral("name = \"ema_resonance_scalper\"")));
+    QVERIFY(config.contains(
+        QStringLiteral("eth_min_confidence_scale = 20.0")));
+
+    // Conservative risk envelope and venue economics.
+    QVERIFY(config.contains(
+        QStringLiteral("maxPositionNotionalFutures = 600")));
+    QVERIFY(config.contains(QStringLiteral("maxSymbolNotional = 600")));
+    // 10 contracts (= 0.1 ETH) is the ETH pack's basic order unit.
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("order_quantity = 10"))),
+             5);
+    QVERIFY(config.contains(QStringLiteral("maxOpenPositions = 2")));
+    QVERIFY(config.contains(
+        QStringLiteral("futures_catastrophe_stop_pct = 0.05")));
+    QVERIFY(config.contains(QStringLiteral("ETH_USDT = 0.01")));
+    QVERIFY(config.contains(QStringLiteral("initial_balance_usdt = 100.0")));
+
+    // Isolated ledger files: a weekend ETH run must not overwrite the gold
+    // paper state or database.
+    QVERIFY(config.contains(
+        QStringLiteral("/repo/data/eth-paper-state.json")));
+    QVERIFY(config.contains(
+        QStringLiteral("/repo/data/engine.eth-paper.lock")));
+    QVERIFY(config.contains(
+        QStringLiteral("/repo/data/eth-trades-paper.db")));
+    QVERIFY(!config.contains(QStringLiteral("[gt]")));
+    QVERIFY(!config.contains(QStringLiteral("[sim_account]")));
+}
+
+void TestSecretStore::monitorConfigIsSignalOnly()
+{
+    // The ETH LIVE monitor is a real-account engine: it must never auto-trade
+    // and must never carry the gold GT/sim stack. One signal-only strategy
+    // satisfies the validator and wires the futures account for the LIVE card.
+    const QString config = EngineLauncher::buildMonitorConfig(
+        QStringLiteral("key-123"), QStringLiteral("secret-456"),
+        QStringLiteral("mainnet"), QStringLiteral("http://127.0.0.1:7897"),
+        8081, QStringLiteral("/run/user/1000/pulseTrader"));
+
+    QVERIFY(config.contains(QStringLiteral("symbols = [\"ETH_USDT\"]")));
+    QVERIFY(config.contains(QStringLiteral("active_market = \"futures\"")));
+    QVERIFY(config.contains(QStringLiteral("testnet = false")));
+    QVERIFY(config.contains(QStringLiteral("apiKey = \"key-123\"")));
+    QVERIFY(config.contains(QStringLiteral("apiSecret = \"secret-456\"")));
+    QVERIFY(config.contains(QStringLiteral("signal_only = true")));
+    QCOMPARE(static_cast<int>(
+                 config.count(QStringLiteral("[[strategy.instances]]"))),
+             1);
+    QVERIFY(config.contains(QStringLiteral("markets = [\"futures\"]")));
+    QVERIFY(config.contains(QStringLiteral("port = 8081")));
+    QVERIFY(config.contains(
+        QStringLiteral("proxyUrl = \"http://127.0.0.1:7897\"")));
+
+    // The gold stack stays stopped in ETH mode.
+    QVERIFY(!config.contains(QStringLiteral("[gt]")));
+    QVERIFY(!config.contains(QStringLiteral("[sim_account]")));
+    QVERIFY(!config.contains(QStringLiteral("[paper]")));
 }
 
 QTEST_MAIN(TestSecretStore)

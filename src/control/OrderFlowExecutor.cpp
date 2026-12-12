@@ -213,6 +213,12 @@ OrderFlowExecutor::buildRequestFromSignal(const strategy::TradingSignal &sig) co
     // gate's reference for the notional cap (audit 2026-11-27 §4.6).
     req.reference_price = sig.price;
     req.market_type = sig.market_type;
+    // Attribution for the position row and the trade recorder. An aggregated
+    // signal names its strongest contributor; a raw signal names itself.
+    // Without this every aggregated fill is later attributed to the first
+    // instance on the symbol (2026-12-12 finding).
+    req.attribution = sig.contributor_id.empty() ? sig.strategy_id
+                                                  : sig.contributor_id;
     // Futures qty is in contracts: the risk gate must compute notional as
     // qty * price * quanto_multiplier, or a 1-contract order (≈6 USDT for
     // BTC_USDT) is treated as 1 BTC (≈63k USDT) and capped to a sub-contract
@@ -621,10 +627,14 @@ OrderFlowExecutor::placeOrder(const execution::OrderRequest &req,
         // POST response carries only an internal submission id), so poll
         // immediately too — pollCfdOrderStatus detects the fill via the
         // positions fallback and drives the completion callback.
+        // Every market order gets one immediate poll. Futures used to rely
+        // on the private WS channel, but the paper venue has no WS: its
+        // futures orders would stay Open forever because nothing else polls
+        // a fresh order. The poll is a no-op when the order already reports
+        // Filled, so the live futures path pays one cheap REST read.
         const bool needs_immediate_poll =
             (OrderStatus::Filled == resp.status)
-            || (MarketType::Cfd == order_req.market_type
-                && OrderType::Market == order_req.type);
+            || (OrderType::Market == order_req.type);
         if (needs_immediate_poll)
         {
             auto poll = tracker->pollOrderStatus(resp.order_id);
@@ -1028,9 +1038,14 @@ void OrderFlowExecutor::recordCompletedTrade(
     strategy::TradingSignal sig;
     sig.symbol = report.symbol;
     const auto *inst = matchInstanceConfig(sig);
+    // Attribution wins over the symbol fallback: an aggregated signal names
+    // its dominant contributor and a mirror order names its member. The old
+    // order attributed every aggregated fill to the first instance on the
+    // symbol (2026-12-12 finding).
     const std::string strategy_name =
-        inst ? inst->name
-             : (!attribution.empty() ? attribution : report.client_order_id);
+        !attribution.empty()
+            ? attribution
+            : (inst ? inst->name : report.client_order_id);
 
     auto rec_result = m_tradeRecorder->recordTrade(
         report, pnl, strategy_name, market_type, leverage, quanto_multiplier);
@@ -1055,11 +1070,18 @@ void OrderFlowExecutor::recordCompletedTrade(
 const StrategyInstanceConfig *
 OrderFlowExecutor::matchInstanceConfig(const strategy::TradingSignal &sig) const noexcept
 {
-    // Signal aggregator uses strategy_id "signal_aggregator" which won't
-    // match any instance name — fall back to first strategy on the same symbol.
+    // Runtime strategy ids are "<name>_<symbol>" (UnifiedScalper::id()) while
+    // the config keeps name and symbol separate. Match both forms; an
+    // aggregated signal carries its dominant contributor in contributor_id,
+    // which is also an instance id.
+    const std::string &wanted = sig.contributor_id.empty()
+                                    ? sig.strategy_id
+                                    : sig.contributor_id;
+
     for (const auto &inst : m_strategyCfg.strategies)
     {
-        if (inst.name == sig.strategy_id)
+        if (inst.name == wanted
+            || (inst.name + "_" + inst.symbol) == wanted)
         {
             return &inst;
         }

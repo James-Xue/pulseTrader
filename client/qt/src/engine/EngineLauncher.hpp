@@ -59,6 +59,12 @@ public:
     /// public market-data feeds through the operator's proxy.
     Q_INVOKABLE bool startPaperWithProxy(const QString& proxy);
 
+    /// Start the in-process ETH paper engine: the same full engine, configured
+    /// for ETH_USDT futures with the five built-in ETH strategies and a
+    /// 100 USDT ledger. Used by the one-click weekend ETH mode; the gold
+    /// paper profile is untouched.
+    Q_INVOKABLE bool startEthPaperWithProxy(const QString& proxy);
+
     /// Terminate the engine (SIGTERM, then SIGKILL after five seconds) and
     /// delete the runtime config that contains the credentials. In an embedded
     /// build only the launcher that started the engine stops it.
@@ -89,6 +95,28 @@ public:
         const QString& market = QStringLiteral("cfd"),
         const QString& symbols = QStringLiteral("XAUUSD"));
 
+    /// Build the read-only LIVE monitor profile used by the ETH weekend mode:
+    /// the real futures account on the profile's credentials, one signal-only
+    /// ETH strategy (never auto-trades), [execution] futures wiring, and no
+    /// [gt]/[sim_account] — the gold stack stays stopped.
+    [[nodiscard]] static QString buildMonitorConfig(
+        const QString& apiKey, const QString& apiSecret,
+        const QString& network, const QString& proxy,
+        int port, const QString& runtimeDir);
+
+    /// Start the ETH LIVE monitor engine as an external process.
+    ///
+    /// The client's single in-process engine slot is occupied by the paper
+    /// engine, so the monitor always spawns the standalone `pulsetrader`
+    /// binary. It owns data/engine.lock and the control port (8081), exactly
+    /// like a normal live engine, but its generated profile has no strategies
+    /// that auto-trade and no gold team/sim stack.
+    Q_INVOKABLE bool startEthMonitor(const QString& apiKey,
+                                     const QString& apiSecret,
+                                     const QString& network,
+                                     const QString& proxy,
+                                     int port = 8081);
+
     /// Locate the engine binary: PULSE_ENGINE_BIN, then the build trees next
     /// to the client, then PATH. Empty when nothing executable was found.
     [[nodiscard]] static QString findEngineBinary();
@@ -98,6 +126,11 @@ signals:
     void lastErrorChanged();
 
 private:
+    /// Shared implementation for the paper starters: writes a credential-free
+    /// profile for `market`/`symbols` and runs it in-process.
+    bool startPaperEngine(const QString& proxy, const QString& market,
+                          const QString& symbols, const QString& configName);
+
     void setError(const QString& message);
     void onProcessFinished(int exitCode);
     void cleanupRuntimeFiles();

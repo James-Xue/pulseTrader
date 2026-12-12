@@ -258,6 +258,17 @@ EngineController::EngineController(QObject* parent)
                                 .toBool();
     m_redUp = settings.value(QStringLiteral("ui/redUp"), true).toBool();
     m_paperMode = settings.value(QStringLiteral("ui/paperMode"), false).toBool();
+    m_paperProfile =
+        settings.value(QStringLiteral("ui/paperProfile"),
+                       QStringLiteral("gold")).toString();
+
+    // Only the two shipped paper profiles are valid; an unknown persisted
+    // value (older build, hand-edited settings) must not silently select a
+    // profile the launcher cannot generate.
+    if (QStringLiteral("eth") != m_paperProfile)
+    {
+        m_paperProfile = QStringLiteral("gold");
+    }
 
     // 3. Optional headless auto-connect. PULSE_CLIENT_HOST turns the dialog off
     //    and connects at startup, which is what the smoke test uses.
@@ -381,6 +392,33 @@ void EngineController::setPaperMode(bool enabled)
     m_paperMode = enabled;
     QSettings().setValue(QStringLiteral("ui/paperMode"), enabled);
     emit paperModeChanged();
+}
+
+void EngineController::setPaperProfile(const QString& profile)
+{
+    // Normalize instead of rejecting: the only way to reach this setter is
+    // QML, and an unrecognized value must fail towards the gold profile
+    // (which is a complete engine), never towards an unbuildable one.
+    const QString normalized = (QStringLiteral("eth") == profile)
+                                   ? QStringLiteral("eth")
+                                   : QStringLiteral("gold");
+
+    if (normalized == m_paperProfile)
+    {
+        return;
+    }
+
+    m_paperProfile = normalized;
+    QSettings().setValue(QStringLiteral("ui/paperProfile"), normalized);
+    emit paperProfileChanged();
+}
+
+void EngineController::setSocketTransport(bool enabled)
+{
+    for (RpcClient* client : { m_fast, m_rest, m_slow })
+    {
+        client->setForceSocketTransport(enabled);
+    }
 }
 
 void EngineController::setRedUp(bool enabled)
@@ -1975,6 +2013,18 @@ void EngineController::handleFailure(PollKind kind, const RpcError& error)
         m_kindErrors.remove(static_cast<int>(kind));
         m_kindErrorMs.remove(static_cast<int>(kind));
         recomputeLastError();
+        return;
+    }
+
+    // Transport failures during connection establishment are expected: the
+    // embedded backend is published a moment after the shell attaches, and
+    // the live→paper handoff briefly has no registry. The status bar already
+    // says "Connecting…", so do not turn these into an operator-facing red
+    // banner. Only errors once Ready are real mid-session failures.
+    if (RpcErrorKind::Transport == error.kind
+        && (ConnectionState::Connecting == m_connectionState
+            || QStringLiteral("reconnecting") == error.message))
+    {
         return;
     }
 

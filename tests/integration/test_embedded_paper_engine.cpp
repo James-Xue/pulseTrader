@@ -134,6 +134,9 @@ TEST(EmbeddedPaperEngine, StartsAsPaperAndStops)
                 }
                 readyCv.notify_all();
             },
+            // This harness never dispatches locally, so it has no in-flight
+            // calls to drain before the registry frames die.
+            []() {},
             /*paper=*/true);
     });
 

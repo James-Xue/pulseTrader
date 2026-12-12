@@ -78,6 +78,14 @@ public:
     /// dispatcher for the requested port instead of dialing a socket.
     static void setEmbeddedMode(bool enabled);
 
+    /// Opt this ONE client out of the process-wide embedded transport.
+    ///
+    /// The ETH weekend mode hosts the paper engine in-process (local
+    /// dispatchers) while its LIVE monitor is a separate process on 8081; the
+    /// secondary controller must therefore dial a real socket even though the
+    /// primary is embedded. Default false (follow the process mode).
+    void setForceSocketTransport(bool enabled);
+
     /// Register (or replace) the in-process backend for one control port.
     /// Safe to call from the GUI thread only; the engine's ready callback
     /// must marshal here before calling it.
@@ -165,6 +173,9 @@ private:
     State m_state = State::Disconnected;
     bool m_wantConnected = false;
     bool m_local = false; ///< Using the in-process dispatcher, not a socket.
+    /// Dial a real socket even when the process is in embedded mode (the
+    /// external ETH LIVE monitor). Always false for the primary controller.
+    bool m_forceSocket = false;
     int m_backoffMs = 250;
     QTimer m_reconnectTimer;
 

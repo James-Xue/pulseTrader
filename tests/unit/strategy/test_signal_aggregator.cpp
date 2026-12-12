@@ -96,6 +96,31 @@ TEST(SignalAggregator, SingleSignalAboveThreshold)
     EXPECT_EQ("BTC_USDT", emitted[0].symbol);
 }
 
+TEST(SignalAggregator, ConsolidatedSignalNamesItsStrongestContributor)
+{
+    // The public id stays "signal_aggregator"; contributor_id carries the
+    // instance that dominated the winning side so per-strategy PnL survives
+    // aggregation (2026-12-12).
+    auto agg = make_aggregator(0.7, 0);
+
+    std::vector<TradingSignal> emitted;
+    agg.setOutputCallback([&](const TradingSignal &s)
+        {
+            emitted.push_back(s);
+        });
+
+    agg.addSignal(make_signal(SignalType::Buy, "ETH_USDT", 0.62,
+                              "momentum_scalper_ETH_USDT"));
+    agg.addSignal(make_signal(SignalType::Buy, "ETH_USDT", 1.00,
+                              "ema_resonance_scalper_ETH_USDT"));
+    agg.addSignal(make_signal(SignalType::Sell, "ETH_USDT", 0.30,
+                              "eth_scalper_ETH_USDT"));
+
+    ASSERT_EQ(1u, emitted.size());
+    EXPECT_EQ("signal_aggregator", emitted[0].strategy_id);
+    EXPECT_EQ("ema_resonance_scalper_ETH_USDT", emitted[0].contributor_id);
+}
+
 TEST(SignalAggregator, MultipleBuySignalsAggregate)
 {
     auto agg = make_aggregator(0.7, 0);

@@ -46,13 +46,26 @@ struct EmbeddedStack
 /// Callers must marshal to their own thread before touching UI state.
 using StackReady = std::function<void(const EmbeddedStack &)>;
 
+/// Invoked on the engine thread when runTrade() is leaving and its stack
+/// frames (including every MethodRegistry) are still alive, immediately
+/// before they are destroyed.
+///
+/// The client dispatches control methods through a thread pool, so a call
+/// can be in flight while the engine stops. This hook is the only point where
+/// the client can (1) reject new dispatches and (2) wait for the in-flight
+/// ones before the registry frames die. Without it a live→paper switch can
+/// dereference a destroyed registry (2026-12-12 segfault).
+using StackStopping = std::function<void()>;
+
 /// Run the engine on the calling thread until requestStop() is called.
 /// `configPath` is a normal engine TOML (the client's generated profile).
 /// `paper` must agree with the config's [paper] enabled flag, exactly like the
 /// headless `paper` subcommand; a mismatch aborts with a diagnostic.
+/// `onStackStopping` runs on the engine thread before the registries die;
+/// pass an empty function when no local dispatch is possible.
 /// Returns the same exit code the headless binary would use.
 int runEmbedded(const std::string &configPath, StackReady onStackReady,
-                bool paper = false);
+                StackStopping onStackStopping, bool paper = false);
 
 /// Ask runEmbedded() to leave its main loop and shut the engine down.
 void requestStop();

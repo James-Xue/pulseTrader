@@ -80,6 +80,11 @@ ApplicationWindow {
         id: secondaryEngine
         objectName: "secondaryEngineController"
         autoConnectEnabled: false
+        // The mirror targets the OTHER engine. In the ETH weekend mode that
+        // engine is the external LIVE monitor process on 8081 (not an
+        // in-process stack), so this controller must dial a real socket even
+        // though the primary paper engine uses local dispatchers.
+        Component.onCompleted: setSocketTransport(true)
     }
 
     /// Port the mirror is attached to (0 = never attached this session).
@@ -102,10 +107,17 @@ ApplicationWindow {
         if (!root.showShell) {
             return
         }
-        // Embedded paper mode has no live stack to mirror: the paper engine is
-        // the only stack in this process. (Embedded live mode DOES host the
-        // sim stack, so the mirror attaches normally there.)
-        if (engine.paperMode && paperLauncher && paperLauncher.embedded) {
+        // Embedded paper mode normally has no live stack to mirror — unless
+        // the ETH mode's external LIVE monitor is running. That monitor is
+        // exactly the real account the dashboard shows beside the paper one.
+        if (engine.paperMode && paperLauncher && paperLauncher.embedded
+            && !(monitorLauncher && monitorLauncher.running)) {
+            // No live stack to mirror. Drop a mirror left over from a monitor
+            // that stopped, or it would reconnect to 8081 forever.
+            if (root.secondaryPort !== 0) {
+                secondaryEngine.disconnectFromEngine()
+                root.secondaryPort = 0
+            }
             return
         }
         if (engine.connectionState !== EngineController.Ready) {
@@ -124,9 +136,96 @@ ApplicationWindow {
         }
     }
 
+    /// One-click weekend switch: gold CFD (live engine) → ETH futures (paper).
+    ///
+    /// Order matters:
+    /// 1. Disarm the gold sim→real mirror FIRST. control.json survives the
+    ///    engine stop; an armed mirror would point at a CFD stack that is
+    ///    about to disappear.
+    /// 2. Stop the live engine. The embedded GT runtime and the co-hosted
+    ///    gold sim stop with it (operator decision: both stop on weekends).
+    /// 3. Persist the ETH paper profile, start the embedded paper engine and
+    ///    attach the primary controller to 8082.
+    function switchToEthPaper() {
+        if (!accounts || !launcher || !engine || !accounts.unlocked) {
+            return false
+        }
+
+        packControl.syncReal = false
+        packControl.reverse = false
+
+        // The setters only adopt the new state after a successful write. If
+        // either switch is still on, the control file could not be updated;
+        // stopping the engine would leave the gold executor armed against a
+        // stack that no longer exists.
+        if (packControl.syncReal || packControl.reverse) {
+            return false
+        }
+
+        launcher.stop()
+        engine.disconnectFromEngine()
+
+        engine.setPaperProfile("eth")
+        engine.setPaperMode(true)
+
+        if (!launcher.startEthPaperWithProxy(accounts.profileProxy)) {
+            // Never persist a mode that failed to start: fall back to the
+            // historical gold paper profile so the next Connect works.
+            engine.setPaperMode(false)
+            engine.setPaperProfile("gold")
+            return false
+        }
+
+        // The real account card needs its own LIVE stack. The in-process slot
+        // is the paper engine, so the monitor runs as a separate process on
+        // 8081 with the real credentials (signal-only, no gold GT/sim). A
+        // failure is non-fatal: the paper side still works and the LIVE card
+        // shows the launcher error.
+        monitorLauncher.startEthMonitor(accounts.profileApiKey,
+                                        accounts.profileApiSecret,
+                                        accounts.profileNetwork,
+                                        accounts.profileProxy,
+                                        8081)
+
+        profile.connectRequested = true
+        engine.connectToEngine("127.0.0.1", 8082, false, "")
+        return true
+    }
+
+    /// Switch back to gold. The embedded GT runtime finalizes CPython when
+    /// its engine stops and refuses a second start in the same process, so
+    /// this restores the live preference and asks for a client restart
+    /// instead of pretending the gold team will run again.
+    function switchToGoldLive() {
+        if (!launcher || !engine) {
+            return
+        }
+
+        monitorLauncher.stop()
+        launcher.stop()
+        engine.disconnectFromEngine()
+        engine.setPaperProfile("gold")
+        engine.setPaperMode(false)
+        goldRestartDialog.open()
+    }
+
+    ConfirmDialog {
+        id: goldRestartDialog
+        title: qsTr("Back to gold live")
+        message: qsTr("The gold engine's GT runtime cannot restart in the same process, so the client must be closed and reopened. After unlocking, the saved gold profile starts the live engine (the mirror stays off until you re-enable it).")
+        confirmText: qsTr("Close client")
+        cancelText: qsTr("Later")
+        onConfirmed: Qt.quit()
+    }
+
     Connections {
         target: engine
         function onConnectionStateChanged() { root.attachSecondaryEngine() }
+    }
+
+    Connections {
+        target: monitorLauncher
+        function onRunningChanged() { root.attachSecondaryEngine() }
     }
 
     onShowShellChanged: {
@@ -199,6 +298,21 @@ ApplicationWindow {
     /// running live + paper together is the point of the dual dashboard.
     EngineLauncher {
         id: paperLauncher
+    }
+
+    /// ETH weekend mode: the real-account monitor runs as its own process
+    /// because the in-process slot hosts the ETH paper engine. It exposes the
+    /// real futures account on 8081 so the dashboard keeps its LIVE card.
+    EngineLauncher {
+        id: monitorLauncher
+    }
+
+    /// Mirror-gate file bridge for the weekend ETH switch. Disarming the gold
+    /// sim→real mirror is the first step of the switch: the control file
+    /// survives the engine stop, so leaving it armed would keep the gold
+    /// executor pointed at a live account that no longer has a CFD stack.
+    PackControl {
+        id: packControl
     }
 
     /// Local market-data server for downstream consumers (the gold-trader
@@ -448,6 +562,7 @@ ApplicationWindow {
                 account: accounts
                 launcher: launcher
                 engine: engine
+                monitorLauncher: monitorLauncher
             }
 
             // -- Sidebar + pages --------------------------------------------
@@ -509,6 +624,11 @@ ApplicationWindow {
                             controller: engine
                             liveController: root.liveController
                             paperController: root.paperController
+                            ethPaperActive: engine.paperMode
+                                            && engine.paperProfile === "eth"
+                            monitorLauncher: monitorLauncher
+                            switchToEthPaper: root.switchToEthPaper
+                            switchToGoldLive: root.switchToGoldLive
                         }
                         PositionsPage { controller: engine }
                         OrdersPage { controller: engine }

@@ -1033,6 +1033,7 @@ PulseError parsePaper(const toml::value &root, PaperConfig &out)
         "spot_fee_rate",
         "cfd_commission_usdt_per_lot",
         "cfd_swap_usdt_per_lot_per_day",
+        "futures_catastrophe_stop_pct",
         "slippage_bps",
         "fill_ratio",
         "max_mark_age_ms",
@@ -1069,6 +1070,9 @@ PulseError parsePaper(const toml::value &root, PaperConfig &out)
     out.cfd_swap_usdt_per_lot_per_day = toml::find_or(
         sec, "cfd_swap_usdt_per_lot_per_day",
         out.cfd_swap_usdt_per_lot_per_day);
+    out.futures_catastrophe_stop_pct = toml::find_or(
+        sec, "futures_catastrophe_stop_pct",
+        out.futures_catastrophe_stop_pct);
     out.slippage_bps = toml::find_or(sec, "slippage_bps", out.slippage_bps);
     out.fill_ratio = toml::find_or(sec, "fill_ratio", out.fill_ratio);
     out.max_mark_age_ms =

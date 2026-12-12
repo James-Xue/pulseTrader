@@ -669,6 +669,13 @@ struct PaperConfig
     /// PnL); set a real value once Gate's TradFi swap rate is known.
     double cfd_swap_usdt_per_lot_per_day = 0.0;
 
+    /// Venue-side catastrophe stop for FUTURES positions, as a fraction of
+    /// the entry price (0.05 = 5%). The paper venue does not place exchange
+    /// trigger orders, so this is the floor a futures position gets when the
+    /// entry order carries no explicit sl_price. 0 disables it; CFD positions
+    /// keep their existing sl_price/tp_price model.
+    double futures_catastrophe_stop_pct = 0.0;
+
     /// Execution realism knobs. slippage_bps is applied directionally to
     /// market fills; fill_ratio models partial fills (1.0 = all-or-nothing).
     double slippage_bps = 0.0;

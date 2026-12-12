@@ -214,7 +214,7 @@ Dialog {
                     }
                     SelectableText {
                         Layout.preferredWidth: 100
-                        text: Format.money(modelData.fees)
+                        text: Format.fee(modelData.fees)
                         color: Style.secondaryText
                         font.pixelSize: Style.fontSizeSmall
                         font.family: Style.monoFamily
@@ -256,7 +256,7 @@ Dialog {
                            ? (100 * root.totals.winRate).toFixed(1) + "%"
                            : Format.dash)
                       .arg(Format.signed(root.totals.net))
-                      .arg(Format.money(root.totals.fees))
+                      .arg(Format.fee(root.totals.fees))
             }
 
             MacButton {

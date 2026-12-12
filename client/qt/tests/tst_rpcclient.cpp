@@ -30,6 +30,8 @@ private slots:
     void unknownReplyIdIsIgnored();
     void reconnectsAfterInitialRefusal();
     void arrayResultIsDelivered();
+    void embeddedDispatcherRemovalReturnsToConnecting();
+    void forceSocketTransportDialsWhileEmbedded();
 
 private:
     /// Read one newline-terminated request from `peer` and return it parsed.
@@ -377,6 +379,60 @@ void TestRpcClient::arrayResultIsDelivered()
              delivered.at(0).toObject().value(QStringLiteral("id")).toString());
 
     disconnect(&server, nullptr, &context, nullptr);
+}
+
+void TestRpcClient::embeddedDispatcherRemovalReturnsToConnecting()
+{
+    // A live→paper switch removes the old engine's dispatchers just before
+    // the new engine publishes its own. A client that stayed Ready through
+    // that gap answered every call with "no in-process backend" — the red
+    // banner the operator saw (2026-12-12).
+    RpcClient::setEmbeddedMode(true);
+
+    RpcClient client(QStringLiteral("embedded-test"));
+    client.setEndpoint(QStringLiteral("127.0.0.1"), 8082, false);
+
+    const auto dispatcher = [](const QByteArray&)
+    {
+        return QByteArrayLiteral("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}\n");
+    };
+
+    RpcClient::setLocalDispatcher(8082, dispatcher);
+    client.connectToEngine();
+    QCOMPARE(client.state(), RpcClient::State::Ready);
+
+    RpcClient::clearLocalDispatchers();
+    QTRY_COMPARE(client.state(), RpcClient::State::Connecting);
+
+    // The next engine publishes its registry: the waiting client flips back.
+    RpcClient::setLocalDispatcher(8082, dispatcher);
+    QTRY_COMPARE(client.state(), RpcClient::State::Ready);
+
+    RpcClient::clearLocalDispatchers();
+    RpcClient::setEmbeddedMode(false);
+}
+
+void TestRpcClient::forceSocketTransportDialsWhileEmbedded()
+{
+    // The ETH weekend mode hosts the paper engine in-process while its LIVE
+    // monitor is an external process on 8081. The secondary controller must
+    // dial that socket even though embedded mode is on process-wide.
+    RpcClient::setEmbeddedMode(true);
+
+    RpcClient client(QStringLiteral("forced-socket"));
+    client.setForceSocketTransport(true);
+
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    client.setEndpoint(QStringLiteral("127.0.0.1"), server.serverPort(),
+                       false);
+    client.connectToEngine();
+
+    QTRY_VERIFY_WITH_TIMEOUT(server.hasPendingConnections(), 3000);
+
+    client.disconnectFromEngine();
+    RpcClient::setEmbeddedMode(false);
 }
 
 QTEST_MAIN(TestRpcClient)

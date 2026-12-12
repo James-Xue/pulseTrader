@@ -15,6 +15,8 @@
 
 #include "core/types.hpp"
 
+#include <cmath>
+
 namespace pulse::core::fill_math
 {
 
@@ -25,6 +27,31 @@ namespace pulse::core::fill_math
 /// on the buy leg only, so callers model that separately.
 inline constexpr double kDefaultFuturesTakerRate = 0.0005;
 inline constexpr double kDefaultSpotTakerRate = 0.001;
+
+/// Fee accounting quantum: 0.0001 USDT.
+///
+/// Operator rule (2026-12-12): every fee is rounded UP to this quantum,
+/// never down. Small-notional ETH futures fills (1 contract = 0.01 ETH)
+/// produce fees around 0.0073 USDT, and a two-decimal display made them look
+/// like 0.01/0.00; ceiling rounding keeps the ledger conservative and makes
+/// the four-decimal display exact.
+inline constexpr double kFeeQuantum = 0.0001;
+
+/// Round a fee UP to kFeeQuantum. Non-finite or non-positive inputs yield 0.
+///
+/// The epsilon guard is load-bearing: a value already on a quantum boundary
+/// (e.g. 0.0073 × 10000 = 73.00000000000001 in binary floating point) must
+/// not be lifted to the next unit by representation error.
+[[nodiscard]] inline double ceilFee(double fee) noexcept
+{
+    if (!std::isfinite(fee) || fee <= 0.0)
+    {
+        return 0.0;
+    }
+
+    constexpr double kScale = 1.0 / kFeeQuantum;
+    return std::ceil(fee * kScale - 1e-9) / kScale;
+}
 
 /// Fee for one fill.
 ///
@@ -54,7 +81,8 @@ inline constexpr double kDefaultSpotTakerRate = 0.001;
         rate = (MarketType::Futures == market) ? kDefaultFuturesTakerRate
                                                : kDefaultSpotTakerRate;
     }
-    return quantity * price * quanto_multiplier * rate;
+    // Operator rule: round fees UP to 0.0001 USDT, never down.
+    return ceilFee(quantity * price * quanto_multiplier * rate);
 }
 
 /// Gross PnL of one position at `mark`, before fees.

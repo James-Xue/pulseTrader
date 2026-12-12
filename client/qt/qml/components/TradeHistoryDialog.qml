@@ -4,12 +4,13 @@ import QtQuick.Layouts
 import QtQuick.Window
 import Pulse.Client
 
-/// Read-only CFD trade history for one engine.
+/// Read-only market-scoped trade history for one engine.
 ///
 /// Opened from the Dashboard's LIVE / SIM account cards. The data comes from
 /// the controller's existing get_trade_history poll (merged into round trips
-/// by EngineController::mergedTradeHistory); this dialog only filters the rows
-/// to the CFD market and renders them. It never places or changes anything.
+/// by EngineController::mergedTradeHistory); this dialog filters the rows to
+/// `marketFilter` ("cfd" for gold, "futures" for the ETH simulation) and
+/// renders them. It never places or changes anything.
 ///
 /// The table is laid out from one shared column model (`columns`): the header
 /// and every row are generated from the same ratios, inside the same width, so
@@ -22,8 +23,15 @@ Dialog {
     property string accountTitle: qsTr("LIVE")
     property string tone: "live"
     property string endpoint: ""
+    /// Market the table is scoped to: "cfd" for the gold desk (the default,
+    /// historical behaviour) or "futures" for the weekend ETH simulation.
+    property string marketFilter: "cfd"
 
-    title: qsTr("%1 · CFD trade history").arg(root.accountTitle)
+    readonly property string marketLabel: "futures" === root.marketFilter
+                                          ? qsTr("Futures") : qsTr("CFD")
+
+    title: qsTr("%1 · %2 trade history")
+           .arg(root.accountTitle).arg(root.marketLabel)
     modal: false
     /// Own top-level window. As an in-window popup, the dialog's Overlay
     /// covered the frameless main window's 4 px resize zones and the operator
@@ -123,7 +131,8 @@ Dialog {
 
     onControllerChanged: root.strategyFilter = ""
 
-    /// The CFD rows, newest first as the controller already sorts them. Each
+    /// The scoped-market rows, newest first as the controller already sorts
+    /// them. Each
     /// row is copied so a `dateKey` can be attached: ListView sections need a
     /// model role, and the controller's page has none. The key follows the
     /// leg that defines the row (exit when closed, entry while open), which is
@@ -133,9 +142,15 @@ Dialog {
         const out = []
         for (let i = 0; i < orders.length; ++i) {
             const order = orders[i]
-            const cfd = (root.marketOf(order) === "cfd")
-                        || (String(order.symbol || "").toUpperCase() === "XAUUSD")
-            if (!cfd) {
+            const market = root.marketOf(order)
+            // Legacy XAUUSD rows predate the explicit market type; they stay
+            // in the CFD view only. A futures scope must never show them.
+            const xauLegacy = (String(order.symbol || "").toUpperCase()
+                               === "XAUUSD")
+            const matches = ("" === root.marketFilter)
+                            || (market === root.marketFilter)
+                            || ("cfd" === root.marketFilter && xauLegacy)
+            if (!matches) {
                 continue
             }
             // Legacy venue exits (`paper_exit_*`) with no paired entry leg
@@ -397,7 +412,7 @@ Dialog {
         case "qty":
             return Format.qty(row.quantity)
         case "fees":
-            return Format.money(row.fees)
+            return Format.fee(row.fees)
         case "excursions":
             if (undefined === row.mfe_usd || null === row.mfe_usd
                 || undefined === row.mae_usd || null === row.mae_usd) {
@@ -578,7 +593,7 @@ Dialog {
                     }
                     SelectableText {
                         text: root.loading ? Format.dash
-                                           : "%1 USDT".arg(Format.money(root.stats.fees))
+                                           : "%1 USDT".arg(Format.fee(root.stats.fees))
                         color: Style.text
                         font.pixelSize: Style.fontSize
                         font.family: Style.monoFamily
@@ -876,9 +891,11 @@ Dialog {
                         wrapMode: Text.WordWrap
                         text: root.loading ? qsTr("Loading trade history…")
                                : ("" !== root.strategyFilter
-                                  ? qsTr("No CFD trades for %1")
+                                  ? qsTr("No %1 trades for %2")
+                                        .arg(root.marketLabel)
                                         .arg(root.strategyFilter)
-                                  : qsTr("No CFD trades recorded"))
+                                  : qsTr("No %1 trades recorded")
+                                        .arg(root.marketLabel))
                         color: Style.tertiaryText
                         font.pixelSize: Style.fontSizeSmall
                     }
@@ -935,7 +952,7 @@ Dialog {
         id: dailyPnl
         controller: root.controller
         orders: root.filteredRows
-        scopeLabel: root.accountTitle + " CFD"
+        scopeLabel: root.accountTitle + " " + root.marketLabel
                     + ("" !== root.strategyFilter
                        ? " · " + root.strategyFilter : "")
     }

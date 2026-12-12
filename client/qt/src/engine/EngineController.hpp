@@ -145,6 +145,11 @@ class EngineController : public QObject
     /// Live (launch 8081) vs paper (attach to the running 8082 engine).
     Q_PROPERTY(bool paperMode READ paperMode WRITE setPaperMode
                NOTIFY paperModeChanged)
+    /// Which paper engine to start: "gold" (the historical CFD profile) or
+    /// "eth" (the weekend ETH futures simulation). Persisted so reopening the
+    /// client keeps the operator in the same paper mode.
+    Q_PROPERTY(QString paperProfile READ paperProfile WRITE setPaperProfile
+               NOTIFY paperProfileChanged)
     Q_PROPERTY(bool autoConnect READ autoConnect CONSTANT)
     /// Lets a second controller (the dual-engine dashboard's read-only mirror)
     /// join the object graph without also honouring PULSE_CLIENT_HOST. The
@@ -267,6 +272,11 @@ public:
     /// Persisted profile mode: false = live engine on 8081, true = attach to
     /// the paper engine on 8082 (no engine launch, no credentials).
     Q_INVOKABLE void setPaperMode(bool enabled);
+    Q_INVOKABLE void setPaperProfile(const QString& profile);
+    /// Force the three control clients onto a real TCP socket even though the
+    /// process is in embedded mode. The dual dashboard's secondary controller
+    /// targets the external ETH LIVE monitor, not an in-process stack.
+    Q_INVOKABLE void setSocketTransport(bool enabled);
 
     [[nodiscard]] ConnectionState connectionState() const { return m_connectionState; }
     [[nodiscard]] QString engineVersion() const { return m_engineVersion; }
@@ -381,6 +391,7 @@ public:
     [[nodiscard]] bool spotHoldingsEnabled() const { return m_spotHoldingsEnabled; }
     [[nodiscard]] bool redUp() const { return m_redUp; }
     [[nodiscard]] bool paperMode() const { return m_paperMode; }
+    [[nodiscard]] QString paperProfile() const { return m_paperProfile; }
 
     /// True when PULSE_CLIENT_HOST was set at startup, in which case the
     /// controller connected without waiting for the dialog. Used by smoke
@@ -456,6 +467,7 @@ signals:
     void spotHoldingsEnabledChanged();
     void redUpChanged();
     void paperModeChanged();
+    void paperProfileChanged();
     /// Fires on select, on selection loss, and on every strategies refresh.
     void selectedStrategyChanged();
     /// Fires on every successful `get_gold_trader` reply.
@@ -640,6 +652,9 @@ private:
     bool m_spotHoldingsEnabled = false;
     bool m_redUp = true;
     bool m_paperMode = false;
+    /// "gold" = the historical CFD paper engine; "eth" = the weekend ETH
+    /// futures simulation. Anything else falls back to "gold".
+    QString m_paperProfile = QStringLiteral("gold");
     bool m_autoConnect = false;
     bool m_autoConnectEnabled = true;
 };

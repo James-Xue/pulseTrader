@@ -45,6 +45,22 @@ TEST(FillMathTest, NegativeRate_DisablesFees)
                               1.0, 4000.0, 100.0, MarketType::Cfd, -1.0));
 }
 
+TEST(FillMathTest, FeesRoundUpToTheQuantum)
+{
+    // Operator rule (2026-12-12): fees use ceiling, never floor.
+    // 1 contract × 1455.32 × 0.01 = 14.5532 notional × 0.0005 = 0.0072766.
+    EXPECT_DOUBLE_EQ(0.0073, core::fill_math::feeFor(
+                                 1.0, 1455.32, 0.01, MarketType::Futures,
+                                 0.0005));
+    // Maker: 1 × 3001 × 0.01 × 0.0002 = 0.006002 -> 0.0061.
+    EXPECT_DOUBLE_EQ(0.0061, core::fill_math::feeFor(
+                                 1.0, 3001.0, 0.01, MarketType::Futures,
+                                 0.0002));
+    // A fee already on the quantum grid must not be bumped by FP error.
+    EXPECT_DOUBLE_EQ(0.2, core::fill_math::feeFor(
+                              20.0, 2000.0, 0.01, MarketType::Futures, 0.0));
+}
+
 // ---------------------------------------------------------------------------
 // positionPnl — long and short mirror
 // ---------------------------------------------------------------------------

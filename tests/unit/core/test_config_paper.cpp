@@ -151,6 +151,72 @@ TEST(ConfigPaperTest, FillRatioMustBeInRange)
     expectInvalid(cfg, "fill_ratio");
 }
 
+TEST(ConfigPaperTest, FuturesCatastropheStopMustBeBelowOne)
+{
+    PulseConfig cfg = makePaperConfig();
+    cfg.paper.futures_catastrophe_stop_pct = 0.05;
+    expectValid(cfg);
+
+    // A 100% stop would mean "exit at zero"; the venue must refuse it.
+    cfg.paper.futures_catastrophe_stop_pct = 1.0;
+    expectInvalid(cfg, "futures_catastrophe_stop_pct");
+}
+
+TEST(ConfigPaperTest, FuturesCatastropheStopIsParsed)
+{
+    // The [paper] parser is strict about unknown keys, so a new key must be
+    // added to its allow-list or the generated ETH profile fails to load.
+    const auto path = std::filesystem::temp_directory_path()
+        / "pulse-paper-futures-stop.toml";
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "symbols = [\"XAUUSD\"]\n"
+               "active_market = \"cfd\"\n"
+               "[exchange]\n"
+               "testnet = false\n"
+               "apiKey = \"\"\n"
+               "apiSecret = \"\"\n"
+               "[log]\n"
+               "level = \"info\"\n"
+               "logDir = \"logs/paper\"\n"
+               "[paper]\n"
+               "enabled = true\n"
+               "account_id = \"paper-test\"\n"
+               "initial_balance_usdt = 10000.0\n"
+               "state_file = \"data/paper-test-state.json\"\n"
+               "lock_file = \"data/paper-test.lock\"\n"
+               "futures_catastrophe_stop_pct = 0.05\n"
+               "[paper.contract_volume]\n"
+               "XAUUSD = 100.0\n"
+               "[control]\n"
+               "enabled = true\n"
+               "bindAddress = \"127.0.0.1\"\n"
+               "port = 8082\n"
+               "[sqlite]\n"
+               "enabled = true\n"
+               "dbPath = \"data/paper-test-trades.db\"\n"
+               "[strategy]\n"
+               "signal_only = true\n"
+               "[[strategy.instances]]\n"
+               "name = \"momentum_scalper\"\n"
+               "symbol = \"XAUUSD\"\n"
+               "market_type = \"cfd\"\n"
+               "leverage = 10\n"
+               "order_quantity = 0.01\n"
+               "min_confidence = 0.6\n"
+               "enabled = true\n"
+               "poll_interval_ms = 500\n";
+    }
+
+    const auto result = loadConfigFile(path.string());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    EXPECT_DOUBLE_EQ(0.05,
+                     value(result).paper.futures_catastrophe_stop_pct);
+}
+
 TEST(ConfigPaperTest, UnknownKeyInsidePaperIsAHardParseError)
 {
     const auto path = std::filesystem::temp_directory_path()

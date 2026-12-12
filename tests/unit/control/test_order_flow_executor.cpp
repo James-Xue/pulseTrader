@@ -1115,6 +1115,59 @@ TEST_F(OrderFlowTest, OnSignalModifiedOrderIsPlaced)
     EXPECT_LT(m_placer->placed[0].quantity, 1.0);
 }
 
+// The aggregator keeps its public id ("signal_aggregator") but carries the
+// dominant contributor in contributor_id. Sizing and attribution must follow
+// that contributor; before the fix every aggregated fill matched the FIRST
+// instance on the symbol, so a five-strategy simulation produced PnL under
+// one strategy's name (2026-12-12).
+TEST_F(OrderFlowTest, AggregatedSignalUsesContributorForSizingAndAttribution)
+{
+    StrategyInstanceConfig first;
+    first.name = "momentum_scalper";
+    first.symbol = "BTC_USDT";
+    first.market_type = MarketType::Futures;
+    first.order_quantity = 1.0;
+    first.leverage = 10.0;
+    first.enabled = true;
+    m_strategyCfg.strategies.push_back(first);
+
+    StrategyInstanceConfig second;
+    second.name = "ema_resonance_scalper";
+    second.symbol = "BTC_USDT";
+    second.market_type = MarketType::Futures;
+    second.order_quantity = 3.0;
+    second.leverage = 10.0;
+    second.enabled = true;
+    m_strategyCfg.strategies.push_back(second);
+
+    m_flow = std::make_unique<OrderFlowExecutor>(
+        m_strategyCfg, *m_riskMgr, *m_positionMgr, *m_drawdownGuard,
+        nullptr, m_placer.get(), nullptr,
+        nullptr, m_tracker.get(), nullptr,
+        nullptr, nullptr, m_restMutex, nullptr);
+
+    TradingSignal sig;
+    sig.type = SignalType::Buy;
+    sig.symbol = "BTC_USDT";
+    sig.price = 65000.0;
+    sig.strategy_id = "signal_aggregator";
+    sig.contributor_id = "ema_resonance_scalper_BTC_USDT";
+    sig.market_type = MarketType::Futures;
+    sig.confidence = 0.9;
+
+    m_flow->onSignal(sig);
+    ASSERT_EQ(1, m_placer->place_count);
+    // The contributor's order_quantity (3), not the first instance's (1).
+    EXPECT_DOUBLE_EQ(3.0, m_placer->placed[0].quantity);
+
+    completeOrder("fake_1", Side::Buy, 3.0, 65000.0);
+
+    ASSERT_EQ(1, m_positionMgr->openPositionCount());
+    const auto positions = m_positionMgr->getAllPositions();
+    ASSERT_EQ(1u, positions.size());
+    EXPECT_EQ("ema_resonance_scalper_BTC_USDT", positions[0].attribution);
+}
+
 // When a Modified order fails to place (exchange error), its reservation must
 // be released so subsequent signals can still place. Before the fix the
 // leaked reservation permanently exhausted the symbol budget, rejecting every

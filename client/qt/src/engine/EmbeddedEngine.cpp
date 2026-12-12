@@ -103,17 +103,14 @@ bool EmbeddedEngine::start(const QString& configPath, bool paper)
                 }
             }
 
-            auto dispatcher = [alive, registry](const QByteArray& line) -> QByteArray
+            // Route every local call through the locked dispatcher: it
+            // re-checks liveness and reads g_registries under g_registryMutex.
+            // Capturing the raw registry here let an in-flight call outlive
+            // the engine's stack frame and dereference a destroyed registry
+            // during a live→paper switch (2026-12-12 segfault).
+            auto dispatcher = [port](const QByteArray& line) -> QByteArray
             {
-                if (!alive->load(std::memory_order_acquire) || nullptr == registry)
-                {
-                    return engineStoppedReply();
-                }
-
-                const std::string reply =
-                    pulse::control::JsonRpcServer::dispatchLine(
-                        line.toStdString(), *registry);
-                return QByteArray::fromStdString(reply);
+                return EmbeddedEngine::dispatch(port, line);
             };
 
             QCoreApplication* app = QCoreApplication::instance();
@@ -128,7 +125,23 @@ bool EmbeddedEngine::start(const QString& configPath, bool paper)
             }, Qt::QueuedConnection);
         };
 
-        const int exitCode = pulse::engine::runEmbedded(path, ready, paper);
+        // The engine calls this on its own thread while its registry frames
+        // are still alive. Flip liveness first (new dispatches short-circuit),
+        // then take the dispatch mutex: that waits for calls already inside
+        // EmbeddedEngine::dispatch() and guarantees none can obtain a registry
+        // pointer once the engine unwinds.
+        auto stopping = [alive]()
+        {
+            alive->store(false, std::memory_order_release);
+
+            std::lock_guard<std::mutex> lock(g_registryMutex);
+            g_registries.clear();
+            g_livePort = 0;
+            g_simPort = 0;
+        };
+
+        const int exitCode =
+            pulse::engine::runEmbedded(path, ready, stopping, paper);
 
         alive->store(false, std::memory_order_release);
 

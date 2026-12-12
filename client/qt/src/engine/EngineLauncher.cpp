@@ -180,6 +180,9 @@ QString EngineLauncher::findEngineBinary()
     const QStringList candidates = {
         appDir + QStringLiteral("/../build/apps/pulsetrader/pulsetrader"),
         appDir + QStringLiteral("/../build_headless/apps/pulsetrader/pulsetrader"),
+        // The combined SPC build places the standalone binary beside the
+        // client's own tree (build_single/client/qt -> build_single/apps).
+        appDir + QStringLiteral("/../../apps/pulsetrader/pulsetrader"),
         appDir + QStringLiteral("/pulsetrader"),
     };
 
@@ -503,6 +506,13 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
         activeMarket = QStringLiteral("cfd");
     }
 
+    // A futures profile whose symbol list carries ETH_USDT is the weekend ETH
+    // simulation profile. It reuses the paper engine end to end (strategies,
+    // signals, risk, control socket) and swaps only the venue economics and
+    // the strategy set; the gold/CFD paper path below stays untouched.
+    const bool ethFutures = (QStringLiteral("futures") == activeMarket)
+                            && list.contains(QStringLiteral("ETH_USDT"));
+
     const QString data = QDir(repoRoot).filePath(QStringLiteral("data"));
     const QString logs = QDir(repoRoot).filePath(QStringLiteral("logs/paper"));
     const QString primary = list.first();
@@ -541,6 +551,120 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
     out << "logDir = \"" << tomlString(logs) << "\"\n";
     out << "toConsole = true\n";
     out << "toFile = false\n";
+
+    if (ethFutures)
+    {
+        // Weekend ETH simulation (2026-12-12). Five 1m signal strategies run
+        // with auto_trade ON against the paper venue's futures leg; the venue
+        // charges maker/taker bps and applies a 5% catastrophe stop because
+        // it cannot place exchange trigger orders.
+        const QString ethDb = QDir(data).filePath(
+            QStringLiteral("eth-trades-paper.db"));
+        const QString ethState = QDir(data).filePath(
+            QStringLiteral("eth-paper-state.json"));
+        const QString ethLock = QDir(data).filePath(
+            QStringLiteral("engine.eth-paper.lock"));
+
+        out << "\n[strategy]\n";
+        out << "signal_only = false\n";
+        out << "signal_aggregator_threshold = 0.7\n";
+        out << "signal_cooldown_sec = 30\n";
+
+        const auto appendInstance = [&out](const char* name,
+                                           const char* customParams)
+        {
+            out << "\n[[strategy.instances]]\n";
+            out << "name = \"" << name << "\"\n";
+            out << "symbol = \"ETH_USDT\"\n";
+            out << "market_type = \"futures\"\n";
+            out << "leverage = 10\n";
+            out << "margin_mode = \"cross\"\n";
+            // Basic order unit (operator decision 2026-12-12): 10 contracts =
+            // 0.1 ETH. One contract (0.01 ETH) was too small to be meaningful.
+            out << "order_quantity = 10\n";
+            out << "min_confidence = 0.6\n";
+            out << "enabled = true\n";
+            out << "poll_interval_ms = 500\n";
+
+            if (nullptr != customParams && '\0' != customParams[0])
+            {
+                out << customParams << "\n";
+            }
+        };
+
+        appendInstance("momentum_scalper", "");
+        appendInstance("mean_reversion_scalper", "");
+        appendInstance("supertrend_scalper", "");
+        // The confidence scales are load-bearing: with the engine defaults the
+        // EMA-distance confidence never clears 0.6 and the strategy is muted
+        // (2026-08-23 finding). Keep the calibrated values.
+        appendInstance(
+            "eth_scalper",
+            "custom_params = { eth_spike_filter_usd = 120, "
+            "eth_spike_filter_pct = 1.5, eth_spike_filter_atr = 3.0, "
+            "eth_atr_step = 0.05, eth_min_confidence_scale = 20.0 }");
+        appendInstance(
+            "ema_resonance_scalper",
+            "custom_params = { res_ema_p1 = 7, res_ema_p2 = 14, "
+            "res_ema_p3 = 30, res_ema_p4 = 60, res_ema_p5 = 200, "
+            "res_conf_scale = 2.0 }");
+
+        // Envelope for the 10-contract unit (operator decision 2026-12-12):
+        // 10 contracts = 0.1 ETH, i.e. ~146 USDT at $1460 and ~300 USDT at
+        // $3000. The 600 USDT caps admit two concurrent 10-contract positions
+        // up to roughly $3000 ETH; maxOpenPositions still bounds the book to
+        // two entries. Margin at 10x is ~15-30 USDT per entry inside the
+        // 100 USDT paper wallet.
+        out << "\n[risk]\n";
+        out << "maxPositionNotional = 600\n";
+        out << "maxPositionNotionalFutures = 600\n";
+        out << "maxSymbolNotional = 600\n";
+        out << "maxOpenPositions = 2\n";
+        out << "maxDailyDrawdown = 0.5\n";
+        out << "maxDrawdown = 0.5\n";
+        out << "max_leverage = 10\n";
+        out << "protective_exit_enabled = false\n";
+        out << "maxOrdersPerSec = 5\n";
+
+        out << "\n[control]\n";
+        out << "enabled = true\n";
+        out << "bindAddress = \"127.0.0.1\"\n";
+        out << "port = 8082\n";
+
+        out << "\n[sqlite]\n";
+        out << "enabled = true\n";
+        out << "dbPath = \"" << tomlString(ethDb) << "\"\n";
+        out << "record_signals = true\n";
+
+        out << "\n[paper]\n";
+        out << "enabled = true\n";
+        out << "account_id = \"eth-paper\"\n";
+        out << "initial_balance_usdt = 100.0\n";
+        out << "state_file = \"" << tomlString(ethState) << "\"\n";
+        out << "lock_file = \"" << tomlString(ethLock) << "\"\n";
+        out << "maker_fee_rate = 0.0002\n";
+        out << "taker_fee_rate = 0.0005\n";
+        out << "spot_fee_rate = 0.001\n";
+        out << "cfd_commission_usdt_per_lot = 6.0\n";
+        out << "cfd_swap_usdt_per_lot_per_day = 0.0\n";
+        // No exchange trigger orders exist in the paper venue; this is the
+        // futures floor tick() enforces (gap-honest, at the observed mark).
+        out << "futures_catastrophe_stop_pct = 0.05\n";
+        out << "slippage_bps = 0.0\n";
+        out << "fill_ratio = 1.0\n";
+        out << "max_mark_age_ms = 5000\n";
+        out << "maintenance_rate = 0.005\n";
+        out << "cfd_stop_out_level = 0.5\n";
+        out << "stop_out_enabled = true\n";
+        out << "snapshot_interval_ms = 1000\n";
+        out << "\n[paper.contract_volume]\n";
+        out << "ETH_USDT = 0.01\n";
+        out << "\n[paper.price_tick]\n";
+        out << "ETH_USDT = 0.01\n";
+
+        out.flush();
+        return config;
+    }
 
     out << "\n[strategy]\n";
     out << "signal_only = true\n";
@@ -615,6 +739,185 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
 
     out.flush();
     return config;
+}
+
+QString EngineLauncher::buildMonitorConfig(const QString& apiKey,
+                                           const QString& apiSecret,
+                                           const QString& network,
+                                           const QString& proxy,
+                                           int port,
+                                           const QString& runtimeDir)
+{
+    const bool testnet = QStringLiteral("testnet") == network;
+
+    QString config;
+    QTextStream out(&config);
+
+    out << "# Generated by the pulseTrader client (ETH live monitor).\n"
+        << "# Read-only real-account engine: signal-only, no GT/sim, no "
+           "auto-trading.\n\n";
+    out << "symbols = [\"ETH_USDT\"]\n";
+    out << "watch_symbols = [\"ETH_USDT\"]\n";
+    out << "active_market = \"futures\"\n\n";
+
+    out << "[exchange]\n";
+    out << "testnet = " << (testnet ? "true" : "false") << "\n";
+    out << "apiKey = \"" << tomlString(apiKey) << "\"\n";
+    out << "apiSecret = \"" << tomlString(apiSecret) << "\"\n";
+
+    if (!proxy.trimmed().isEmpty())
+    {
+        out << "proxyUrl = \"" << tomlString(proxy.trimmed()) << "\"\n";
+    }
+
+    out << "\n[log]\n"
+        << "level = \"info\"\n"
+        << "logDir = \"" << tomlString(runtimeDir + QStringLiteral("/logs"))
+        << "\"\n"
+        << "toConsole = true\n"
+        << "toFile = false\n";
+
+    // One signal-only strategy satisfies the validator's "at least one
+    // strategy" rule. signal_only=true seeds auto_trade=0, so the real
+    // account is monitored and never traded by this engine.
+    out << "\n[strategy]\n"
+        << "signal_only = true\n"
+        << "signal_aggregator_threshold = 0.7\n"
+        << "signal_cooldown_sec = 30\n";
+    out << "\n[[strategy.instances]]\n"
+        << "name = \"momentum_scalper\"\n"
+        << "symbol = \"ETH_USDT\"\n"
+        << "market_type = \"futures\"\n"
+        << "leverage = 10\n"
+        << "margin_mode = \"cross\"\n"
+        // Signal-only, but keep the ETH pack's 10-contract basic unit so the
+        // monitor profile is a faithful preview of the real strategy set.
+        << "order_quantity = 10\n"
+        << "min_confidence = 0.6\n"
+        << "enabled = true\n"
+        << "poll_interval_ms = 500\n";
+
+    // Wire the futures feed/executor even though the strategy is signal-only:
+    // the LIVE account card and positions table read this stack.
+    out << "\n[execution]\n"
+        << "markets = [\"futures\"]\n"
+        << "\n[execution.symbols_by_market]\n"
+        << "futures = [\"ETH_USDT\"]\n";
+
+    out << "\n[control]\n"
+        << "enabled = true\n"
+        << "bindAddress = \"127.0.0.1\"\n"
+        << "port = " << port << "\n";
+
+    out.flush();
+    return config;
+}
+
+bool EngineLauncher::startEthMonitor(const QString& apiKey,
+                                     const QString& apiSecret,
+                                     const QString& network,
+                                     const QString& proxy,
+                                     int port)
+{
+    // 1. One process per launcher. The paper engine owns the in-process slot;
+    //    this launcher only ever owns the external monitor process.
+    if (m_running)
+    {
+        setError(tr("The ETH monitor engine is already running."));
+        return false;
+    }
+
+    if (port <= 0 || port > 65535)
+    {
+        setError(tr("Invalid monitor control port."));
+        return false;
+    }
+
+    const QString binary = findEngineBinary();
+
+    if (binary.isEmpty())
+    {
+        setError(tr("Engine binary not found. Set PULSE_ENGINE_BIN or build "
+                    "apps/pulsetrader."));
+        return false;
+    }
+
+    const QString runtimeDir = runtimeDirectory();
+    QDir().mkpath(runtimeDir);
+    m_configPath = runtimeDir + QStringLiteral("/eth-monitor.toml");
+
+    QFile configFile(m_configPath);
+
+    if (!configFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    {
+        setError(tr("Cannot write the monitor config: ")
+                 + configFile.errorString());
+        return false;
+    }
+
+    configFile.write(buildMonitorConfig(apiKey, apiSecret, network, proxy,
+                                        port, runtimeDir)
+                         .toUtf8());
+    configFile.close();
+    QFile::setPermissions(m_configPath,
+                          QFile::ReadOwner | QFile::WriteOwner);
+
+    const QString repoRoot =
+        findRepoRoot(QCoreApplication::applicationFilePath());
+
+    m_process = new QProcess(this);
+    m_process->setProgram(binary);
+    m_process->setArguments({ QStringLiteral("--config"), m_configPath });
+
+    if (!repoRoot.isEmpty())
+    {
+        m_process->setWorkingDirectory(repoRoot);
+    }
+
+    m_process->setStandardOutputFile(
+        runtimeDir + QStringLiteral("/eth-monitor.log"), QIODevice::Append);
+    m_process->setStandardErrorFile(
+        runtimeDir + QStringLiteral("/eth-monitor.log"), QIODevice::Append);
+
+#ifdef Q_OS_LINUX
+    // Tie the monitor's lifetime to this process, exactly like the standalone
+    // live launch: an orphaned monitor would keep data/engine.lock and the
+    // control port, blocking the next session.
+    m_process->setChildProcessModifier([]
+    {
+        ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+
+        if (1 == ::getppid())
+        {
+            ::_exit(1);
+        }
+    });
+#endif
+
+    connect(m_process, &QProcess::finished, this,
+            [this](int exitCode, QProcess::ExitStatus)
+    {
+        onProcessFinished(exitCode);
+    });
+
+    m_process->start();
+
+    if (!m_process->waitForStarted(5000))
+    {
+        setError(tr("The monitor engine failed to start: ")
+                 + m_process->errorString());
+        cleanupRuntimeFiles();
+        m_process->deleteLater();
+        m_process = nullptr;
+        return false;
+    }
+
+    m_port = port;
+    m_running = true;
+    m_lastError.clear();
+    emit lastErrorChanged();
+    emit runningChanged();
+    return true;
 }
 
 bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
@@ -807,6 +1110,23 @@ bool EngineLauncher::startPaper()
 
 bool EngineLauncher::startPaperWithProxy(const QString& proxy)
 {
+    return startPaperEngine(proxy, QStringLiteral("cfd"),
+                            QStringLiteral("XAUUSD"),
+                            QStringLiteral("paper-engine.toml"));
+}
+
+bool EngineLauncher::startEthPaperWithProxy(const QString& proxy)
+{
+    return startPaperEngine(proxy, QStringLiteral("futures"),
+                            QStringLiteral("ETH_USDT"),
+                            QStringLiteral("eth-paper-engine.toml"));
+}
+
+bool EngineLauncher::startPaperEngine(const QString& proxy,
+                                      const QString& market,
+                                      const QString& symbols,
+                                      const QString& configName)
+{
     // 1. One process per launcher. The live launcher and this one are
     //    separate objects, so the operator can run both engines at once.
     if (m_running)
@@ -840,7 +1160,7 @@ bool EngineLauncher::startPaperWithProxy(const QString& proxy)
 
         const QString runtimeDir = runtimeDirectory();
         QDir().mkpath(runtimeDir);
-        m_configPath = runtimeDir + QStringLiteral("/paper-engine.toml");
+        m_configPath = runtimeDir + QStringLiteral("/") + configName;
 
         QFile configFile(m_configPath);
 
@@ -851,7 +1171,8 @@ bool EngineLauncher::startPaperWithProxy(const QString& proxy)
             return false;
         }
 
-        configFile.write(buildPaperConfig(proxy, repoRoot).toUtf8());
+        configFile.write(buildPaperConfig(proxy, repoRoot, market, symbols)
+                             .toUtf8());
         configFile.close();
         // The profile carries no credentials, but keep it owner-only: it is
         // still runtime state and the operator's proxy URL lives in it.
@@ -886,6 +1207,19 @@ bool EngineLauncher::startPaperWithProxy(const QString& proxy)
         emit lastErrorChanged();
         emit runningChanged();
         return true;
+    }
+
+    // A standalone client can only attach to the externally launched gold
+    // paper profile (trading.paper.toml); the ETH profile exists only in the
+    // embedded client. Failing loudly beats silently starting the gold paper
+    // engine under an ETH switch.
+    if (QStringLiteral("cfd") != market
+        || QStringLiteral("XAUUSD") != symbols)
+    {
+        setError(tr("This paper profile requires the embedded client "
+                    "(PULSE_BUILD_QT_CLIENT); the standalone paper process "
+                    "only runs trading.paper.toml."));
+        return false;
     }
 
     // Standalone build: the externally launched paper engine owns its profile,

@@ -5,7 +5,8 @@
 // share one order/position book. Split objects could let a cancel miss an order
 // the poll still fills.
 //
-// Scope (P2): TradFi CFD only. Futures/spot paper trading is P3.
+// Scope: TradFi CFD and USDT-M futures (the weekend ETH simulation,
+// 2026-12-12). Spot paper trading is still unsupported and fails closed.
 //
 // Two invariants are load-bearing and documented at their enforcement sites:
 //   1. place() never fills and never invokes the completion callback — the
@@ -110,7 +111,7 @@ struct PaperExitEvent
     double realized_pnl{ 0.0 };  ///< Already booked into PaperAccount.
     double entry_price{ 0.0 };   ///< Position entry, for the ledger row.
     std::string client_order_id; ///< Member/strategy tag of the entry order.
-    MarketType market_type{ MarketType::Cfd }; ///< PaperVenue is CFD-only.
+    MarketType market_type{ MarketType::Cfd }; ///< Cfd or Futures.
     double leverage{ 1.0 };
     double quanto{ 1.0 };        ///< Contract multiplier (100 for 0.01-lot XAUUSD).
 };
@@ -202,6 +203,13 @@ class PaperVenue final : public IOrderPlacer, public IOrderTracker
     [[nodiscard]] std::optional<PaperStopState>
     cfdStopState(const std::string &exchange_position_id) const;
 
+    /// Protective stops of any venue position (CFD or futures). The engine
+    /// mirrors these into its PositionManager so the dashboard shows the
+    /// venue-enforced futures catastrophe stop, which is not an exchange
+    /// trigger order the engine could read back.
+    [[nodiscard]] std::optional<PaperStopState>
+    stopState(const std::string &exchange_position_id) const;
+
     /// Engine-initiated close (control-plane close_position). Applies the
     /// ledger close and returns the fill; it does NOT enqueue an exit event
     /// (one close, one sink — L9 records it via recordCfdClose).
@@ -250,6 +258,11 @@ class PaperVenue final : public IOrderPlacer, public IOrderTracker
         double quanto{ 1.0 };
         double sl_price{ 0.0 };
         double tp_price{ 0.0 };
+        MarketType market_type{ MarketType::Cfd };
+        /// Futures reduce-only orders close existing positions instead of
+        /// opening a new one. CFD closes use closeCfdPosition() and stay
+        /// reduce_only=false on this path.
+        bool reduce_only{ false };
         OrderStatus status{ OrderStatus::Pending };
         Timestamp submit_time{};
         Timestamp last_update_time{};
@@ -269,6 +282,7 @@ class PaperVenue final : public IOrderPlacer, public IOrderTracker
         double locked_margin{ 0.0 };
         double sl_price{ 0.0 };
         double tp_price{ 0.0 };
+        MarketType market_type{ MarketType::Cfd };
         Timestamp open_time{};
         std::string client_order_id;
     };
@@ -288,7 +302,15 @@ class PaperVenue final : public IOrderPlacer, public IOrderTracker
 
     [[nodiscard]] double quantoFor(const Symbol &symbol) const;
 
+    /// CFD commission: flat USDT per lot, charged on the BUY leg only.
     [[nodiscard]] double commissionFor(Side side, double lots) const;
+
+    /// Fee for one fill, dispatched by market:
+    ///   1. CFD     — commissionFor() on the buy leg (existing model).
+    ///   2. Futures — maker/taker bps on the notional, chosen by order type.
+    /// The caller must know the fill price (fees are not charged at place()).
+    [[nodiscard]] double feeFor(const PendingOrder &order,
+                                double fill_price) const;
 
     /// Build the terminal report for a filled order (caller holds the lock).
     [[nodiscard]] ExecutionReport buildFillReport(PendingOrder &order,
@@ -299,6 +321,25 @@ class PaperVenue final : public IOrderPlacer, public IOrderTracker
     /// pollOrderStatus (never from place). Returns the new status.
     [[nodiscard]] Result<OrderStatus>
     fillMarketOrder(PendingOrder &order, std::int64_t now_ms);
+
+    /// Fill a futures reduce-only order by closing matching positions FIFO
+    /// at `fill_price`. Returns the new status. Caller holds the lock.
+    [[nodiscard]] OrderStatus
+    fillReduceOnlyOrder(PendingOrder &order, double fill_price,
+                        Timestamp now);
+
+    /// Close opposite-side positions FIFO at `fill_price`, up to `quantity`.
+    ///
+    /// This is the futures ONE-WAY netting rule: Gate's USDT-M account nets,
+    /// and the engine's completion handler nets the same way. Returns the
+    /// quantity that was NOT closed (the remainder to open). `fees_out`
+    /// accumulates the venue's close fees; `first_position_id` receives the
+    /// first venue position touched, for the fill report.
+    /// Caller holds the lock.
+    double closeOppositePositionsLocked(const PendingOrder &order,
+                                        double quantity, double fill_price,
+                                        Timestamp now, double &fees_out,
+                                        std::string &first_position_id);
 
     /// Convert an order into a venue position (caller holds the lock).
     void openPositionFromOrder(PendingOrder &order, double fill_price);

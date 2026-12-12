@@ -477,7 +477,7 @@ ColumnLayout {
             .arg(Format.fixed(summary.filled, 0))
             .arg(root.winRateText(summary.win_rate))
             .arg(Format.signed(summary.net_pnl))
-            .arg(Format.money(summary.fees))
+            .arg(Format.fee(summary.fees))
     }
 
     /// Page-local totals. Everything here is computed from the fills the
@@ -497,7 +497,7 @@ ColumnLayout {
                 .arg(root.historyTotal)
                 .arg(stats.closed)
                 .arg(Format.signed(stats.net))
-                .arg(Format.money(stats.fees))
+                .arg(Format.fee(stats.fees))
         } else {
             text = qsTr("This page · %1 loaded fills → %2 round trips · %3 closed · %4 open · round-trip win rate %5 · net %6 · fees %7")
                 .arg(loadedFills)
@@ -506,7 +506,7 @@ ColumnLayout {
                 .arg(stats.count - stats.closed)
                 .arg(root.winRateText(stats.winRate))
                 .arg(Format.signed(stats.net))
-                .arg(Format.money(stats.fees))
+                .arg(Format.fee(stats.fees))
         }
         // The page total grows when "Load older" succeeds; say so when the
         // engine has another page behind the loaded one.
@@ -1393,7 +1393,7 @@ ColumnLayout {
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6])
                                 }
                                 SelectableText {
-                                    text: Format.money(order.fees)
+                                    text: Format.fee(order.fees)
                                     color: Style.secondaryText
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
@@ -1486,7 +1486,7 @@ ColumnLayout {
                                     }
                                     Item { Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6]) }
                                     SelectableText {
-                                        text: Format.money(modelData.fees)
+                                        text: Format.fee(modelData.fees)
                                         color: Style.secondaryText
                                         font.pixelSize: Style.fontSizeSmall
                                         font.family: Style.monoFamily

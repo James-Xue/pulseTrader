@@ -973,9 +973,24 @@ nlohmann::json EngineServices::orders(bool reconcile) const
             reports.push_back(std::move(entry));
         }
     };
-    appendTracker(m_spotTracker, "spot");
-    appendTracker(m_futuresTracker, "futures");
-    appendTracker(m_cfdTracker, "cfd");
+    if (nullptr != m_paperVenue)
+    {
+        // The paper venue is BOTH the futures and CFD tracker (it simulates
+        // both markets), so querying it through both lists duplicated every
+        // order and stamped the same report as two different markets (found
+        // in the 2026-12-12 ETH smoke test). Query it once, tagged with the
+        // engine's active market — a paper profile wires exactly one market.
+        const char *market =
+            (MarketType::Futures == m_orderFlow.activeMarket()) ? "futures"
+                                                                : "cfd";
+        appendTracker(m_paperVenue, market);
+    }
+    else
+    {
+        appendTracker(m_spotTracker, "spot");
+        appendTracker(m_futuresTracker, "futures");
+        appendTracker(m_cfdTracker, "cfd");
+    }
 
     j["activeOrders"] = std::move(active);
     j["recentReports"] = std::move(reports);
@@ -3443,14 +3458,35 @@ void EngineServices::tickPaperVenue(std::int64_t now_ms)
     //    protective exits are off and the exchange sync is short-circuited.
     for (const auto &pos : m_positionMgr.getAllPositions())
     {
-        if (MarketType::Cfd != pos.market_type)
+        // Both simulated markets refresh from their own quote cache: a futures
+        // position marked from the CFD cache (or not marked at all) would keep
+        // current_price == entry and hide its PnL.
+        if (MarketType::Cfd != pos.market_type
+            && MarketType::Futures != pos.market_type)
         {
             continue;
         }
-        const auto mark = m_paperVenue->markFor(pos.symbol, MarketType::Cfd);
+        const auto mark = m_paperVenue->markFor(pos.symbol, pos.market_type);
         if (mark.has_value() && mark->price > 0.0)
         {
             m_positionMgr.updatePrice(pos.position_id, mark->price);
+        }
+
+        // Mirror the venue's protective stops into the engine view. The
+        // futures catastrophe stop lives only inside the venue (the paper
+        // engine cannot place exchange trigger orders), so without this the
+        // dashboard would show sl_price = 0 for a position that does have a
+        // 5% floor.
+        if (!pos.exchange_position_id.empty())
+        {
+            const auto stops =
+                m_paperVenue->stopState(pos.exchange_position_id);
+            if (stops.has_value())
+            {
+                m_positionMgr.updateExchangeStops(pos.position_id,
+                                                  stops->sl_price,
+                                                  stops->tp_price);
+            }
         }
     }
 
@@ -3557,30 +3593,42 @@ void EngineServices::importPaperPositions()
         return;
     }
 
-    for (const auto &row : m_paperVenue->openPositions(MarketType::Cfd))
-    {
-        const auto opened = m_positionMgr.openPosition(
-            row.symbol, row.side, row.lots, row.entry_price,
-            row.client_order_id, MarketType::Cfd, row.leverage,
-            MarginMode::Cross, row.quanto, m_cfg.paper.maintenance_rate,
-            row.sl_price, row.tp_price);
-        if (!ok(opened))
-        {
-            PULSE_LOG_ERROR("control",
-                            "paper import failed for {}: {}",
-                            row.exchange_position_id, error(opened).message);
-            continue;
-        }
+    // Both simulated markets are restored: the historical CFD book and the
+    // weekend ETH futures book. A market left out here would keep its venue
+    // positions across a restart but lose the engine mirror, so risk and the
+    // close path would act on a book that no longer matches the venue.
+    const MarketType markets[] = { MarketType::Cfd, MarketType::Futures };
 
-        m_positionMgr.setExchangePositionId(value(opened),
-                                           row.exchange_position_id);
-        if (row.mark_price > 0.0)
+    for (const MarketType market : markets)
+    {
+        for (const auto &row : m_paperVenue->openPositions(market))
         {
-            m_positionMgr.updatePrice(value(opened), row.mark_price);
+            const auto opened = m_positionMgr.openPosition(
+                row.symbol, row.side, row.lots, row.entry_price,
+                row.client_order_id, market, row.leverage,
+                MarginMode::Cross, row.quanto, m_cfg.paper.maintenance_rate,
+                row.sl_price, row.tp_price);
+
+            if (!ok(opened))
+            {
+                PULSE_LOG_ERROR("control",
+                                "paper import failed for {}: {}",
+                                row.exchange_position_id,
+                                error(opened).message);
+                continue;
+            }
+
+            m_positionMgr.setExchangePositionId(value(opened),
+                                               row.exchange_position_id);
+            if (row.mark_price > 0.0)
+            {
+                m_positionMgr.updatePrice(value(opened), row.mark_price);
+            }
+            PULSE_LOG_INFO("control",
+                           "paper import venue {} -> engine {} ({:.2f} lots)",
+                           row.exchange_position_id, value(opened),
+                           row.lots);
         }
-        PULSE_LOG_INFO("control",
-                       "paper import venue {} -> engine {} ({:.2f} lots)",
-                       row.exchange_position_id, value(opened), row.lots);
     }
 }
 

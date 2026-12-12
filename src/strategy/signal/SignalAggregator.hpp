@@ -92,6 +92,14 @@ class SignalAggregator
         double buy_weighted_sum = 0.0;   ///< Sum of weighted Buy confidences.
         double sell_weighted_sum = 0.0;  ///< Sum of weighted Sell confidences.
         double weight_sum = 0.0;         ///< Sum of all weights (for normalization).
+        /// Strongest contributor per direction, kept so the consolidated
+        /// signal can name the strategy that actually drove it. Without this
+        /// every aggregated fill is attributed to the first instance on the
+        /// symbol, which makes per-strategy PnL meaningless.
+        std::string buy_leader;
+        double buy_leader_weight = -1.0;
+        std::string sell_leader;
+        double sell_leader_weight = -1.0;
         std::int64_t last_signal_ms = 0; ///< Timestamp of last emitted signal (ms).
         Price last_price = 0.0;          ///< Latest reference price.
         MarketType market_type = MarketType::Spot; ///< Market type from input signals.

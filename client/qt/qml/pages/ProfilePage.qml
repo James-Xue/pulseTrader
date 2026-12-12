@@ -20,6 +20,9 @@ Rectangle {
     property var account
     property var launcher
     property var engine
+    /// Owns the external ETH LIVE monitor process; the in-process slot hosts
+    /// the paper engine, so the real-account stack needs its own launcher.
+    property var monitorLauncher
 
     /// Live launches its own engine on 8081; paper attaches to the already
     /// running paper engine on 8082 (no launch, no credentials). The choice is
@@ -142,11 +145,36 @@ Rectangle {
             // proxy is needed for the public market-data feed; no credentials
             // exist in paper mode.
             if (root.launcher.embedded && !root.launcher.running) {
-                if (!root.launcher.startPaperWithProxy(
-                            root.account.profileProxy)) {
+                // The persisted paper profile selects which full engine to
+                // run: gold/CFD (historical) or the ETH futures simulation.
+                const ethPaper = root.engine
+                                 && root.engine.paperProfile === "eth"
+                const started = ethPaper
+                    ? root.launcher.startEthPaperWithProxy(
+                          root.account.profileProxy)
+                    : root.launcher.startPaperWithProxy(
+                          root.account.profileProxy)
+
+                if (!started) {
                     return
                 }
             }
+
+            // ETH mode also shows the real futures account. Start the
+            // read-only LIVE monitor (separate process, 8081) when a live
+            // credential exists; a failure leaves the paper side working and
+            // surfaces through the LIVE card's hint.
+            if (root.engine && root.engine.paperProfile === "eth"
+                && root.monitorLauncher && !root.monitorLauncher.running
+                && root.account.profileApiKey.length > 0) {
+                root.monitorLauncher.startEthMonitor(
+                    root.account.profileApiKey,
+                    root.account.profileApiSecret,
+                    root.account.profileNetwork,
+                    root.account.profileProxy,
+                    8081)
+            }
+
             root.connectRequested = true
             root.engine.connectToEngine("127.0.0.1", root.controlPort, false, "")
             return
@@ -313,6 +341,12 @@ Rectangle {
                             enabled: !root.busy
                             onActivated: function (index) {
                                 if (root.engine) {
+                                    if (index === 1) {
+                                        // Choosing Paper by hand means the
+                                        // historical gold profile; the ETH
+                                        // weekend switch sets "eth" itself.
+                                        root.engine.setPaperProfile("gold")
+                                    }
                                     root.engine.setPaperMode(index === 1)
                                 }
                             }
@@ -323,7 +357,10 @@ Rectangle {
                         Layout.leftMargin: 100
                         Layout.fillWidth: true
                         visible: root.paperMode
-                        text: qsTr("Paper engine on 127.0.0.1:8082. Standalone builds attach to the engine started with ./run.sh paper; embedded builds start a credential-free paper engine in this process. The GT team runs on the live profile's co-hosted sim account.")
+                        text: root.engine
+                              && root.engine.paperProfile === "eth"
+                              ? qsTr("ETH weekend simulation on 127.0.0.1:8082: ETH_USDT futures, five built-in strategies, 100 USDT simulated ledger. No real orders are placed.")
+                              : qsTr("Paper engine on 127.0.0.1:8082. Standalone builds attach to the engine started with ./run.sh paper; embedded builds start a credential-free paper engine in this process. The GT team runs on the live profile's co-hosted sim account.")
                         color: Style.tertiaryText
                         font.pixelSize: Style.fontSizeSmall
                         wrapMode: Text.WordWrap

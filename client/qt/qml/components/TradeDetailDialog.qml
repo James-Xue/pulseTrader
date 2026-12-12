@@ -44,7 +44,7 @@ Dialog {
             [qsTr("Quantity"), Number(r.quantity || 0).toFixed(4)],
             [qsTr("Price"), Number(r.price || 0).toFixed(2)],
             [qsTr("PnL"), Number(r.pnl || 0).toFixed(2)],
-            [qsTr("Fees"), Number(r.fees || 0).toFixed(2)],
+            [qsTr("Fees"), Format.fee(r.fees)],
             [qsTr("Status"), r.status || "—"],
             [qsTr("Strategy"),
              (String(r.strategy || "").indexOf("ext_close") === 0

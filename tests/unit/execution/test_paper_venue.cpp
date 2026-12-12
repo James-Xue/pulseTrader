@@ -370,4 +370,199 @@ TEST_F(PaperVenueTest, TwoExitsSamePositionPartialClose)
     EXPECT_NEAR(0.06, account.snapshot().cfd.fees_paid_usdt, 1e-9);
 }
 
+// ---------------------------------------------------------------------------
+// Futures leg — the weekend ETH simulation (2026-12-12)
+//
+// Pins the futures economics the paper engine relies on:
+//   1. The futures wallet leg, not the CFD leg, is charged and margined.
+//   2. Market fills pay the taker rate; resting/limit fills pay the maker rate.
+//   3. A reduce-only order closes FIFO instead of opening a new position.
+//   4. The configured catastrophe stop exits at the observed mark.
+// ---------------------------------------------------------------------------
+
+class PaperFuturesVenueTest : public ::testing::Test
+{
+  protected:
+    static PaperConfig makeConfig()
+    {
+        PaperConfig config;
+        config.contract_volume["ETH_USDT"] = 0.01; // 1 contract = 0.01 ETH.
+        config.futures_catastrophe_stop_pct = 0.05;
+        return config;
+    }
+
+    PaperConfig cfg{ makeConfig() };
+    PaperAccount account{ cfg };
+    PaperVenue venue{ cfg, { "ETH_USDT" }, account };
+    double price{ 3000.0 };
+    std::int64_t stamp{ nowMs() };
+    std::vector<ExecutionReport> reports;
+
+    void SetUp() override
+    {
+        venue.setMarkProvider(
+            [this](const Symbol &, MarketType market)
+                -> std::optional<PaperMark>
+            {
+                // A futures order must never be marked from a CFD quote.
+                if (MarketType::Futures != market)
+                {
+                    return std::nullopt;
+                }
+                return PaperMark{ price, stamp, price, price };
+            });
+        venue.setCompletionCallback(
+            [this](const ExecutionReport &report)
+            { reports.push_back(report); });
+    }
+
+    OrderRequest marketOrder(Side side, double qty = 1.0)
+    {
+        OrderRequest req;
+        req.symbol = "ETH_USDT";
+        req.side = side;
+        req.type = OrderType::Market;
+        req.quantity = qty;
+        req.market_type = MarketType::Futures;
+        req.leverage = 10.0;
+        req.quanto_multiplier = 0.01;
+        req.client_order_id = "eth-test";
+        return req;
+    }
+
+    std::string placeAndFill(const OrderRequest &req)
+    {
+        const auto placed = venue.place(req);
+        EXPECT_TRUE(ok(placed)) << error(placed).message;
+        const std::string id = value(placed).order_id;
+        venue.trackOrder(id, req.symbol, req.side, req.type, req.quantity,
+                         price, req.client_order_id);
+        const auto polled = venue.pollOrderStatus(id);
+        EXPECT_TRUE(ok(polled));
+        return id;
+    }
+};
+
+TEST_F(PaperFuturesVenueTest, MarketFillUsesFuturesLegAndTakerFee)
+{
+    placeAndFill(marketOrder(Side::Buy));
+
+    const auto snapshot = venue.accountSnapshot();
+    // 1 contract x 0.01 ETH x 3000 = 30 USDT notional; 10x -> 3 margin.
+    EXPECT_DOUBLE_EQ(3.0, snapshot.futures.locked_margin_usdt);
+    // Taker 0.05% of 30 = 0.015.
+    EXPECT_DOUBLE_EQ(0.015, snapshot.futures.fees_paid_usdt);
+    EXPECT_DOUBLE_EQ(0.0, snapshot.cfd.fees_paid_usdt);
+    EXPECT_EQ(1u, venue.openPositionCount());
+
+    const auto rows = venue.openPositions(MarketType::Futures);
+    ASSERT_EQ(1u, rows.size());
+    EXPECT_DOUBLE_EQ(3000.0, rows[0].entry_price);
+    // The venue applies the configured catastrophe stop when the entry order
+    // carries none: 5% below entry for a long.
+    EXPECT_DOUBLE_EQ(2850.0, rows[0].sl_price);
+}
+
+TEST_F(PaperFuturesVenueTest, LimitFillPaysTheMakerRate)
+{
+    OrderRequest req = marketOrder(Side::Buy);
+    req.type = OrderType::Limit;
+    req.price = 3001.0;
+    const auto placed = venue.place(req);
+    ASSERT_TRUE(ok(placed));
+
+    const std::string id = value(placed).order_id;
+    venue.trackOrder(id, req.symbol, req.side, req.type, req.quantity,
+                     price, req.client_order_id);
+    // A buy limit above the mark crosses immediately and fills at its price.
+    ASSERT_TRUE(ok(venue.pollOrderStatus(id)));
+
+    // Maker 0.02% of 1 x 0.01 x 3001 = 0.006002, rounded UP to 0.0061.
+    EXPECT_DOUBLE_EQ(0.0061,
+                     venue.accountSnapshot().futures.fees_paid_usdt);
+}
+
+TEST_F(PaperFuturesVenueTest, ReduceOnlyOrderClosesAndRealisesPnl)
+{
+    placeAndFill(marketOrder(Side::Buy));
+    price = 3100.0;
+
+    OrderRequest close = marketOrder(Side::Sell);
+    close.reduce_only = true;
+    placeAndFill(close);
+
+    const auto snapshot = venue.accountSnapshot();
+    EXPECT_EQ(0u, venue.openPositionCount());
+    // (3100 - 3000) x 1 x 0.01 = +1.0 USDT.
+    EXPECT_DOUBLE_EQ(1.0, snapshot.futures.realized_pnl_usdt);
+    // Open taker 0.015 + close taker 0.0155.
+    EXPECT_DOUBLE_EQ(0.0305, snapshot.futures.fees_paid_usdt);
+    EXPECT_DOUBLE_EQ(0.0, snapshot.futures.locked_margin_usdt);
+
+    ASSERT_FALSE(reports.empty());
+    EXPECT_EQ(OrderStatus::Filled, reports.back().final_status);
+}
+
+TEST_F(PaperFuturesVenueTest, OppositeFillNetsInsteadOfHedging)
+{
+    // Gate's USDT-M account is one-way: an opposite fill closes the existing
+    // position instead of opening a hedge leg. The engine's completion
+    // handler nets the same way, so the venue must too (2026-12-12).
+    placeAndFill(marketOrder(Side::Sell, 1.0));
+    ASSERT_EQ(1u, venue.openPositionCount());
+
+    price = 3100.0;
+    placeAndFill(marketOrder(Side::Buy, 1.0));
+
+    EXPECT_EQ(0u, venue.openPositionCount());
+    // Short entry 3000, exit 3100: (3000 - 3100) * 1 * 0.01 = -1.0 USDT.
+    EXPECT_DOUBLE_EQ(-1.0, venue.accountSnapshot().futures.realized_pnl_usdt);
+}
+
+TEST_F(PaperFuturesVenueTest, OppositeFillNetsThenOpensTheRemainder)
+{
+    placeAndFill(marketOrder(Side::Sell, 1.0));
+    price = 3100.0;
+
+    // Buy 2: close the short, open the remaining 1 as a long.
+    placeAndFill(marketOrder(Side::Buy, 2.0));
+
+    ASSERT_EQ(1u, venue.openPositionCount());
+    const auto rows = venue.openPositions(MarketType::Futures);
+    ASSERT_EQ(1u, rows.size());
+    EXPECT_EQ(Side::Buy, rows[0].side);
+    EXPECT_DOUBLE_EQ(1.0, rows[0].lots);
+    EXPECT_DOUBLE_EQ(3100.0, rows[0].entry_price);
+    EXPECT_DOUBLE_EQ(-1.0, venue.accountSnapshot().futures.realized_pnl_usdt);
+}
+
+TEST_F(PaperFuturesVenueTest, CatastropheStopExitsAtTheObservedMark)
+{
+    placeAndFill(marketOrder(Side::Buy));
+    price = 2800.0; // below the 5% stop at 2850
+
+    venue.tick(nowMs());
+
+    EXPECT_EQ(0u, venue.openPositionCount());
+
+    auto exits = venue.drainExitEvents();
+    ASSERT_EQ(1u, exits.size());
+    EXPECT_EQ(PaperExitReason::StopLoss, exits[0].reason);
+    EXPECT_EQ(MarketType::Futures, exits[0].market_type);
+    EXPECT_DOUBLE_EQ(2800.0, exits[0].fill_price);
+    // Gap-honest: the stop fills at the mark, not at 2850.
+    EXPECT_DOUBLE_EQ(-2.0, exits[0].realized_pnl);
+}
+
+TEST_F(PaperFuturesVenueTest, ReduceOnlyWithoutAPositionIsCancelled)
+{
+    OrderRequest close = marketOrder(Side::Sell);
+    close.reduce_only = true;
+    placeAndFill(close);
+
+    ASSERT_EQ(1u, reports.size());
+    EXPECT_EQ(OrderStatus::Cancelled, reports[0].final_status);
+    EXPECT_EQ(0u, venue.openPositionCount());
+}
+
 } // namespace

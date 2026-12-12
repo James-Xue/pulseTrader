@@ -53,6 +53,12 @@ QtObject {
         return fixed(value, 2)
     }
 
+    /// Fees use four decimals: they are rounded UP to 0.0001 USDT at the
+    /// source, and two decimals would read a 0.0073 fee as 0.01.
+    function fee(value) {
+        return fixed(value, 4)
+    }
+
     /// Price with an adaptive precision: large instruments keep cents, small
     /// ones keep enough significant digits to avoid showing a flat 0.00.
     function price(value) {

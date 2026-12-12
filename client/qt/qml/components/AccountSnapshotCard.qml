@@ -33,7 +33,25 @@ Rectangle {
         && root.controller.connectionState === EngineController.Ready
     /// A card scoped to one leg must report that leg only; otherwise the
     /// aggregate view sums every leg the engine returned.
+    /// Human label for the scoped wallet leg, used by every field caption so
+    /// an ETH futures card never reads "CFD". Empty = aggregate view.
+    readonly property string marketLabel: {
+        if ("cfd" === root.market) {
+            return qsTr("CFD")
+        }
+        if ("futures" === root.market) {
+            return qsTr("Futures")
+        }
+        if ("spot" === root.market) {
+            return qsTr("Spot")
+        }
+        return ""
+    }
     readonly property bool cfdOnly: "cfd" === root.market
+    /// Futures-scoped card (the weekend ETH simulation). The paper ledger
+    /// seeds every leg, so the card must report only the leg this engine
+    /// trades or it would show three times the real paper balance.
+    readonly property bool futuresOnly: "futures" === root.market
     /// The CFD leg settles in USD; the aggregate view has always been shown
     /// in USDT because the spot/futures legs are USDT-denominated.
     readonly property string equityUnit:
@@ -43,6 +61,7 @@ Rectangle {
     /// True when this card's scope actually has a balance to show.
     readonly property bool anyPresent: root.account
         ? (root.cfdOnly ? root.account.cfdPresent
+                        : root.futuresOnly ? root.account.futuresPresent
                         : (root.account.spotPresent || root.account.cfdPresent
                            || root.account.futuresPresent))
         : false
@@ -50,22 +69,33 @@ Rectangle {
     readonly property double equity: !root.account ? 0.0
         : root.cfdOnly
           ? (root.account.cfdPresent ? root.account.cfdTotal : 0.0)
-          : (root.account.spotPresent ? root.account.spotTotal : 0.0)
-            + (root.account.cfdPresent ? root.account.cfdTotal : 0.0)
-            + (root.account.futuresPresent ? root.account.futuresTotal : 0.0)
+          : root.futuresOnly
+            ? (root.account.futuresPresent ? root.account.futuresTotal : 0.0)
+            : (root.account.spotPresent ? root.account.spotTotal : 0.0)
+              + (root.account.cfdPresent ? root.account.cfdTotal : 0.0)
+              + (root.account.futuresPresent ? root.account.futuresTotal : 0.0)
     readonly property double unrealised: !root.account ? 0.0
         : root.cfdOnly
           ? (root.account.cfdPresent ? root.account.cfdUnrealised : 0.0)
-          : (root.account.cfdPresent ? root.account.cfdUnrealised : 0.0)
-            + (root.account.futuresPresent ? root.account.futuresUnrealised : 0.0)
+          : root.futuresOnly
+            ? (root.account.futuresPresent
+               ? root.account.futuresUnrealised : 0.0)
+            : (root.account.cfdPresent ? root.account.cfdUnrealised : 0.0)
+              + (root.account.futuresPresent
+                 ? root.account.futuresUnrealised : 0.0)
     readonly property double marginUsed: !root.account ? 0.0
         : root.cfdOnly
           ? (root.account.cfdPresent ? root.account.cfdMargin : 0.0)
-          : (root.account.cfdPresent ? root.account.cfdMargin : 0.0)
-            + (root.account.futuresPresent
+          : root.futuresOnly
+            ? (root.account.futuresPresent
                ? root.account.futuresPositionMargin
                  + root.account.futuresOrderMargin
                : 0.0)
+            : (root.account.cfdPresent ? root.account.cfdMargin : 0.0)
+              + (root.account.futuresPresent
+                 ? root.account.futuresPositionMargin
+                   + root.account.futuresOrderMargin
+                 : 0.0)
 
     /// `get_status` reports positions engine-wide, so a scoped card reads the
     /// market's filtered model instead. The count must be gated on the poll
@@ -79,6 +109,12 @@ Rectangle {
         if (root.cfdOnly && root.controller.cfdPositions) {
             return root.controller.lastPositionsMs > 0
                    ? root.controller.cfdPositions.count
+                   : -1
+        }
+
+        if (root.futuresOnly && root.controller.futuresPositions) {
+            return root.controller.lastPositionsMs > 0
+                   ? root.controller.futuresPositions.count
                    : -1
         }
 
@@ -185,14 +221,15 @@ Rectangle {
                 spacing: 1
 
                 SelectableText {
-                    text: root.cfdOnly ? qsTr("CFD equity")
-                                       : qsTr("Equity (approx.)")
+                    text: root.marketLabel.length > 0
+                          ? qsTr("%1 equity").arg(root.marketLabel)
+                          : qsTr("Equity (approx.)")
                     color: Style.labelText
                     font.pixelSize: Style.fontSizeSmall
                 }
                 SelectableText {
                     text: root.anyPresent
-                          ? (root.cfdOnly
+                          ? ((root.cfdOnly || root.futuresOnly)
                              ? "%1 %2".arg(Format.money(root.equity))
                                          .arg(root.equityUnit)
                              : "≈ %1 USDT".arg(Format.money(root.equity)))
@@ -246,8 +283,9 @@ Rectangle {
                 spacing: 1
 
                 SelectableText {
-                    text: root.cfdOnly ? qsTr("CFD margin used")
-                                       : qsTr("Margin used")
+                    text: root.marketLabel.length > 0
+                          ? qsTr("%1 margin used").arg(root.marketLabel)
+                          : qsTr("Margin used")
                     color: Style.labelText
                     font.pixelSize: Style.fontSizeSmall
                 }
@@ -279,8 +317,9 @@ Rectangle {
             SelectableText {
                 Layout.fillWidth: true
                 visible: root.scopeMissing
-                text: root.cfdOnly
-                      ? qsTr("The engine did not report a CFD balance yet.")
+                text: root.marketLabel.length > 0
+                      ? qsTr("The engine did not report a %1 balance yet.")
+                            .arg(root.marketLabel)
                       : qsTr("The engine did not report a balance yet.")
                 color: Style.secondaryText
                 font.pixelSize: Style.fontSizeSmall

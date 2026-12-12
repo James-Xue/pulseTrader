@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Pulse.Client
 
@@ -26,6 +27,16 @@ Flickable {
     /// One-line outcome of the most recent close (engine error or order id).
     property string closeStatus: ""
     property bool closeStatusOk: false
+    /// True when the client runs the weekend ETH paper profile.
+    property bool ethPaperActive: false
+    /// External LIVE monitor process (real futures account) used by ETH mode.
+    property var monitorLauncher
+    readonly property string monitorError: root.monitorLauncher
+                                           ? root.monitorLauncher.lastError : ""
+    /// Trading-mode switch callbacks, owned by Main.qml (they need the vault,
+    /// launcher and controller together).
+    property var switchToEthPaper
+    property var switchToGoldLive
 
     /// Live quote for the instrument the operator is actually trading.
     ///
@@ -38,8 +49,42 @@ Flickable {
     /// makes sure the stream is running while visible and never stops it on
     /// hide, because navigating between pages must not tear down the other
     /// page's feed.
-    readonly property var quoteStream: root.liveController
-                                      ? root.liveController.marketStream : null
+    /// The controller whose market this page renders. Live mode uses the live
+    /// engine; the embedded ETH paper mode has no live stack attached, so the
+    /// primary paper controller is the one with data.
+    readonly property var activeController: {
+        // ETH mode: the primary paper engine is in-process (local
+        // dispatchers); prefer it for the shared quote stream. The LIVE
+        // monitor still renders through its own card and positions table.
+        if (root.ethPaperActive && root.paperController
+            && root.paperController.connectionState === EngineController.Ready) {
+            return root.paperController
+        }
+        if (root.liveController
+            && root.liveController.connectionState === EngineController.Ready) {
+            return root.liveController
+        }
+        if (root.paperController
+            && root.paperController.connectionState === EngineController.Ready) {
+            return root.paperController
+        }
+        return root.liveController ? root.liveController
+                                   : root.paperController
+    }
+    /// Active market of that controller: "cfd" for the gold profile,
+    /// "futures" for the ETH simulation. Empty until the first status reply.
+    readonly property string dashboardMarket: {
+        if (root.activeController
+            && root.activeController.activeMarket.length > 0) {
+            return root.activeController.activeMarket
+        }
+        // The ETH simulation is futures by construction; fall back to it
+        // before the first status reply so no CFD label flashes.
+        return root.ethPaperActive ? "futures" : "cfd"
+    }
+    readonly property var quoteStream: root.activeController
+                                      ? root.activeController.marketStream
+                                      : null
     readonly property bool quoteHasPrice: root.quoteStream !== null
                                           && root.quoteStream.lastPrice > 0
 
@@ -48,27 +93,74 @@ Flickable {
     /// the dashboard follows the configured instrument instead of hardcoding
     /// it; "cfd" is explicit because this page is CFD-only.
     function ensureQuoteStream() {
-        if (!root.visible || !root.quoteStream || !root.liveController) {
+        if (!root.visible || !root.quoteStream || !root.activeController) {
             return
         }
-        if (!root.liveController.pollingEnabled) {
+        if (!root.activeController.pollingEnabled) {
             return
         }
-        if (root.liveController.connectionState !== EngineController.Ready) {
+        if (root.activeController.connectionState !== EngineController.Ready) {
             return
         }
         if (root.quoteStream.streaming) {
             return
         }
         let symbol = ""
-        if (root.liveController.symbols
-            && root.liveController.symbols.length > 0) {
-            symbol = root.liveController.symbols[0]
+        if (root.activeController.symbols
+            && root.activeController.symbols.length > 0) {
+            symbol = root.activeController.symbols[0]
         }
         if (symbol.length === 0) {
             return
         }
-        root.quoteStream.start(symbol, "cfd")
+        root.quoteStream.start(symbol, root.dashboardMarket)
+    }
+
+    /// Wallet leg one card reports: the engine's active market, with the
+    /// historical CFD default while a controller is still attaching.
+    function marketFor(controller) {
+        if (controller && controller.activeMarket.length > 0) {
+            return controller.activeMarket
+        }
+        return "cfd"
+    }
+
+    /// Per-market position model for one card. `get_positions` returns every
+    /// market; the card must read the filtered model that matches its wallet.
+    function positionsFor(controller) {
+        if (!controller) {
+            return null
+        }
+        // ETH simulation is futures even before its first status reply.
+        const market = root.ethPaperActive ? "futures"
+                                           : root.marketFor(controller)
+        if ("futures" === market) {
+            return controller.futuresPositions
+        }
+        if ("spot" === market) {
+            return controller.spotPositions
+        }
+        return controller.cfdPositions
+    }
+
+    /// Uppercase market label for a positions-table header ("FUTURES").
+    function marketLabelFor(controller) {
+        if (root.ethPaperActive) {
+            return "FUTURES"
+        }
+        if (controller && controller.activeMarket.length > 0) {
+            return controller.activeMarket.toUpperCase()
+        }
+        return qsTr("CFD")
+    }
+
+    /// Wallet leg an account card reports. ETH simulation scopes the paper
+    /// card to futures immediately; gold keeps the controller's own market.
+    function cardMarket(controller) {
+        if (root.ethPaperActive) {
+            return "futures"
+        }
+        return root.marketFor(controller)
     }
 
     contentWidth: width
@@ -83,6 +175,9 @@ Flickable {
         historyDialog.accountTitle = title
         historyDialog.tone = tone
         historyDialog.endpoint = endpoint
+        // The dialog filters to one market; the ETH simulation must show its
+        // futures fills instead of an empty CFD history.
+        historyDialog.marketFilter = root.ethPaperActive ? "futures" : "cfd"
         // Re-clicking the same history button must restore a minimized or
         // backgrounded window, not silently do nothing: Popup.open() on an
         // already-open popup is a no-op.
@@ -188,7 +283,9 @@ Flickable {
         PageHeader {
             Layout.fillWidth: true
             title: qsTr("Dashboard")
-            subtitle: qsTr("Live and paper CFD accounts")
+            subtitle: root.ethPaperActive
+                      ? qsTr("ETH futures · live and paper accounts")
+                      : qsTr("Live and paper CFD accounts")
             badges: root.controller
                     ? ([]).concat(
                         root.controller.mode.length > 0
@@ -241,6 +338,29 @@ Flickable {
                 onClicked: teamDialog.open()
             }
 
+            // Weekend mode switch. One click, one confirmation: the action
+            // stops a live engine, so it is not a silent toggle like the
+            // display preferences elsewhere on this page.
+            MacButton {
+                visible: !root.ethPaperActive
+                text: qsTr("ETH simulation")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Stop the live gold engine and start the 100 USDT ETH futures simulation.")
+                onClicked: ethSwitchConfirm.open()
+            }
+
+            MacButton {
+                visible: root.ethPaperActive
+                text: qsTr("Back to gold")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Stop the ETH simulation and restore the gold live profile (requires a client restart).")
+                onClicked: {
+                    if (root.switchToGoldLive) {
+                        root.switchToGoldLive()
+                    }
+                }
+            }
+
             MacButton {
                 text: qsTr("Refresh")
                 // Both account cards are separate controllers on separate
@@ -268,11 +388,15 @@ Flickable {
             AccountSnapshotCard {
                 Layout.fillWidth: true
                 controller: root.liveController
-                market: "cfd"
+                market: root.cardMarket(root.liveController)
                 title: qsTr("LIVE")
                 tone: "live"
                 endpoint: "127.0.0.1:8081"
-                hint: qsTr("Start the live engine from the connection profile.")
+                hint: root.ethPaperActive
+                      ? (root.monitorError.length > 0
+                         ? root.monitorError
+                         : qsTr("Read-only real futures account (ETH monitor)."))
+                      : qsTr("Start the live engine from the connection profile.")
                 onHistoryRequested: root.openHistory(root.liveController,
                                                      qsTr("LIVE"), "live",
                                                      "127.0.0.1:8081")
@@ -281,11 +405,13 @@ Flickable {
             AccountSnapshotCard {
                 Layout.fillWidth: true
                 controller: root.paperController
-                market: "cfd"
+                market: root.cardMarket(root.paperController)
                 title: qsTr("SIM")
                 tone: "paper"
                 endpoint: "127.0.0.1:8082"
-                hint: qsTr("Runs inside the live engine on port 8082.")
+                hint: root.ethPaperActive
+                      ? qsTr("ETH futures simulation on 127.0.0.1:8082.")
+                      : qsTr("Runs inside the live engine on port 8082.")
                 onHistoryRequested: root.openHistory(root.paperController,
                                                      qsTr("SIM"), "paper",
                                                      "127.0.0.1:8082")
@@ -303,6 +429,10 @@ Flickable {
         // enabling either is confirmed first.
         RowLayout {
             Layout.fillWidth: true
+            // The gold mirror controls are meaningless while the live engine
+            // is stopped for the ETH simulation; hiding them also removes a
+            // path to accidentally re-arm real gold orders.
+            visible: !root.ethPaperActive
             spacing: Style.gap
 
             SelectableText {
@@ -412,7 +542,7 @@ Flickable {
                     readonly property string accountTone: modelData.tone
                     readonly property var positions:
                         positionsCard.controller
-                        ? positionsCard.controller.cfdPositions : null
+                        ? root.positionsFor(positionsCard.controller) : null
                     readonly property bool ready:
                         positionsCard.controller
                         && positionsCard.controller.connectionState
@@ -441,7 +571,8 @@ Flickable {
 
                             SelectableText {
                                 text: qsTr("Positions · %1 (%2)")
-                                      .arg(qsTr("CFD"))
+                                      .arg(root.marketLabelFor(
+                                               positionsCard.controller))
                                       .arg(positionsCard.known
                                            ? String(positionsCard.count) : "—")
                                 color: Style.secondaryText
@@ -836,6 +967,26 @@ Flickable {
         onConfirmed: {
             if (root.liveController) {
                 root.liveController.setExternalOrdersEnabled(true)
+            }
+        }
+    }
+
+    /// Weekend ETH simulation. The confirmation names every side effect
+    /// because the action stops a live engine and disarms the gold mirror.
+    ConfirmDialog {
+        id: ethSwitchConfirm
+        title: qsTr("Switch to ETH simulation?")
+        message: qsTr("This stops the live gold engine (the GT team and gold "
+                      + "sim stop with it) and disarms the gold mirror, then "
+                      + "starts the ETH_USDT futures simulation with a 100 "
+                      + "USDT paper ledger and five auto-trading strategies. "
+                      + "Existing live positions are not closed.")
+        confirmText: qsTr("Switch to ETH")
+        destructive: true
+
+        onConfirmed: {
+            if (root.switchToEthPaper) {
+                root.switchToEthPaper()
             }
         }
     }

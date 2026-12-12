@@ -119,6 +119,28 @@ void RpcClient::setEmbeddedMode(bool enabled)
     s_embeddedMode = enabled;
 }
 
+void RpcClient::setForceSocketTransport(bool enabled)
+{
+    if (enabled == m_forceSocket)
+    {
+        return;
+    }
+
+    m_forceSocket = enabled;
+
+    if (enabled)
+    {
+        // A local dispatcher may still be registered for this port; socket
+        // transport must not take the in-process branch.
+        m_local = false;
+    }
+
+    if (m_wantConnected && State::Disconnected != m_state)
+    {
+        connectToEngine();
+    }
+}
+
 void RpcClient::setLocalDispatcher(quint16 port, LocalDispatcher dispatcher)
 {
     s_localDispatchers.insert(port, std::move(dispatcher));
@@ -146,7 +168,31 @@ void RpcClient::setLocalDispatcher(quint16 port, LocalDispatcher dispatcher)
 
 void RpcClient::clearLocalDispatchers()
 {
+    const QList<quint16> cleared = s_localDispatchers.keys();
     s_localDispatchers.clear();
+
+    // A client that was Ready against a removed dispatcher keeps its
+    // m_local=true and would answer every call with "no in-process backend"
+    // until the next engine publishes a registry — the red banner seen during
+    // a live→paper switch (2026-12-12). Put the affected clients back into
+    // Connecting; setLocalDispatcher() flips them Ready when the backend
+    // appears, and no poll runs while they are Connecting.
+    for (const QPointer<RpcClient>& client : s_instances)
+    {
+        if (client.isNull() || !cleared.contains(client->m_port))
+        {
+            continue;
+        }
+
+        QPointer<RpcClient> guarded = client;
+        QMetaObject::invokeMethod(client.data(), [guarded]()
+        {
+            if (!guarded.isNull() && guarded->m_wantConnected)
+            {
+                guarded->connectToEngine();
+            }
+        }, Qt::QueuedConnection);
+    }
 }
 
 void RpcClient::setIdBase(qint64 base)
@@ -161,7 +207,7 @@ void RpcClient::connectToEngine()
     // Embedded mode: the engine lives in this process, so there is no socket
     // to dial. Wait for the ready callback to register a dispatcher; that call
     // re-enters this function and flips us to Ready.
-    if (s_embeddedMode)
+    if (s_embeddedMode && !m_forceSocket)
     {
         if (m_local && State::Ready == m_state
             && s_localDispatchers.contains(m_port))
@@ -267,7 +313,7 @@ void RpcClient::disconnectFromEngine()
     m_wantConnected = false;
     m_reconnectTimer.stop();
 
-    if (s_embeddedMode)
+    if (s_embeddedMode && !m_forceSocket)
     {
         failAll(RpcError{ RpcErrorKind::Transport,
                           QStringLiteral("disconnected by user"), 0, 0 });
@@ -300,8 +346,14 @@ qint64 RpcClient::call(const QString& method, const QJsonObject& params, int tim
 
         if (!dispatcher)
         {
+            // The registry was removed while a new engine is still starting.
+            // Treat it like any other reconnect: drop back to Connecting so
+            // polls pause, and report the transient the connect path uses
+            // instead of an operator-facing "no backend" error.
+            m_local = false;
+            setState(State::Connecting);
             const RpcError error{ RpcErrorKind::Transport,
-                                  QStringLiteral("no in-process backend"), 0, 0 };
+                                  QStringLiteral("reconnecting"), 0, 0 };
             QMetaObject::invokeMethod(this, [this, id, error]()
             {
                 emit callFailed(id, error);

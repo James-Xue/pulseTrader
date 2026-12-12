@@ -114,7 +114,7 @@ Dialog {
             .arg(trades)
             .arg(rate.toFixed(1))
             .arg(Format.signed(root.summary.net_pnl))
-            .arg(Format.money(root.summary.fees))
+            .arg(Format.fee(root.summary.fees))
     }
 
     modal: true
@@ -356,7 +356,7 @@ Dialog {
                         Layout.preferredWidth: root.columnWidth(8)
                         Layout.minimumWidth: 0
                         horizontalAlignment: Text.AlignRight
-                        text: Format.money(modelData.fees)
+                        text: Format.fee(modelData.fees)
                         color: Style.secondaryText
                         font.pixelSize: Style.fontSizeSmall
                         font.family: Style.monoFamily
