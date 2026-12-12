@@ -1,8 +1,9 @@
 # ETH Strategy Pack — Separation Design
 
-> Status: **proposed** (2026-12-12), pending operator approval. This document
-> is the source of truth for how the ETH strategy family is separated from the
-> existing XAUUSD/CFD strategy surface.
+> Status: **approved** (2026-12-12); operator decisions recorded in §7. Phase 0
+> implementation has not started yet. This document is the source of truth for
+> how the ETH strategy family is separated from the existing XAUUSD/CFD
+> strategy surface.
 >
 > Operator decision: ETH strategies are initially modelled on the CFD
 > strategies, but will be optimised independently for ETH market conditions.
@@ -143,12 +144,15 @@ paper ledger or document the id mapping; do not rewrite the trade DB.
 4. **Execution semantics.** The ETH pack's basic order unit is **10
    contracts = 0.1 ETH** (operator decision 2026-12-12); the risk envelope
    must admit it (`maxPositionNotionalFutures`/`maxSymbolNotional = 600`,
-   `maxOpenPositions = 2`). ETH futures instances should be `maker_first`
-   with a maker timeout (the operator's maker-first rule), or explicitly
-   documented as taker-pessimistic. The current paper profile omits
-   `order_type`, so the venue fills as Market/taker. Every fee is rounded
-   **UP** to 0.0001 USDT (never floor) in the shared `fill_math` and the
-   client displays four decimals.
+   `maxOpenPositions = 2`). **Maker (post-only) execution is mandatory**
+   (operator decision 2026-12-12): Gate futures fees are 0.02% maker vs
+   0.05% taker per side, so a taker round trip costs 2.5x the maker round
+   trip. ETH instances must be `maker_first` with a maker timeout; market
+   orders are reserved for catastrophe/forced exits (venue stop, risk
+   flatten). The current paper profile omits `order_type`, so Phase 1 must
+   set `maker_first`; a maker fill model in the backtester is a promotion
+   prerequisite. Every fee is rounded **UP** to 0.0001 USDT (never floor)
+   in the shared `fill_math` and the client displays four decimals.
 5. **Separate risk/ledger.** The ETH paper profile already has its own
    ledger/lock/DB/port; keep the gold `[risk]` block untouched. A future live
    ETH profile carries its own risk envelope and capital.
@@ -202,11 +206,13 @@ paper ledger or document the id mapping; do not rewrite the trade DB.
    in-memory and is lost on restart.
 4. **Backtest discipline.** ETH backtests use the `eth_*` names and
    `ETH_USDT`, run from 2026-08-01, with a small grid and out-of-sample
-   split. Report **both** maker (2 bp/side, price-cross fill) and taker
-   (5 bp/side) results; the current backtester has no maker fill model, so a
-   maker-first ETH hypothesis needs that model before promotion. Keep the
-   per-strategy `contributor_id` attribution so paper results are measurable
-   per strategy.
+   split. Evaluate **1m, 5m, 15m and 1h** (operator decision 2026-12-12);
+   the pack may carry per-timeframe instances and no timeframe is
+   pre-selected. Report **both** maker (2 bp/side, price-cross fill) and
+   taker (5 bp/side) results; maker is the default execution mode, and the
+   current backtester has no maker fill model, so that model is a promotion
+   prerequisite. Keep the per-strategy `contributor_id` attribution so paper
+   results are measurable per strategy.
 5. **Economics guardrail.** Recorded ETH research: 1m median absolute return
    ≈ 3.09 bp vs a 10 bp taker round trip; 1h ≈ 22.1 bp. The 1m taker pack is
    cost-negative; the ETH pack must justify maker execution, a higher
@@ -249,8 +255,8 @@ byte-identical.
 
 - ETH classes diverge (entry/exit/state) only where the rule doc requires it;
   shared framework stays frozen.
-- Backtest campaign (maker + taker, 2026-08-01+, small grid, OOS) and a paper
-  run with per-strategy attribution.
+- Backtest campaign across 1m/5m/15m/1h (maker + taker, 2026-08-01+, small
+  grid, OOS) and a paper run with per-strategy attribution.
 - A future live ETH profile/process with its own capital, 1R sizing, exit
   authority and risk book; the gold live stack is untouched.
 - Result: ETH is a separately owned product line.
@@ -265,7 +271,7 @@ byte-identical.
 | `test_gt_runtime`, `test_integration_embedded_gt_sim` | Gold team path unchanged |
 | `test_strategy_registry` id/name expectations | ETH ids added, gold ids intact |
 | `tst_secretstore` gold profile + ETH profile | Client generation unchanged/consistent |
-| ETH backtest (maker + taker, 2026-08-01+, OOS) | No promotion without positive net edge |
+| ETH backtest (1m/5m/15m/1h, maker + taker, 2026-08-01+, OOS) | No promotion without positive net edge |
 | ETH paper run with `contributor_id` attribution | Per-strategy PnL measurable |
 
 The reverse gate also applies: a CFD/gold change must run the ETH pack tests.
@@ -287,18 +293,34 @@ approved shared-framework change.
 - The running ETH paper session must be restarted after the rename; existing
   positions keep their old attribution until closed.
 
-## 7. Open decisions for the operator
+## 7. Operator decisions (resolved 2026-12-12)
 
-1. **Legacy `eth_scalper` on BTC_USDT** (`trading.toml:111`): freeze as a
-   legacy signal source, or rename it to a non-ETH name in a separate,
-   coordinated migration?
-2. **ETH live capital, 1R sizing and exit authority**: who owns stops/exits
-   when ETH moves from paper to live?
-3. **Maker vs taker paper modelling**: adopt maker-first now (and extend the
-   backtester's fill model), or keep the current taker-pessimistic paper run
-   until the maker model exists?
-4. **ETH timeframe**: stay on 1m with a regime filter, or move the pack to a
-   higher timeframe where the recorded edge can cover costs?
-5. **Docs language**: architecture docs stay English (project rule); the
-   per-strategy rule docs stay Chinese (operator rule). Confirm the ETH pack
-   doc follows the same split.
+1. **Legacy `eth_scalper` on BTC_USDT** (`trading.toml:111`) — **frozen as a
+   legacy signal source and grandfathered out of the ETH pack.** It is
+   disabled and signal-only today; its documented purpose is a future BTC
+   grid trend gate (`GridManager` reads `eth_scalper_<symbol>`). Rename it to
+   a non-ETH name only when a BTC grid is actually enabled, and only after
+   the grid trend-gate source becomes configurable. Do not extend it, do not
+   register an `eth_*` class for BTC under the ETH pack, and do not let the
+   grandfather clause authorize new non-ETH uses of the `eth_` prefix.
+2. **ETH live capital, 1R sizing and exit authority** — provisional default
+   (finalize at Phase 3 with concrete numbers): ETH live is a separate
+   profile/process with its own risk envelope and dedicated capital; sizing
+   starts at 10 contracts (0.1 ETH) and moves to a 1R rule (risk budget ÷
+   stop distance) once the backtest campaign fixes the stop policy; exits are
+   owned by the ETH strategy signals plus the engine's L7 protective exits,
+   exactly like BTC futures — never by GT/gold. The gold live stack and its
+   capital stay untouched.
+3. **Maker vs taker** — **maker (post-only) is mandatory.** Gate futures
+   maker 0.02% vs taker 0.05% per side means a taker round trip costs 2.5x
+   the maker round trip. The pack must not run taker by default; taker is
+   reserved for catastrophe/forced exits. The paper venue must be configured
+   `maker_first`, and the backtester needs a maker fill model before any
+   maker-first hypothesis is promoted.
+4. **ETH timeframe** — evaluate **1m, 5m, 15m and 1h** in the backtest
+   campaign. The pack may carry per-timeframe instances; promotion requires
+   positive net edge after maker fees on an out-of-sample split, and no
+   timeframe is pre-selected.
+5. **Docs language** — confirmed: architecture docs English (project rule),
+   per-strategy rule docs Chinese (operator rule); the ETH pack doc follows
+   the same split.
