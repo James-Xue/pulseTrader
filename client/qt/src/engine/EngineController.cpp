@@ -69,6 +69,10 @@ constexpr int kClosePositionTimeoutMs = 30000;
 /// set_external_orders is a pure in-memory flag flip on the engine side, so a
 /// short budget is enough; a timeout means the control socket is wedged.
 constexpr int kSetExternalOrdersTimeoutMs = 5000;
+/// add_hedge_order triggers one venue position snapshot on the engine side,
+/// so it shares the close-position budget; list/remove are in-memory and fast
+/// but ride the same socket.
+constexpr int kHedgeTimeoutMs = 30000;
 constexpr int kSignalsTimeoutMs = 10000;
 constexpr int kAccountTimeoutMs = 120000;
 constexpr int kMarketTimeoutMs = 15000;
@@ -640,6 +644,90 @@ void EngineController::setExternalOrdersEnabled(bool enabled)
     m_inFlight.insert(id, PollKind::SetExternalOrders);
     m_externalOrdersInFlight = true;
     emit externalOrdersInFlightChanged();
+}
+
+void EngineController::addHedgeOrder(const QString& id, double volume,
+                                     const QString& note)
+{
+    // 1. Local validation: the engine would reject an empty id anyway, but
+    //    failing here keeps the card's error line specific.
+    const QString trimmed = id.trimmed();
+    if (trimmed.isEmpty())
+    {
+        emit errorOccurred(
+            QStringLiteral("Hedge: enter an order id or position id."));
+        return;
+    }
+
+    // 2. Writes ride the REST socket, like close_position, so they cannot
+    //    overtake the position snapshot the operator is looking at.
+    if (RpcClient::State::Ready != m_rest->state())
+    {
+        emit errorOccurred(QStringLiteral(
+            "Hedge: the control socket is not connected."));
+        return;
+    }
+    if (isInFlight(PollKind::AddHedgeOrder)
+        || isInFlight(PollKind::RemoveHedgeOrder))
+    {
+        return;
+    }
+
+    QJsonObject params;
+    params[QStringLiteral("id")] = trimmed;
+    if (volume > 0.0)
+    {
+        params[QStringLiteral("volume")] = volume;
+    }
+    const QString trimmedNote = note.trimmed();
+    if (!trimmedNote.isEmpty())
+    {
+        params[QStringLiteral("note")] = trimmedNote;
+    }
+
+    const qint64 request =
+        m_rest->call(methods::kAddHedgeOrder, params, kHedgeTimeoutMs);
+    m_inFlight.insert(request, PollKind::AddHedgeOrder);
+}
+
+void EngineController::removeHedgeOrder(const QString& id)
+{
+    const QString trimmed = id.trimmed();
+    if (trimmed.isEmpty())
+    {
+        emit errorOccurred(
+            QStringLiteral("Hedge: enter the id to remove."));
+        return;
+    }
+    if (RpcClient::State::Ready != m_rest->state())
+    {
+        emit errorOccurred(QStringLiteral(
+            "Hedge: the control socket is not connected."));
+        return;
+    }
+    if (isInFlight(PollKind::AddHedgeOrder)
+        || isInFlight(PollKind::RemoveHedgeOrder))
+    {
+        return;
+    }
+
+    QJsonObject params;
+    params[QStringLiteral("id")] = trimmed;
+    const qint64 request =
+        m_rest->call(methods::kRemoveHedgeOrder, params, kHedgeTimeoutMs);
+    m_inFlight.insert(request, PollKind::RemoveHedgeOrder);
+}
+
+void EngineController::fetchHedgeOrders()
+{
+    if (RpcClient::State::Ready != m_fast->state()
+        || isInFlight(PollKind::ListHedgeOrders))
+    {
+        return;
+    }
+    const qint64 request =
+        m_fast->call(methods::kListHedgeOrders, QJsonObject{}, kHedgeTimeoutMs);
+    m_inFlight.insert(request, PollKind::ListHedgeOrders);
 }
 
 void EngineController::pollSignals()
@@ -1624,6 +1712,22 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         emit statusChanged();
         break;
     }
+    case PollKind::ListHedgeOrders:
+    case PollKind::AddHedgeOrder:
+    case PollKind::RemoveHedgeOrder:
+    {
+        // Every reply carries the authoritative registry snapshot.
+        m_hedgeOrders = result.value(QStringLiteral("hedges"))
+                            .toArray()
+                            .toVariantList();
+        emit hedgeOrdersChanged();
+        if (PollKind::ListHedgeOrders != kind)
+        {
+            // A registration changes a position's origin (HEDGE badge).
+            pollPositions();
+        }
+        break;
+    }
     case PollKind::Orders:
         m_ordersModel->setRows(result.value(QStringLiteral("activeOrders")).toArray());
         m_reportsModel->setRows(result.value(QStringLiteral("recentReports")).toArray());
@@ -2562,6 +2666,8 @@ void EngineController::clearSessionData()
     m_paperLedger.clear();
     m_goldTrader.clear();
     m_gtStatus.clear();
+    m_hedgeOrders.clear();
+    emit hedgeOrdersChanged();
     m_signalAggregate.clear();
     m_strategiesRaw = QJsonArray{};
     m_strategyPerformance = QJsonArray{};

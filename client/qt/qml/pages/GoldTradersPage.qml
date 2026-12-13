@@ -42,6 +42,14 @@ Flickable {
         root.gold && root.gold.tracked_positions ? root.gold.tracked_positions : []
     readonly property double goldLastMs: root.controller ? root.controller.lastGoldMs : 0
 
+    /// Operator-recorded manual hedges (list_hedge_orders). Empty until the
+    /// first reply; the engine never manages these positions.
+    readonly property var hedgeOrders:
+        root.controller ? root.controller.hedgeOrders : []
+
+    Component.onCompleted: if (root.controller) root.controller.fetchHedgeOrders()
+    onControllerChanged: if (root.controller) root.controller.fetchHedgeOrders()
+
     /// True whenever the REST polls may have stopped answering. Connecting is
     /// treated like disconnected: the page has nothing fresh to guarantee yet.
     readonly property bool offline: !root.controller
@@ -555,6 +563,166 @@ Flickable {
                                            ? Style.secondaryText : Style.warning
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -- Operator manual hedge orders --------------------------------
+            //
+            // A hand-placed CFD hedge the engine must leave alone. Recording
+            // its Gate id tags the position "hedge": every exit manager skips
+            // it, close/modify refuse it, and the strategy open-side budget
+            // ignores it. Nothing on this card places or cancels an order.
+            Rectangle {
+                id: hedgeCard
+
+                Layout.fillWidth: true
+                implicitHeight: hedgeColumn.implicitHeight + 2 * Style.pad
+                radius: Style.radius
+                color: Style.contentBackground
+                border.width: 1
+                border.color: Style.separator
+
+                ColumnLayout {
+                    id: hedgeColumn
+
+                    anchors.fill: parent
+                    anchors.margins: Style.pad
+                    spacing: Style.gapSmall
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gap
+
+                        SelectableText {
+                            text: qsTr("Manual hedge orders")
+                            color: Style.text
+                            font.pixelSize: Style.sectionTitleSize
+                            font.weight: Font.DemiBold
+                        }
+
+                        SelectableText {
+                            Layout.fillWidth: true
+                            text: qsTr("XAUUSD CFD · the engine never closes or modifies them")
+                            color: Style.labelText
+                            font.pixelSize: Style.fontSizeSmall
+                        }
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        text: qsTr("Paste the Gate order id, or a position id from the client (either the local Position id or the Exchange id). An unfilled order binds automatically once it fills; the strategy budget ignores the position meanwhile.")
+                        color: Style.secondaryText
+                        font.pixelSize: Style.fontSizeSmall
+                        wrapMode: TextEdit.Wrap
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.gapSmall
+
+                        MacTextField {
+                            id: hedgeIdField
+
+                            Layout.fillWidth: true
+                            placeholderText: qsTr("Gate order id / position id")
+                            onAccepted: hedgeVolumeField.forceActiveFocus()
+                        }
+
+                        MacTextField {
+                            id: hedgeVolumeField
+
+                            Layout.preferredWidth: 90
+                            placeholderText: qsTr("lots")
+                            inputMethodHints: Qt.ImhFormattedNumbersOnly
+                            onAccepted: {
+                                if (root.controller) {
+                                    root.controller.addHedgeOrder(
+                                        hedgeIdField.text,
+                                        Number(hedgeVolumeField.text),
+                                        hedgeNoteField.text)
+                                }
+                            }
+                        }
+
+                        MacButton {
+                            text: qsTr("Add")
+                            primary: true
+                            enabled: hedgeIdField.text.trim().length > 0
+                            onClicked: {
+                                if (root.controller) {
+                                    root.controller.addHedgeOrder(
+                                        hedgeIdField.text,
+                                        Number(hedgeVolumeField.text),
+                                        hedgeNoteField.text)
+                                }
+                            }
+                        }
+                    }
+
+                    MacTextField {
+                        id: hedgeNoteField
+
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("note (optional)")
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        visible: 0 === root.hedgeOrders.length
+                        text: qsTr("No manual hedge recorded.")
+                        color: Style.tertiaryText
+                        font.pixelSize: Style.fontSizeSmall
+                    }
+
+                    Repeater {
+                        model: root.hedgeOrders
+
+                        delegate: RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Style.gapSmall
+
+                            SelectableText {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                color: Style.text
+                                font.pixelSize: Style.fontSizeSmall
+                                text: (modelData.id === undefined ? "" : modelData.id)
+                                      + " · " + (modelData.kind === undefined ? "" : modelData.kind)
+                                      + " · " + (modelData.status === undefined ? "" : modelData.status)
+                                      + (modelData.volume !== undefined
+                                         && Number(modelData.volume) > 0
+                                         ? " · " + Format.qty(modelData.volume) + " lots"
+                                         : "")
+                            }
+
+                            SelectableText {
+                                visible: modelData.exchange_position_id !== undefined
+                                         && String(modelData.exchange_position_id).length > 0
+                                text: qsTr("venue %1").arg(modelData.exchange_position_id)
+                                color: Style.secondaryText
+                                font.pixelSize: Style.fontSizeSmall
+                                font.family: Style.monoFamily
+                            }
+
+                            // A pending record is NOT yet protected: the
+                            // order has not been matched to a venue position.
+                            SelectableText {
+                                visible: "pending" === String(modelData.status || "")
+                                text: qsTr("not bound yet — engine may still manage it")
+                                color: Style.warning
+                                font.pixelSize: Style.fontSizeSmall
+                            }
+
+                            MacButton {
+                                text: qsTr("Remove")
+                                onClicked: {
+                                    if (root.controller) {
+                                        root.controller.removeHedgeOrder(modelData.id)
+                                    }
                                 }
                             }
                         }

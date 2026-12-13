@@ -182,6 +182,11 @@ class EngineController : public QObject
     /// Embedded GT runtime status (get_gt_status): process-global; P4 pins the
     /// runtime to the simulated stack. Empty until the first reply.
     Q_PROPERTY(QVariantMap gtStatus READ gtStatus NOTIFY gtStatusChanged)
+    /// Operator-recorded manual CFD hedges (list_hedge_orders). Each entry
+    /// carries id/kind/status and the bound venue/engine ids. The Gold
+    /// Traders page renders this as an add/remove card; positions with
+    /// origin "hedge" show a badge and cannot be closed from the dashboard.
+    Q_PROPERTY(QVariantList hedgeOrders READ hedgeOrders NOTIFY hedgeOrdersChanged)
 
     /// One-symbol 1 Hz price stream used by the Market page. The stream owns
     /// its own control socket and stays idle until the page calls start(), so
@@ -251,6 +256,18 @@ public:
     /// rejected. Engine-sized manual orders and closes are unaffected either
     /// way.
     Q_INVOKABLE void setExternalOrdersEnabled(bool enabled);
+
+    /// Record one operator-placed manual CFD hedge (add_hedge_order).
+    /// `id` may be the opening-order ticket or the venue position-record id;
+    /// the engine resolves it (an unmatched id waits until it fills).
+    /// `volume` <= 0 leaves the size for the venue to supply. Never places
+    /// an order.
+    Q_INVOKABLE void addHedgeOrder(const QString& id, double volume = 0.0,
+                                   const QString& note = QString());
+    /// Remove a recorded hedge by any of its ids (remove_hedge_order).
+    Q_INVOKABLE void removeHedgeOrder(const QString& id);
+    /// Fetch the current registry (list_hedge_orders).
+    Q_INVOKABLE void fetchHedgeOrders();
 
     Q_INVOKABLE void setPollingEnabled(bool enabled);
     Q_INVOKABLE void fetchMarket(const QString& symbol);
@@ -432,6 +449,7 @@ public:
     [[nodiscard]] QString selectedStrategyId() const { return m_selectedStrategyId; }
     [[nodiscard]] QVariantMap goldTrader() const { return m_goldTrader; }
     [[nodiscard]] QVariantMap gtStatus() const { return m_gtStatus; }
+    [[nodiscard]] QVariantList hedgeOrders() const { return m_hedgeOrders; }
 
     /// The selected row as a plain map (empty when nothing is selected), so
     /// QML does not have to look a row up by index.
@@ -484,6 +502,7 @@ signals:
     /// Fires on every successful `get_gold_trader` reply.
     void goldTraderChanged();
     void gtStatusChanged();
+    void hedgeOrdersChanged();
     void errorOccurred(const QString& message);
     void marketReceived(const QVariantMap& market);
 
@@ -517,6 +536,11 @@ private:
         /// One-shot write: set_external_orders. Routed through the same table
         /// so its reply, timeout or transport failure reaches the switch.
         SetExternalOrders,
+        /// Operator manual-hedge registry: list / add / remove. Every reply
+        /// carries the refreshed hedges array.
+        ListHedgeOrders,
+        AddHedgeOrder,
+        RemoveHedgeOrder,
     };
 
     void startPolling();
@@ -662,6 +686,8 @@ private:
     QJsonArray m_strategyPerformance;
     QVariantMap m_goldTrader;
     QVariantMap m_gtStatus;
+    /// list_hedge_orders rows (operator manual hedges).
+    QVariantList m_hedgeOrders;
     QVariantMap m_signalAggregate;
     QString m_selectedStrategyId;
     QString m_lastError;

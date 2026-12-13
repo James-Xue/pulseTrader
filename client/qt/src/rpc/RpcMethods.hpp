@@ -51,4 +51,11 @@ inline const QString kClosePosition = QStringLiteral("close_position");
 /// idempotency cache. The reply carries the authoritative new value.
 inline const QString kSetExternalOrders = QStringLiteral("set_external_orders");
 
+/// Operator manual-hedge registry. All three answer with the refreshed
+/// `{"schema":1,"hedges":[...]}` object; add/remove also re-poll positions so
+/// the HEDGE badge appears/disappears immediately.
+inline const QString kListHedgeOrders = QStringLiteral("list_hedge_orders");
+inline const QString kAddHedgeOrder = QStringLiteral("add_hedge_order");
+inline const QString kRemoveHedgeOrder = QStringLiteral("remove_hedge_order");
+
 } // namespace pulse::client::methods

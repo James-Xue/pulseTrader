@@ -675,14 +675,20 @@ Flickable {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 140
                                     Layout.preferredWidth: 180
-                                    text: positionsCard.controller
-                                          ? positionsCard.controller.strategyLabel(
-                                                model.attribution === undefined
-                                                ? "" : model.attribution,
-                                                model.strategy_id === undefined
-                                                ? "" : model.strategy_id)
-                                          : ""
-                                    color: Style.text
+                                    // A registered manual hedge is operator
+                                    // property: label it instead of the dash
+                                    // an empty strategy_id would produce.
+                                    text: "hedge" === String(model.origin || "")
+                                          ? qsTr("MANUAL HEDGE")
+                                          : (positionsCard.controller
+                                             ? positionsCard.controller.strategyLabel(
+                                                   model.attribution === undefined
+                                                   ? "" : model.attribution,
+                                                   model.strategy_id === undefined
+                                                   ? "" : model.strategy_id)
+                                             : "")
+                                    color: "hedge" === String(model.origin || "")
+                                           ? Style.warning : Style.text
                                     font.pixelSize: Style.fontSizeSmall
                                     elide: Text.ElideRight
                                 }
@@ -728,12 +734,20 @@ Flickable {
                                 MacButton {
                                     Layout.preferredWidth: 64
                                     implicitHeight: 22
+                                    /// The engine refuses a hedge close without
+                                    /// an explicit override; disabling the
+                                    /// button here makes that rule visible.
+                                    readonly property bool isHedge:
+                                        "hedge" === String(model.origin || "")
                                     text: positionsCard.controller
                                           && positionsCard.controller.closePositionInFlight
-                                          ? qsTr("Closing…") : qsTr("Close")
+                                          ? qsTr("Closing…")
+                                          : (isHedge ? qsTr("Hedge")
+                                                     : qsTr("Close"))
                                     enabled: positionsCard.ready
                                              && String(model.position_id || "").length > 0
                                              && !positionsCard.controller.closePositionInFlight
+                                             && !isHedge
                                     onClicked: root.requestClose(
                                                    positionsCard.controller,
                                                    model,

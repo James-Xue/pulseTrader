@@ -39,6 +39,9 @@ Row {
                     if (!root.target) {
                         return
                     }
+                    // Diagnostic timing: separates "click handling blocked"
+                    // from "platform state change delayed".
+                    console.log("WINCTL", modelData.action, "req", Date.now())
                     if (modelData.action === "close") {
                         root.target.close()
                     } else if (modelData.action === "minimize") {
@@ -48,6 +51,7 @@ Row {
                     } else {
                         root.target.showMaximized()
                     }
+                    console.log("WINCTL", modelData.action, "ret", Date.now())
                 }
             }
         }

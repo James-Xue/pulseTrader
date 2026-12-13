@@ -62,6 +62,11 @@ ApplicationWindow {
     /// and must return to the login page. Previously the latch outlived
     /// sign-out and stranded the operator on a dead dashboard with no way to
     /// unlock again short of restarting the app.
+    /// Diagnostic timing for window-state changes (see the title bar /
+    /// TrafficLights): the request timestamp is logged by the caller, this
+    /// records when the platform actually delivered the new visibility.
+    onVisibilityChanged: console.log("WINVIS", visibility, Date.now())
+
     readonly property bool showShell: engine.autoConnect
                                       || (accounts.unlocked
                                           && (profile.connectRequested
@@ -466,14 +471,44 @@ ApplicationWindow {
             topRightRadius: Style.windowRadius
 
             MouseArea {
+                id: titleBarMouse
+
                 anchors.fill: parent
-                onPressed: root.startSystemMove()
+                acceptedButtons: Qt.LeftButton
+
+                /// Start a system move only after the pointer actually
+                /// travels a few pixels. Calling startSystemMove() on every
+                /// press (the previous behaviour) hands the pointer to the
+                /// compositor immediately: the second click of a double-click
+                /// then fights the compositor's move grab, the window freezes
+                /// for a second or more, and onDoubleClicked may never fire.
+                property point pressPoint
+                property bool moving: false
+
+                onPressed: (mouse) => {
+                    titleBarMouse.pressPoint = Qt.point(mouse.x, mouse.y)
+                    titleBarMouse.moving = false
+                }
+
+                onPositionChanged: (mouse) => {
+                    if (!pressed || titleBarMouse.moving) {
+                        return
+                    }
+                    if (Math.abs(mouse.x - titleBarMouse.pressPoint.x)
+                            + Math.abs(mouse.y - titleBarMouse.pressPoint.y) > 4) {
+                        titleBarMouse.moving = true
+                        root.startSystemMove()
+                    }
+                }
+
                 onDoubleClicked: {
+                    console.log("WINDBL req", Date.now())
                     if (root.visibility === Window.Maximized) {
                         root.showNormal()
                     } else {
                         root.showMaximized()
                     }
+                    console.log("WINDBL ret", Date.now())
                 }
             }
 
