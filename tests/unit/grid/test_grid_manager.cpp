@@ -7,6 +7,8 @@
 
 #include "grid/GridManager.hpp"
 
+#include "grid/JsonId.hpp"
+
 #include "exchange/GateRestClient.hpp"
 #include "market/MarketFeed.hpp"
 #include "strategy/signal/SignalBoard.hpp"
@@ -21,6 +23,35 @@
 using namespace pulse;
 using namespace pulse::grid;
 using namespace pulse::strategy;
+
+// ---------------------------------------------------------------------------
+// JSON id/price parsing (Gate mixes integer ids and string prices)
+// ---------------------------------------------------------------------------
+
+TEST(GridJsonId, ParsesGateOrderFieldsWithoutLosingPrecision)
+{
+    EXPECT_EQ("15675300",
+              gridIdString(nlohmann::json(std::int64_t{ 15675300 })));
+
+    // Trigger ids reach ~2.1e18, above 2^53: adjacent ids must stay distinct.
+    constexpr std::int64_t big = 2'100'000'000'000'000'001LL;
+    EXPECT_EQ("2100000000000000001", gridIdString(nlohmann::json(big)));
+    EXPECT_EQ("2100000000000000002",
+              gridIdString(nlohmann::json(big + 1)));
+    EXPECT_NE(gridIdString(nlohmann::json(big)),
+              gridIdString(nlohmann::json(big + 1)));
+
+    // A float-encoded id is already lossy and must be refused.
+    EXPECT_EQ("", gridIdString(nlohmann::json(1.5e18)));
+
+    // Gate futures prices/sizes are strings; both encodings must parse.
+    EXPECT_DOUBLE_EQ(2005.0,
+                     gridNumberOrString(nlohmann::json("2005"), 0.0));
+    EXPECT_DOUBLE_EQ(2005.0,
+                     gridNumberOrString(nlohmann::json(2005), 0.0));
+    EXPECT_DOUBLE_EQ(0.0,
+                     gridNumberOrString(nlohmann::json::object(), 0.0));
+}
 
 namespace
 {

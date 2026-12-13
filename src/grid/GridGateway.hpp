@@ -14,7 +14,10 @@
 #include "control/OrderFlowExecutor.hpp"
 #include "exchange/GateRestClient.hpp"
 #include "grid/IGridGateway.hpp"
+#include "grid/JsonId.hpp"
 #include "risk/PositionManager.hpp"
+
+#include <string>
 
 namespace pulse::grid
 {
@@ -74,13 +77,25 @@ class GridGateway : public IGridGateway
         }
         for (const auto &o : value(result))
         {
+            // Gate's futures order objects mix types: id is an integer,
+            // price/size are strings, text/status are strings. value<T>()
+            // throws on a mismatch, and the grid tick has no catch — one
+            // open order would abort the engine. Parse every field by type.
             ExchangeOrderView v;
-            v.order_id = o.value("id", "");
-            v.client_order_id = o.value("text", "");
-            v.price = o.value("price", 0.0);
-            v.quantity = o.value("size", 0.0);
-            v.reduce_only = o.value("reduce_only", false);
-            v.status = o.value("status", "");
+            v.order_id = gridIdString(o.contains("id")
+                                          ? o["id"]
+                                          : nlohmann::json{});
+            v.client_order_id = o.value("text", std::string{});
+            v.price = gridNumberOrString(o.contains("price") ? o["price"]
+                                                             : nlohmann::json{},
+                                         0.0);
+            v.quantity = gridNumberOrString(o.contains("size") ? o["size"]
+                                                               : nlohmann::json{},
+                                            0.0);
+            v.reduce_only = o.contains("reduce_only")
+                && o["reduce_only"].is_boolean()
+                && o["reduce_only"].get<bool>();
+            v.status = o.value("status", std::string{});
             views.push_back(std::move(v));
         }
         return views;
