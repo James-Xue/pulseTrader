@@ -147,7 +147,8 @@ class PositionManager
         double maintenance_rate, Price liquidation_price,
         Timestamp open_time = {}, double sl_price = 0.0, double tp_price = 0.0,
         const std::string &exchange_position_id = {},
-        const std::string &attribution = std::string{});
+        const std::string &attribution = std::string{},
+        const std::string &origin_override = std::string{});
 
     /// Close a position (fully or partially).
     ///
@@ -170,7 +171,8 @@ class PositionManager
     void setExchangePositionId(const std::string &position_id,
                                const std::string &exchange_position_id);
 
-    /// Record where a position came from ("strategy" / "manual" / "external")
+    /// Record where a position came from ("strategy" / "manual" / "external"
+    /// / "hedge")
     /// so the exit-owning layers can tell a caller-authoritative position
     /// (external runtime, GT — the caller owns the exit) from one the engine
     /// manages itself.
@@ -337,6 +339,14 @@ class PositionManager
     /// Resolve the position-notional cap for a market type: the per-market
     /// override when set, else the global maxPositionNotional fallback.
     [[nodiscard]] double notionalLimitFor(MarketType market_type) const noexcept;
+
+    /// True when a position participates in the strategy open-side budget.
+    /// A registered manual hedge ("origin" == "hedge") is real exposure but
+    /// is deliberately excluded from the engine's notional, position-count
+    /// and same-direction gates — the operator asked the strategy to ignore
+    /// it, and its notional would otherwise consume the whole CFD budget.
+    [[nodiscard]] static bool
+    countsTowardStrategyLimits(const Position &pos) noexcept;
 
     /// Generate a unique position ID from symbol, side, and counter.
     [[nodiscard]] std::string generatePositionId(const Symbol &symbol, Side side);

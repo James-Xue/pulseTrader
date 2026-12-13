@@ -173,7 +173,17 @@ std::string str_field(const nlohmann::json &o, const char *key)
     {
         return v.get<std::string>();
     }
-    if (v.is_number())
+    // Ids are ~7.2e16 (> 2^53): the integer branches must stay exact. Only
+    // genuine float fields (prices/volumes) may take the double path.
+    if (v.is_number_integer())
+    {
+        return std::to_string(v.get<std::int64_t>());
+    }
+    if (v.is_number_unsigned())
+    {
+        return std::to_string(v.get<std::uint64_t>());
+    }
+    if (v.is_number_float())
     {
         return std::to_string(v.get<double>());
     }

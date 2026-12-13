@@ -200,3 +200,16 @@ target_link_libraries(test_control_cfd_ticket
 )
 include(GoogleTest)
 gtest_discover_tests(test_control_cfd_ticket)
+
+add_executable(test_control_manual_hedge
+    test_manual_hedge_registry.cpp
+)
+target_link_libraries(test_control_manual_hedge
+    PRIVATE
+        pulse::control
+        pulse::core
+        pulse::logging
+        GTest::gtest_main
+)
+include(GoogleTest)
+gtest_discover_tests(test_control_manual_hedge)

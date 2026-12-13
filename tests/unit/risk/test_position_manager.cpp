@@ -48,6 +48,44 @@ TEST(PositionManager, PortfolioSummaryEmptyOnDefault)
 }
 
 // ---------------------------------------------------------------------------
+// Manual hedge exclusion
+// ---------------------------------------------------------------------------
+
+TEST(PositionManager, RegisteredHedgeDoesNotConsumeNotionalBudget)
+{
+    PositionManager pm(make_config(1000.0, 5, 1000.0));
+
+    // 0.1 × 4000 = 400 notional, then the operator marks it a manual hedge.
+    auto hedge = pm.openPosition("XAUUSD", Side::Buy, 0.1, 4000.0, "");
+    ASSERT_TRUE(ok(hedge));
+    pm.setOrigin(value(hedge), "hedge");
+
+    // 0.7 × 1000 = 700: with the hedge counted the total would be 1100 and
+    // the open would be rejected; excluded, it fits the 1000 cap.
+    auto fresh = pm.openPosition("ETH_USDT", Side::Buy, 0.7, 1000.0, "s");
+    EXPECT_TRUE(ok(fresh)) << (ok(fresh) ? "" : error(fresh).message);
+
+    // The display/book count still includes the hedge; only the strategy
+    // limit paths inside openPosition/reserveNotional exclude it.
+    EXPECT_EQ(2, static_cast<int>(pm.getAllPositions().size()));
+    EXPECT_EQ(2, pm.openPositionCount());
+    EXPECT_EQ(2, pm.portfolioSummary().openPositionCount);
+}
+
+TEST(PositionManager, RegisteredHedgeDoesNotConsumeReservationBudget)
+{
+    PositionManager pm(make_config(1000.0, 5, 1000.0));
+    auto hedge = pm.openPosition("XAUUSD", Side::Buy, 0.1, 4000.0, "");
+    ASSERT_TRUE(ok(hedge));
+    pm.setOrigin(value(hedge), "hedge");
+
+    const auto reservation = pm.reserveNotional(
+        "ETH_USDT", 0.7, 1000.0, 1.0, MarketType::Spot, false, Side::Buy,
+        /*allow_shrink=*/false, /*reference_price=*/1000.0);
+    EXPECT_TRUE(reservation.approved);
+}
+
+// ---------------------------------------------------------------------------
 // Open position
 // ---------------------------------------------------------------------------
 

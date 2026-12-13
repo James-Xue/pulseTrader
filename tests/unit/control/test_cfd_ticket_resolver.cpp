@@ -109,3 +109,23 @@ TEST(CfdTicketResolver, EmptyOrMalformedHistoryFallsBack)
                       nlohmann::json{ { "data", nlohmann::json::object() } },
                       "XAUUSD", "sell", 0.01, 0));
 }
+
+TEST(CfdTicketResolver, CfdIdStringKeepsAdjacentLargeIdsDistinct)
+{
+    // 2026-12-13: a long 72057594057470686 and a short 72057594057470687 in
+    // the same book. Through double both became 72057594057470688, and the
+    // sync merged the two positions into one.
+    constexpr std::int64_t long_id = 72'057'594'057'470'686LL;
+    constexpr std::int64_t short_id = 72'057'594'057'470'687LL;
+    EXPECT_EQ("72057594057470686", cfdIdString(nlohmann::json(long_id)));
+    EXPECT_EQ("72057594057470687", cfdIdString(nlohmann::json(short_id)));
+    EXPECT_NE(cfdIdString(nlohmann::json(long_id)),
+              cfdIdString(nlohmann::json(short_id)));
+    // String encodings preserve their exact text.
+    EXPECT_EQ("72057594057470687",
+              cfdIdString(nlohmann::json("72057594057470687")));
+    EXPECT_EQ("", cfdIdString(nlohmann::json()));
+    // A float-encoded id is already corrupt (the parser rounded it); refuse
+    // it rather than silently addressing a neighbouring ticket.
+    EXPECT_EQ("", cfdIdString(nlohmann::json(72057594057470686.0)));
+}

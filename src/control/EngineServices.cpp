@@ -3,6 +3,7 @@
 #include "control/EngineServices.hpp"
 
 #include "control/CfdTicketResolver.hpp"
+#include "control/ManualHedgeRegistry.hpp"
 
 #include "control/OrderFlowExecutor.hpp"
 #include "control/OrderIdempotency.hpp"
@@ -23,12 +24,14 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <fstream>
 #include <functional>
 #include <iomanip>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -38,6 +41,59 @@ namespace pulse::control
 
 namespace
 {
+
+/// Exact decimal text for an id field (JSON string or integer).
+///
+/// Futures price_orders ids reach ~2.1e18, far above 2^53. A float-encoded
+/// id has already lost its low bits in the JSON parser, so it is refused
+/// rather than rounded into a neighbouring ticket.
+static std::string idFieldToString(const nlohmann::json &value)
+{
+    if (value.is_string())
+    {
+        return value.get<std::string>();
+    }
+    if (value.is_number_integer())
+    {
+        return std::to_string(value.get<std::int64_t>());
+    }
+    if (value.is_number_unsigned())
+    {
+        return std::to_string(value.get<std::uint64_t>());
+    }
+    return {};
+}
+
+/// Add an exact `id_string` beside every numeric `id` in a Gate futures
+/// reply, recursively. The raw `id` stays numeric for wire compatibility;
+/// JS/QML/LLM consumers must read id_string (a JSON number above 2^53 is
+/// lossy in QJsonDocument and JavaScript).
+static void addStringIds(nlohmann::json &value)
+{
+    if (value.is_object())
+    {
+        const auto id = value.find("id");
+        if (value.end() != id && !value.contains("id_string"))
+        {
+            const std::string text = idFieldToString(*id);
+            if (!text.empty())
+            {
+                value["id_string"] = text;
+            }
+        }
+        for (auto &entry : value.items())
+        {
+            addStringIds(entry.value());
+        }
+    }
+    else if (value.is_array())
+    {
+        for (auto &entry : value)
+        {
+            addStringIds(entry);
+        }
+    }
+}
 
 /// Minimum spacing between two reconcile rounds on the three trackers.
 /// A control-plane snapshot is polled by the Qt client at 2 Hz; each
@@ -511,7 +567,8 @@ EngineServices::EngineServices(
     grid::GridManager *grid,
     core::ParamChangeLog *param_change_log,
     trade_recorder::TradeRecorder *trade_recorder,
-    execution::PaperVenue *paper_venue)
+    execution::PaperVenue *paper_venue,
+    ManualHedgeRegistry *manual_hedges)
     : m_version{ std::move(version) }
     , m_engineStart{ engine_start }
     , m_cfg{ cfg }
@@ -535,6 +592,7 @@ EngineServices::EngineServices(
     , m_paramChangeLog{ param_change_log }
     , m_tradeRecorder{ trade_recorder }
     , m_paperVenue{ paper_venue }
+    , m_manualHedges{ manual_hedges }
     , m_displayTz{ parseDisplayTimezone(cfg.control.displayTimezone)
                        .value_or(DisplayTimezone::local()) }
     , m_registry{ registry }
@@ -925,6 +983,10 @@ nlohmann::json EngineServices::positions(bool reconcile) const
     for (auto &p : j["positions"])
     {
         p["open_time_str"] = formatEpochMs(p.value("open_time", 0LL), m_displayTz);
+        // Explicit flag beside the origin string: the Qt positions table and
+        // the GT mirror both consume get_positions rows and must be able to
+        // recognise the operator's hedge without another control call.
+        p["manual_hedge"] = ("hedge" == p.value("origin", std::string{}));
     }
     return j;
 }
@@ -2134,8 +2196,15 @@ EngineServices::openOrder(const nlohmann::json &params)
                     "open_order: aggregate stop-risk gate cannot read the "
                     "CFD equity (balance fetch failed)" };
             }
+            // Registered manual hedges are excluded from the same-direction
+            // count and the aggregate stop-risk budget: a 0.02-lot hedge
+            // would otherwise consume the entire budget by itself.
+            auto gate_positions = m_positionMgr.getAllPositions();
+            std::erase_if(gate_positions,
+                          [](const auto &position)
+                          { return "hedge" == position.origin; });
             const auto decision = risk::evaluateAggregateOpenRisk(
-                m_positionMgr.getAllPositions(), MarketType::Cfd, req.symbol,
+                gate_positions, MarketType::Cfd, req.symbol,
                 req.side, req.quantity, ref_price,
                 req.sl_price.value_or(0.0), req.quanto_multiplier, cfd_equity,
                 m_cfg.risk.maxAggregateStopRiskFraction,
@@ -2219,6 +2288,20 @@ EngineServices::closePosition(const nlohmann::json &params)
                            "close_position: position not found: " + position_id };
     }
     const auto &pos = *pos_opt;
+
+    // An operator-recorded manual hedge is never closed by the engine: every
+    // automatic exit owner (GoldTrader, ProtectiveExitManager, the strategy
+    // Flat loop) reaches this function without the override flag. The flag
+    // exists for a deliberate operator action (REPL/MCP), not for defaults.
+    if ("hedge" == pos.origin
+        && !params.value("allow_hedge_close", false))
+    {
+        return PulseError{
+            ErrorCode::ControlInvalidRequest,
+            "close_position: " + position_id
+                + " is a registered manual hedge; refusing to close it "
+                  "(pass allow_hedge_close=true to override)" };
+    }
 
     // TradFi CFD positions close via the dedicated close endpoint, not an
     // order: POST /tradfi/positions/{id}/close (close_type 2 = full,
@@ -2543,8 +2626,18 @@ Result<nlohmann::json> EngineServices::placeTriggerOrder(const nlohmann::json &p
         { "order_type", order_type },
     };
 
-    std::lock_guard lock(m_restMutex);
-    return m_futuresRest->postFuturesPriceOrder(body);
+    auto result = [&]()
+    {
+        std::lock_guard lock(m_restMutex);
+        return m_futuresRest->postFuturesPriceOrder(body);
+    }();
+    if (!ok(result))
+    {
+        return error(result);
+    }
+    nlohmann::json normalized = value(result);
+    addStringIds(normalized);
+    return normalized;
 }
 
 Result<nlohmann::json> EngineServices::listFuturesOrders(const nlohmann::json &params)
@@ -2700,10 +2793,17 @@ int EngineServices::ensureFuturesStops()
             {
                 continue;
             }
-            const auto id_it = trigger.find("id");
-            if (trigger.end() != id_it && id_it->is_string())
+            // Gate supplies id_string for JS-safe consumers; fall back to a
+            // lossless conversion of the numeric id.
+            const auto string_id = trigger.find("id_string");
+            if (trigger.end() != string_id && string_id->is_string())
             {
-                found_id = id_it->get<std::string>();
+                found_id = string_id->get<std::string>();
+            }
+            else if (const auto raw_id = trigger.find("id");
+                     trigger.end() != raw_id)
+            {
+                found_id = idFieldToString(*raw_id);
             }
             covered = true;
             break;
@@ -2782,10 +2882,15 @@ int EngineServices::ensureFuturesStops()
         // without an id still means the trigger exists — the classifier finds
         // it on the next listing.
         std::string trigger_id;
-        const auto placed_it = value(result).find("id");
-        if (value(result).end() != placed_it && placed_it->is_string())
+        if (const auto string_id = value(result).find("id_string");
+            value(result).end() != string_id && string_id->is_string())
         {
-            trigger_id = placed_it->get<std::string>();
+            trigger_id = string_id->get<std::string>();
+        }
+        else if (const auto raw_id = value(result).find("id");
+                 value(result).end() != raw_id)
+        {
+            trigger_id = idFieldToString(*raw_id);
         }
         m_exchangeStops[pos.position_id] = ExchangeStopRecord{
             std::move(trigger_id), now_tp + kExchangeStopReverifyInterval };
@@ -2832,13 +2937,28 @@ Result<nlohmann::json> EngineServices::listTriggerOrders(const nlohmann::json &p
         return PulseError{ ErrorCode::HttpError,
                            "list_trigger_orders: futures REST client not wired" };
     }
-    std::lock_guard lock(m_restMutex);
-    return m_futuresRest->getFuturesPriceOrders(contract);
+    auto result = [&]()
+    {
+        std::lock_guard lock(m_restMutex);
+        return m_futuresRest->getFuturesPriceOrders(contract);
+    }();
+    if (!ok(result))
+    {
+        return error(result);
+    }
+    nlohmann::json normalized = value(result);
+    addStringIds(normalized);
+    return normalized;
 }
 
 Result<nlohmann::json> EngineServices::cancelTriggerOrder(const nlohmann::json &params)
 {
-    const auto order_id = params.value("order_id", "");
+    // Accept the numeric `id` a caller may have echoed from
+    // list_trigger_orders as well as the exact string form.
+    const std::string order_id =
+        params.contains("order_id")
+            ? idFieldToString(params["order_id"])
+            : std::string{};
     if (order_id.empty())
     {
         return PulseError{ ErrorCode::ControlInvalidRequest,
@@ -3143,6 +3263,27 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
     }
 
     const auto &list = data.value("list", nlohmann::json::array());
+
+    // Parse the venue rows once. Parsing before writing the book lets the
+    // registry bind a pending hedge entry to a row in THIS pass, so the
+    // imported position is born with the do-not-touch tag instead of being
+    // visible as PT-managed for one interval.
+    struct CfdSyncRow
+    {
+        std::string symbol;
+        bool is_long{ true };
+        double volume{ 0.0 };
+        std::string exchange_id;
+        double entry{ 0.0 };
+        double mark{ 0.0 };
+        double leverage{ 1.0 };
+        Timestamp open_time{};
+        double sl{ 0.0 };
+        double tp{ 0.0 };
+        double liq{ 0.0 };
+    };
+
+    std::vector<CfdSyncRow> rows;
     std::vector<std::string> live_exchange_ids;
     int synced = 0;
 
@@ -3163,110 +3304,257 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
             }
 
             // The close/modify endpoints need the EXCHANGE position id.
-            const std::string exchange_id = std::to_string(
-                static_cast<std::int64_t>(syncJsonNumber(p, "position_id")));
+            // Parse it losslessly: ids are ~7.2e16 (above 2^53) and two
+            // adjacent ids collapse to the same double, which made a long and
+            // a short position overwrite each other in the book.
+            const std::string exchange_id =
+                cfdIdString(p.value("position_id", nlohmann::json{}));
+            if (exchange_id.empty())
+            {
+                continue;
+            }
             live_exchange_ids.push_back(exchange_id);
 
-            const double entry = syncJsonNumber(p, "price_open");
-            const double mark = syncJsonNumber(p, "counterparty_price");
-            double leverage = syncJsonNumber(p, "leverage");
-            if (leverage <= 0.0)
+            CfdSyncRow row;
+            row.symbol = symbol;
+            row.is_long = is_long;
+            row.volume = volume;
+            row.exchange_id = exchange_id;
+            row.entry = syncJsonNumber(p, "price_open");
+            row.mark = syncJsonNumber(p, "counterparty_price");
+            row.leverage = syncJsonNumber(p, "leverage");
+            if (row.leverage <= 0.0)
             {
-                leverage = 1.0;
+                row.leverage = 1.0;
             }
 
             // Exchange time_create is unix SECONDS; Position stores ns.
             const double create_secs = syncJsonNumber(p, "time_create");
-            Timestamp open_time{};
             if (create_secs > 0.0)
             {
-                open_time = std::chrono::time_point_cast<Duration>(
+                row.open_time = std::chrono::time_point_cast<Duration>(
                     std::chrono::system_clock::time_point{
                         std::chrono::seconds{
                             static_cast<std::int64_t>(create_secs)}});
             }
-
-            // A CFD fill records the OPENING ORDER TICKET as its exchange
-            // id, while this venue list uses a different position-record id.
-            // Without adoption the fill-created position and the imported
-            // venue position coexist until the 60 s ghost prune: the book
-            // shows two real positions for one trade, then the survivor (the
-            // imported one) has no strategy tag, and an external mirror that
-            // tracked the pruned id loses the position. Adopt the unlinked
-            // local position into the venue id instead of importing a copy.
-            const Side fill_side = is_long ? Side::Buy : Side::Sell;
-            const auto book = m_positionMgr.getAllPositions();
-            const bool already_linked = std::ranges::any_of(
-                book,
-                [&](const auto &pos)
-                {
-                    return MarketType::Cfd == pos.market_type
-                        && exchange_id == pos.exchange_position_id;
-                });
-            if (!already_linked)
-            {
-                std::string candidate;
-                auto best_gap = std::chrono::seconds::max();
-                for (const auto &pos : book)
-                {
-                    if (MarketType::Cfd != pos.market_type
-                        || pos.symbol != symbol
-                        || pos.side != fill_side
-                        || std::abs(pos.quantity - volume) > 1e-9)
-                    {
-                        continue;
-                    }
-                    // Already tied to another live venue position.
-                    if (!pos.exchange_position_id.empty()
-                        && std::ranges::find(live_exchange_ids,
-                                             pos.exchange_position_id)
-                               != live_exchange_ids.end())
-                    {
-                        continue;
-                    }
-                    const auto gap = std::chrono::duration_cast<
-                        std::chrono::seconds>(
-                            pos.open_time > open_time
-                                ? pos.open_time - open_time
-                                : open_time - pos.open_time);
-                    if (gap < best_gap)
-                    {
-                        best_gap = gap;
-                        candidate = pos.position_id;
-                    }
-                }
-                if (!candidate.empty()
-                    && best_gap <= std::chrono::seconds{ 120 })
-                {
-                    m_positionMgr.setExchangePositionId(candidate,
-                                                        exchange_id);
-                    PULSE_LOG_INFO(
-                        "app",
-                        "Position sync (CFD): adopted engine position {} "
-                        "into exchange position id {}",
-                        candidate, exchange_id);
-                }
-            }
-
-            // CFD symbols carry their own contract-size multiplier in the
-            // symbol registry (quanto=100 for XAUUSD = 1 lot of 100 oz).
-            // Use the same multiplier as the fill path so notional/PnL
-            // conventions agree between engine-opened and synced positions.
-            const double quanto = m_orderFlow.quantoMultiplierFor(symbol);
-            m_positionMgr.syncPositionFromExchange(
-                symbol, is_long ? Side::Buy : Side::Sell, volume, entry, mark,
-                MarketType::Cfd, leverage, MarginMode::Cross, quanto, 0.0,
-                syncJsonNumber(p, "liq_price"), open_time,
-                syncJsonNumber(p, "price_sl"), syncJsonNumber(p, "price_tp"),
-                exchange_id);
-
-            PULSE_LOG_INFO("app",
-                "Position sync (CFD): {} {} {} lots @ {} (mark {}, sl {}, tp {})",
-                symbol, (is_long ? "long" : "short"), volume, entry, mark,
-                syncJsonNumber(p, "price_sl"), syncJsonNumber(p, "price_tp"));
-            ++synced;
+            row.sl = syncJsonNumber(p, "price_sl");
+            row.tp = syncJsonNumber(p, "price_tp");
+            row.liq = syncJsonNumber(p, "liq_price");
+            rows.push_back(std::move(row));
         }
     }
+
+    // Bind pending hedge entries before importing: a position-kind entry
+    // matches by venue record id; an order-kind entry is matched through the
+    // order history (the inverse of resolveCfdOpeningTicket).
+    if (m_manualHedges)
+    {
+        bool has_pending = false;
+        std::set<std::string> history_symbols;
+        for (const auto &entry : m_manualHedges->snapshot())
+        {
+            if ("bound" == entry.status)
+            {
+                continue;
+            }
+            has_pending = true;
+            if ("order" == entry.kind && !entry.order_id.empty())
+            {
+                history_symbols.insert(entry.symbol.empty() ? "XAUUSD"
+                                                            : entry.symbol);
+            }
+        }
+
+        if (has_pending)
+        {
+            std::vector<VenuePositionRow> venue_rows;
+            venue_rows.reserve(rows.size());
+            for (const auto &row : rows)
+            {
+                venue_rows.push_back(VenuePositionRow{
+                    row.exchange_id, row.symbol,
+                    row.is_long ? "buy" : "sell", row.volume,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        row.open_time.time_since_epoch())
+                        .count() });
+            }
+
+            // Exact position-id bindings need no REST call.
+            (void)m_manualHedges->bindPending(venue_rows,
+                                              nlohmann::json::object());
+
+            for (const auto &symbol : history_symbols)
+            {
+                nlohmann::json history = nlohmann::json::object();
+                {
+                    std::lock_guard<std::mutex> rest_lock(m_restMutex);
+                    if (const auto result =
+                            m_cfdRest->getCfdOrderHistory(symbol, 1, 50);
+                        ok(result))
+                    {
+                        history = value(result);
+                    }
+                }
+                (void)m_manualHedges->bindPending(venue_rows, history);
+            }
+        }
+    }
+
+    for (const auto &row : rows)
+    {
+        const std::string &symbol = row.symbol;
+        const bool is_long = row.is_long;
+        const double volume = row.volume;
+        const std::string &exchange_id = row.exchange_id;
+        const double entry = row.entry;
+        const double mark = row.mark;
+        const double leverage = row.leverage;
+        const Timestamp open_time = row.open_time;
+
+        const bool is_hedge = m_manualHedges
+            && m_manualHedges->isHedgeExchangeId(exchange_id);
+
+        // A pending order-ticket declaration that has not resolved yet may be
+        // this very row. The symbol/side/volume adoption heuristic must not
+        // fuse it into an existing engine position while the ticket is still
+        // unresolved; the bind retries on every sync.
+        const auto open_time_ms = std::chrono::duration_cast<
+            std::chrono::milliseconds>(open_time.time_since_epoch())
+                                      .count();
+        const bool pending_hedge = !is_hedge && m_manualHedges
+            && m_manualHedges->matchesPendingOrder(VenuePositionRow{
+                exchange_id, symbol, is_long ? "buy" : "sell", volume,
+                open_time_ms });
+
+        const auto hedge_entry =
+            (is_hedge && m_manualHedges)
+                ? m_manualHedges->findByExchangeId(exchange_id)
+                : std::nullopt;
+
+        // A CFD fill records the OPENING ORDER TICKET as its exchange
+        // id, while this venue list uses a different position-record id.
+        // Without adoption the fill-created position and the imported
+        // venue position coexist until the 60 s ghost prune: the book
+        // shows two real positions for one trade, then the survivor (the
+        // imported one) has no strategy tag, and an external mirror that
+        // tracked the pruned id loses the position. Adopt the unlinked
+        // local position into the venue id instead of importing a copy.
+        //
+        // A hedge row is adopted ONLY to reclaim its own fill-created twin,
+        // identified exactly by the registry's engine id or opening ticket.
+        // The symbol/side/volume heuristic alone must never touch a hedge: it
+        // could otherwise fuse a strategy position with the operator's leg.
+        const Side fill_side = is_long ? Side::Buy : Side::Sell;
+        const auto book = m_positionMgr.getAllPositions();
+        const bool already_linked = std::ranges::any_of(
+            book,
+            [&](const auto &pos)
+            {
+                return MarketType::Cfd == pos.market_type
+                    && exchange_id == pos.exchange_position_id;
+            });
+        const bool allow_adoption = !already_linked
+            && ((!is_hedge && !pending_hedge)
+                || (is_hedge && hedge_entry.has_value()
+                    && (!hedge_entry->engine_position_id.empty()
+                        || !hedge_entry->order_id.empty())));
+        if (allow_adoption)
+        {
+            std::string candidate;
+            std::string candidate_old_exchange_id;
+            bool candidate_exact = false;
+            auto best_gap = std::chrono::seconds::max();
+            for (const auto &pos : book)
+            {
+                if (MarketType::Cfd != pos.market_type
+                    || pos.symbol != symbol
+                    || pos.side != fill_side
+                    || std::abs(pos.quantity - volume) > 1e-9)
+                {
+                    continue;
+                }
+                if (is_hedge)
+                {
+                    const bool exact =
+                        (!hedge_entry->engine_position_id.empty()
+                         && pos.position_id
+                                == hedge_entry->engine_position_id)
+                        || (!hedge_entry->order_id.empty()
+                            && pos.exchange_position_id
+                                == hedge_entry->order_id);
+                    if (!exact)
+                    {
+                        continue;
+                    }
+                }
+                // Already tied to another live venue position.
+                if (!pos.exchange_position_id.empty()
+                    && std::ranges::find(live_exchange_ids,
+                                         pos.exchange_position_id)
+                           != live_exchange_ids.end())
+                {
+                    continue;
+                }
+                const auto gap = std::chrono::duration_cast<
+                    std::chrono::seconds>(
+                        pos.open_time > open_time
+                            ? pos.open_time - open_time
+                            : open_time - pos.open_time);
+                if (is_hedge || gap < best_gap)
+                {
+                    best_gap = gap;
+                    candidate = pos.position_id;
+                    candidate_old_exchange_id = pos.exchange_position_id;
+                    candidate_exact = is_hedge;
+                }
+            }
+            if (!candidate.empty()
+                && (candidate_exact
+                    || best_gap <= std::chrono::seconds{ 120 }))
+            {
+                m_positionMgr.setExchangePositionId(candidate,
+                                                    exchange_id);
+                // The adopted twin may have carried the hedge's opening
+                // ticket; rekey the registry entry to the venue record id
+                // now so a restart still recognises the position.
+                if (m_manualHedges
+                    && !candidate_old_exchange_id.empty()
+                    && m_manualHedges->isHedgeExchangeId(
+                        candidate_old_exchange_id))
+                {
+                    (void)m_manualHedges->retargetExchangePosition(
+                        candidate, candidate_old_exchange_id, exchange_id);
+                }
+                PULSE_LOG_INFO(
+                    "app",
+                    "Position sync (CFD): adopted engine position {} "
+                    "into exchange position id {}",
+                    candidate, exchange_id);
+            }
+        }
+
+        // CFD symbols carry their own contract-size multiplier in the
+        // symbol registry (quanto=100 for XAUUSD = 1 lot of 100 oz).
+        // Use the same multiplier as the fill path so notional/PnL
+        // conventions agree between engine-opened and synced positions.
+        const double quanto = m_orderFlow.quantoMultiplierFor(symbol);
+        m_positionMgr.syncPositionFromExchange(
+            symbol, is_long ? Side::Buy : Side::Sell, volume, entry, mark,
+            MarketType::Cfd, leverage, MarginMode::Cross, quanto, 0.0,
+            row.liq, open_time, row.sl, row.tp, exchange_id, std::string{},
+            is_hedge ? std::string{ "hedge" } : std::string{});
+
+        PULSE_LOG_INFO("app",
+            "Position sync (CFD): {} {} {} lots @ {} (mark {}, sl {}, tp {})",
+            symbol, (is_long ? "long" : "short"), volume, entry, mark,
+            row.sl, row.tp);
+        ++synced;
+    }
+
+    // Re-apply the tag to hedges that are already in the book (restart, or
+    // registration after the position was imported) and persist the engine
+    // id so the registry and the book stay cross-referenced.
+    relabelHedgePositions();
 
     // Prune local ghosts: the user frequently closes CFD positions manually
     // in the app; the engine only learns about it from the exchange list.
@@ -3310,6 +3598,34 @@ int EngineServices::pruneGhostPositions(
         if (pos.open_time > cutoff)
         {
             continue; // Too fresh — likely a fill that has not appeared yet.
+        }
+        // A registered manual hedge that vanished was closed by the operator
+        // in the Gate app. Remove it silently: no synthetic external close,
+        // no trade row, no drawdown contribution (operator decision
+        // 2026-12-13). The registry entry is retired too — a later hedge is
+        // a new order with a new id.
+        if ("hedge" == pos.origin)
+        {
+            if (m_positionMgr.removePosition(pos.position_id))
+            {
+                // Keep the REGISTRATION: a single snapshot that omits the row
+                // (pagination, a partial reply) must not permanently strip
+                // the hedge's protection. Marking it orphaned keeps the id
+                // match alive so a reappearing row is re-tagged, and the
+                // operator can still remove it from the card.
+                if (m_manualHedges)
+                {
+                    (void)m_manualHedges->markOrphaned(
+                        pos.exchange_position_id);
+                }
+                PULSE_LOG_INFO("app",
+                    "Position sync: manual hedge {} left the exchange; local "
+                    "row removed without strategy accounting (registration "
+                    "kept as orphaned)",
+                    pos.position_id);
+                ++pruned;
+            }
+            continue;
         }
         if (pos.quantity > 0.0)
         {
@@ -3706,6 +4022,18 @@ Result<nlohmann::json> EngineServices::modifySlTp(const nlohmann::json &params)
                            "attached SL/TP" };
     }
 
+    // Same custody rule as close_position: the operator owns the hedge's
+    // stops. GoldTrader's exchange-stop push must never rewrite them.
+    if ("hedge" == pos.origin
+        && !params.value("allow_hedge_modify", false))
+    {
+        return PulseError{
+            ErrorCode::ControlInvalidRequest,
+            "modify_sl_tp: " + position_id
+                + " is a registered manual hedge; refusing to modify its "
+                  "stops (pass allow_hedge_modify=true to override)" };
+    }
+
     if (nullptr == m_cfdRest)
     {
         return PulseError{ ErrorCode::InternalError,
@@ -3806,8 +4134,8 @@ Result<nlohmann::json> EngineServices::modifySlTp(const nlohmann::json &params)
         {
             for (const auto &entry : list)
             {
-                const std::string exchange_id = std::to_string(
-                    static_cast<std::int64_t>(syncJsonNumber(entry, "position_id")));
+                const std::string exchange_id = cfdIdString(
+                    entry.value("position_id", nlohmann::json{}));
                 if (exchange_id != pos.exchange_position_id)
                 {
                     continue;
@@ -3849,6 +4177,292 @@ Result<nlohmann::json> EngineServices::modifySlTp(const nlohmann::json &params)
                    position_id, sl, tp);
 
     return value(result);
+}
+
+// ---------------------------------------------------------------------------
+// Operator-recorded manual hedges
+// ---------------------------------------------------------------------------
+
+void EngineServices::relabelHedgePositions()
+{
+    if (nullptr == m_manualHedges)
+    {
+        return;
+    }
+
+    for (const auto &pos : m_positionMgr.getAllPositions())
+    {
+        if (MarketType::Cfd != pos.market_type)
+        {
+            continue;
+        }
+        const bool by_exchange =
+            m_manualHedges->isHedgeExchangeId(pos.exchange_position_id);
+        const bool by_engine =
+            m_manualHedges->isHedgeEnginePositionId(pos.position_id);
+        if (!by_exchange && !by_engine)
+        {
+            continue;
+        }
+
+        // Keep the registry's venue id aligned with the book. A fill-created
+        // position carries the OPENING ORDER ticket until the sync adopts it
+        // into the venue position-record id; if the entry kept the ticket, a
+        // restart would re-import the hedge as "manual".
+        if (!pos.exchange_position_id.empty())
+        {
+            const auto entry =
+                m_manualHedges->findByEnginePositionId(pos.position_id);
+            if (entry.has_value()
+                && (entry->order_id.empty()
+                    || pos.exchange_position_id != entry->order_id)
+                && entry->exchange_position_id != pos.exchange_position_id)
+            {
+                (void)m_manualHedges->retargetExchangePosition(
+                    pos.position_id, entry->exchange_position_id,
+                    pos.exchange_position_id);
+            }
+        }
+
+        if ("hedge" != pos.origin)
+        {
+            m_positionMgr.setOrigin(pos.position_id, "hedge");
+        }
+        (void)m_manualHedges->bindEnginePosition(
+            pos.exchange_position_id, pos.position_id);
+    }
+}
+
+Result<nlohmann::json> EngineServices::addHedgeOrder(
+    const nlohmann::json &params)
+{
+    if (nullptr == m_manualHedges)
+    {
+        return PulseError{ ErrorCode::InternalError,
+                           "add_hedge_order: no manual hedge registry is "
+                           "wired into this engine" };
+    }
+    if (!params.is_object())
+    {
+        return PulseError{ ErrorCode::ControlInvalidRequest,
+                           "add_hedge_order: params must be an object" };
+    }
+
+    // A bare `id` is ambiguous: it may be a venue position-record id (the
+    // number shown by the client's position row) or an opening-order ticket
+    // (the number shown by the Gate app's order history). Resolve it against
+    // the live book first; anything unmatched stays an order ticket.
+    nlohmann::json normalized = params;
+    if (normalized.value("order_id", std::string{}).empty()
+        && normalized.value("position_id", std::string{}).empty())
+    {
+        std::string id = normalized.value("id", std::string{});
+        const auto first = id.find_first_not_of(" \t\r\n");
+        const auto last = id.find_last_not_of(" \t\r\n");
+        id = (std::string::npos == first)
+                 ? std::string{}
+                 : id.substr(first, last - first + 1);
+        normalized["id"] = id;
+
+        if (!id.empty())
+        {
+            bool matched = false;
+            for (const auto &pos : m_positionMgr.getAllPositions())
+            {
+                if (MarketType::Cfd != pos.market_type)
+                {
+                    continue;
+                }
+                // The operator can copy either id from the client: the venue
+                // record id (PositionDetailDialog "Exchange id") or the
+                // engine-local position id ("Position id", also what
+                // scripts/hedge_at_session_close.py prints). Both must bind;
+                // the registry stores both so a restart can re-match.
+                if (pos.exchange_position_id != id && pos.position_id != id)
+                {
+                    continue;
+                }
+                if (pos.exchange_position_id.empty())
+                {
+                    return PulseError{
+                        ErrorCode::ControlInvalidRequest,
+                        "add_hedge_order: position " + pos.position_id
+                            + " has no exchange id yet; record its Gate order "
+                              "id or retry after the next position sync" };
+                }
+                normalized.erase("id");
+                normalized["position_id"] = pos.exchange_position_id;
+                normalized["engine_position_id"] = pos.position_id;
+                matched = true;
+                break;
+            }
+
+            // An engine-local id that matches nothing yet can never resolve
+            // as an order ticket (it is not numeric). Refuse it instead of
+            // storing a permanently pending entry.
+            if (!matched
+                && std::any_of(id.begin(), id.end(),
+                               [](unsigned char c)
+                               { return 0 == std::isdigit(c); }))
+            {
+                return PulseError{
+                    ErrorCode::ControlInvalidRequest,
+                    "add_hedge_order: no open CFD position matches '" + id
+                        + "'; wait for the position sync or use the Gate "
+                          "order id" };
+            }
+        }
+    }
+    else if (!normalized.value("position_id", std::string{}).empty())
+    {
+        // Same engine-local id resolution for callers that name position_id
+        // explicitly (MCP/REPL) instead of the bare id.
+        const std::string requested =
+            normalized.value("position_id", std::string{});
+        for (const auto &pos : m_positionMgr.getAllPositions())
+        {
+            if (MarketType::Cfd == pos.market_type
+                && pos.position_id == requested)
+            {
+                if (pos.exchange_position_id.empty())
+                {
+                    return PulseError{
+                        ErrorCode::ControlInvalidRequest,
+                        "add_hedge_order: position " + pos.position_id
+                            + " has no exchange id yet; record its Gate order "
+                              "id or retry after the next position sync" };
+                }
+                normalized["position_id"] = pos.exchange_position_id;
+                normalized["engine_position_id"] = pos.position_id;
+                break;
+            }
+        }
+    }
+
+    auto added = m_manualHedges->add(normalized);
+    if (!ok(added))
+    {
+        return error(added);
+    }
+
+    // Tag every bound hedge in the book. This is also what makes the
+    // registration effective immediately when the position was imported
+    // before the operator recorded it.
+    relabelHedgePositions();
+
+    if (nullptr != m_cfdRest && nullptr == m_paperVenue)
+    {
+        // One venue snapshot resolves an already-filled order (binding it
+        // through the order history) and imports the resulting position.
+        // An unfilled order stays pending; the ~10 s sync retries later.
+        (void)syncPositions();
+        relabelHedgePositions();
+    }
+    else
+    {
+        // Paper/standalone: bind position-kind entries against the local
+        // book; there is no order history to consult.
+        std::vector<VenuePositionRow> rows;
+        for (const auto &pos : m_positionMgr.getAllPositions())
+        {
+            if (MarketType::Cfd != pos.market_type)
+            {
+                continue;
+            }
+            rows.push_back(VenuePositionRow{
+                pos.exchange_position_id, pos.symbol,
+                (Side::Buy == pos.side) ? "buy" : "sell", pos.quantity,
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    pos.open_time.time_since_epoch())
+                    .count() });
+        }
+        (void)m_manualHedges->bindPending(rows, nlohmann::json::object());
+        relabelHedgePositions();
+    }
+
+    auto result = m_manualHedges->list();
+    result["added"] = value(added);
+    return result;
+}
+
+Result<nlohmann::json> EngineServices::removeHedgeOrder(
+    const nlohmann::json &params)
+{
+    if (nullptr == m_manualHedges)
+    {
+        return PulseError{ ErrorCode::InternalError,
+                           "remove_hedge_order: no manual hedge registry is "
+                           "wired into this engine" };
+    }
+    if (!params.is_object())
+    {
+        return PulseError{ ErrorCode::ControlInvalidRequest,
+                           "remove_hedge_order: params must be an object" };
+    }
+
+    std::string id = params.value("id", std::string{});
+    if (id.empty())
+    {
+        id = params.value("order_id", std::string{});
+    }
+    if (id.empty())
+    {
+        id = params.value("position_id", std::string{});
+    }
+    if (id.empty())
+    {
+        return PulseError{ ErrorCode::ControlInvalidRequest,
+                           "remove_hedge_order: an id is required" };
+    }
+
+    const auto target = m_manualHedges->find(id);
+    if (!m_manualHedges->remove(id))
+    {
+        return PulseError{
+            ErrorCode::ControlInvalidRequest,
+            "remove_hedge_order: hedge not found or the registry could not "
+            "be persisted: "
+                + id };
+    }
+
+    // The position (if still open) returns to normal PT custody — but only
+    // when no OTHER entry still refers to the same venue position (the
+    // operator may have recorded the same hedge twice, by ticket and by
+    // position id). Otherwise removing one would silently disarm a remaining
+    // registration until the next sync re-tagged it.
+    if (target.has_value())
+    {
+        const bool still_registered =
+            (!target->exchange_position_id.empty()
+             && m_manualHedges->isHedgeExchangeId(
+                 target->exchange_position_id))
+            || (!target->engine_position_id.empty()
+                && m_manualHedges->isHedgeEnginePositionId(
+                    target->engine_position_id));
+        if (!still_registered && !target->engine_position_id.empty())
+        {
+            if (const auto pos =
+                    m_positionMgr.getPosition(target->engine_position_id);
+                pos.has_value() && "hedge" == pos->origin)
+            {
+                m_positionMgr.setOrigin(pos->position_id, "manual");
+            }
+        }
+    }
+
+    return m_manualHedges->list();
+}
+
+nlohmann::json EngineServices::listHedgeOrders() const
+{
+    if (nullptr == m_manualHedges)
+    {
+        nlohmann::json empty;
+        empty["schema"] = 1;
+        empty["hedges"] = nlohmann::json::array();
+        return empty;
+    }
+    return m_manualHedges->list();
 }
 
 } // namespace pulse::control

@@ -329,6 +329,45 @@ nlohmann::json McpServer::toolDefinitions()
         },
         { "position_id" });
 
+    add("add_hedge_order",
+        "Record an operator-placed manual CFD hedge (e.g. 0.02 lots of "
+        "XAUUSD) so the engine never manages it: no strategy exit closes it, "
+        "no manager rewrites its stops, and the strategy open-side budget "
+        "ignores it. Pass the opening order id (order history) or the venue "
+        "position-record id (get_positions.exchange_position_id); an unfilled "
+        "order stays pending and binds automatically once filled. This never "
+        "places or cancels an order.",
+        nlohmann::json{
+            { "order_id", stringParam("order_id",
+                                      "Opening-order ticket from the Gate app") },
+            { "position_id", stringParam("position_id",
+                                         "Venue position-record id from "
+                                         "get_positions.exchange_position_id") },
+            { "id", stringParam("id",
+                                "Either id; an unmatched id is treated as an "
+                                "order ticket") },
+            { "symbol", stringParam("symbol", "Instrument (default XAUUSD)") },
+            { "side", stringParam("side", "\"buy\" or \"sell\" (optional)") },
+            { "volume", nlohmann::json{
+                  { "type", "number" },
+                  { "description", "Lots when known (optional)" } } },
+            { "note", stringParam("note", "Free-form operator note") },
+        },
+        {});
+
+    add("remove_hedge_order",
+        "Remove a recorded manual hedge by any of its ids. The position, if "
+        "still open, returns to normal engine custody.",
+        nlohmann::json{
+            { "id", stringParam("id", "Recorded order/position/engine id") },
+        },
+        { "id" });
+
+    add("list_hedge_orders",
+        "List recorded manual hedges with their binding status (pending vs "
+        "bound to a venue position).",
+        nlohmann::json::object(), {});
+
     add("list_strategies",
         "Registered strategies: id, symbol, enabled, running, paused.",
         nlohmann::json::object(), {});

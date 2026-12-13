@@ -489,6 +489,29 @@ TEST(GoldTrader, ExternalSkipLeavesManualPositionManaged)
     EXPECT_FALSE(h.positions.getPosition(manual_id).has_value());
 }
 
+TEST(GoldTrader, ManualHedgeIsNeverManaged)
+{
+    // A registered operator hedge (origin "hedge") is owned by the operator:
+    // the USD ladder must neither push a stop onto it nor close it, even at a
+    // breached -8 USD hard stop.
+    Harness h;
+    const auto id = h.open(Side::Buy, 0.01, 4000.0);
+    h.positions.setOrigin(id, "hedge");
+
+    h.price = 3991.9; // -8.10 USD would fire for a managed position
+    const auto result = h.tick(1);
+
+    EXPECT_EQ(0, result.evaluated);
+    EXPECT_EQ(0, result.closed);
+    EXPECT_EQ(0, result.stopPushed);
+    EXPECT_EQ(0, h.closes);
+    EXPECT_EQ(0, h.stop_attempts);
+    EXPECT_EQ(0u, h.trader->trackedPositions());
+    // The position stays open; the engine's close/modify guards are the other
+    // half of the protection.
+    EXPECT_TRUE(h.positions.getPosition(id).has_value());
+}
+
 // ---------------------------------------------------------------------------
 // Existing exchange stop
 // ---------------------------------------------------------------------------

@@ -14,6 +14,7 @@ add_library(pulse_control STATIC
     OrderIdempotency.cpp
     EngineServices.cpp
     CfdTicketResolver.cpp
+    ManualHedgeRegistry.cpp
     SimAccountRuntime.cpp
     JsonRpcServer.cpp
     ControlClient.cpp

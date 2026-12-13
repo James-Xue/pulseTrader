@@ -25,6 +25,17 @@
 namespace pulse::control
 {
 
+/// Convert a Gate CFD id field (JSON number or numeric string) to its exact
+/// decimal string.
+///
+/// TradFi position/order ids are ~7.2e16 — above 2^53 — so they MUST NOT
+/// travel through double. Two adjacent ids collapse to the same double and
+/// the position sync would merge two distinct positions into one (observed
+/// 2026-12-13: a long 72057594057470686 and a short 72057594057470687 both
+/// became 72057594057470688, hiding the long leg). Returns "" for a missing
+/// or non-numeric field.
+[[nodiscard]] std::string cfdIdString(const nlohmann::json &value);
+
 /// Resolve the venue ticket (opening order id) for one CFD position.
 ///
 /// \param history      raw GET /tradfi/orders/history reply

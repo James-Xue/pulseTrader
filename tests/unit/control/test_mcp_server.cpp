@@ -100,11 +100,12 @@ TEST(McpServer, ToolsListHasAllTools)
         should_exit);
     const auto resp = nlohmann::json::parse(line);
     const auto &tools = resp["result"]["tools"];
-    EXPECT_EQ(38, tools.size()); // +4: param_history / strategy_performance / trade_history / paper_capital
+    EXPECT_EQ(41, tools.size()); // +4: param_history / strategy_performance / trade_history / paper_capital
                                  // +1: set_strategy_trading
                                  // +1: submit_decision (gold decision intake)
                                  // +1: get_gold_trader (L7 status card)
                                  // +1: set_external_orders (external-order gate)
+                                 // +3: add/remove/list_hedge_orders (manual hedge registry)
     for (const auto &tool : tools)
     {
         EXPECT_TRUE(tool["name"].is_string());
@@ -183,11 +184,12 @@ TEST(McpServer, UnknownMethodReturns32601)
 TEST(McpServer, ToolDefinitionsAllHaveSchemas)
 {
     const auto tools = McpServer::toolDefinitions();
-    EXPECT_EQ(38, tools.size()); // +4: param_history / strategy_performance / trade_history / paper_capital
+    EXPECT_EQ(41, tools.size()); // +4: param_history / strategy_performance / trade_history / paper_capital
                                  // +1: set_strategy_trading
                                  // +1: submit_decision (gold decision intake)
                                  // +1: get_gold_trader (L7 status card)
                                  // +1: set_external_orders (external-order gate)
+                                 // +3: add/remove/list_hedge_orders (manual hedge registry)
     bool found_get_signals = false;
     for (const auto &tool : tools)
     {

@@ -1,0 +1,376 @@
+// test_manual_hedge_registry.cpp — ManualHedgeRegistry unit tests.
+
+#include "control/ManualHedgeRegistry.hpp"
+
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+using pulse::control::ManualHedgeRegistry;
+using pulse::control::VenuePositionRow;
+
+namespace
+{
+
+std::filesystem::path tempRegistryPath()
+{
+    return std::filesystem::temp_directory_path()
+        / ("manual-hedge-test-"
+           + std::to_string(static_cast<long long>(::getpid())) + ".json");
+}
+
+class ManualHedgeRegistryTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        m_path = tempRegistryPath();
+        std::error_code ec;
+        std::filesystem::remove(m_path, ec);
+    }
+
+    void TearDown() override
+    {
+        std::error_code ec;
+        std::filesystem::remove(m_path, ec);
+    }
+
+    std::filesystem::path m_path;
+};
+
+} // namespace
+
+TEST_F(ManualHedgeRegistryTest, MissingFileLoadsAsEmpty)
+{
+    ManualHedgeRegistry registry(m_path);
+    EXPECT_TRUE(registry.load());
+    EXPECT_TRUE(registry.empty());
+    EXPECT_EQ(0, registry.list()["hedges"].size());
+}
+
+TEST_F(ManualHedgeRegistryTest, PositionIdIsPersistedAndReloaded)
+{
+    {
+        ManualHedgeRegistry registry(m_path);
+        ASSERT_TRUE(registry.load());
+        const auto added = registry.add(
+            { { "position_id", "17653462" },
+              { "symbol", "XAUUSD" },
+              { "side", "buy" },
+              { "volume", 0.02 },
+              { "note", "weekend hedge" } });
+        ASSERT_TRUE(pulse::ok(added));
+        EXPECT_EQ("position", pulse::value(added)["kind"]);
+        EXPECT_EQ("17653462",
+                  pulse::value(added)["exchange_position_id"]);
+        EXPECT_EQ("pending", pulse::value(added)["status"]);
+    }
+
+    ManualHedgeRegistry reloaded(m_path);
+    ASSERT_TRUE(reloaded.load());
+    ASSERT_EQ(1, reloaded.list()["hedges"].size());
+    const auto entry = reloaded.list()["hedges"][0];
+    EXPECT_EQ("17653462", entry["id"]);
+    EXPECT_DOUBLE_EQ(0.02, entry["volume"].get<double>());
+    EXPECT_EQ("weekend hedge", entry["note"]);
+    EXPECT_TRUE(reloaded.isHedgeExchangeId("17653462"));
+}
+
+TEST_F(ManualHedgeRegistryTest, BareOrderIdDefaultsToOrderKind)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    const auto added = registry.add({ { "id", "72000000000000001" } });
+    ASSERT_TRUE(pulse::ok(added));
+    EXPECT_EQ("order", pulse::value(added)["kind"]);
+    EXPECT_EQ("72000000000000001", pulse::value(added)["order_id"]);
+}
+
+TEST_F(ManualHedgeRegistryTest, DuplicateAddIsIdempotent)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add({ { "id", "17653462" },
+                                         { "kind", "position" } })));
+    ASSERT_TRUE(pulse::ok(registry.add({ { "id", "17653462" },
+                                         { "kind", "position" },
+                                         { "note", "updated" } })));
+    ASSERT_EQ(1, registry.list()["hedges"].size());
+    EXPECT_EQ("updated", registry.list()["hedges"][0]["note"]);
+}
+
+TEST_F(ManualHedgeRegistryTest, PositionKindBindsWhenVenueRowAppears)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add({ { "position_id", "17653462" },
+                                         { "volume", 0.02 } })));
+
+    const std::vector<VenuePositionRow> rows{
+        { "17653462", "XAUUSD", "buy", 0.02, 1'797'200'000'000LL },
+    };
+    EXPECT_EQ(1, registry.bindPending(rows, nlohmann::json::object()));
+    EXPECT_EQ("bound", registry.list()["hedges"][0]["status"]);
+    EXPECT_TRUE(registry.bindEnginePosition("17653462", "XAUUSD_Buy_sync"));
+
+    const auto entry = registry.find("17653462");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("XAUUSD_Buy_sync", entry->engine_position_id);
+}
+
+TEST_F(ManualHedgeRegistryTest, OrderTicketBindsThroughFilledHistory)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add({ { "order_id", "72000000000000001" },
+                                         { "volume", 0.02 } })));
+
+    constexpr std::int64_t kTicket = 72'000'000'000'000'001LL;
+    constexpr std::int64_t kSetup = 1'797'200'000LL;
+    nlohmann::json history;
+    history["data"]["list"] = nlohmann::json::array({
+        nlohmann::json{
+            { "order_id", kTicket },
+            { "state", 4 },
+            { "order_opt_type", 2 },
+            { "symbol", "XAUUSD" },
+            { "side", 2 },
+            { "volume", 0.02 },
+            { "time_setup", kSetup },
+        },
+        // A trigger order sharing the volume must be ignored.
+        nlohmann::json{
+            { "order_id", 72'000'000'000'000'002LL },
+            { "state", 4 },
+            { "order_opt_type", 4 },
+            { "symbol", "XAUUSD" },
+            { "side", 2 },
+            { "volume", 0.02 },
+            { "time_setup", kSetup + 5 },
+        },
+    });
+
+    const std::vector<VenuePositionRow> rows{
+        // A different position that must not be bound to the ticket.
+        { "17653460", "XAUUSD", "buy", 0.01, (kSetup + 10) * 1000LL },
+        // The hedge position opened 20 s after the order.
+        { "17653462", "XAUUSD", "buy", 0.02, (kSetup + 20) * 1000LL },
+    };
+    EXPECT_EQ(1, registry.bindPending(rows, history));
+    const auto entry = registry.find("72000000000000001");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("17653462", entry->exchange_position_id);
+    EXPECT_TRUE(registry.isHedgeExchangeId("17653462"));
+    EXPECT_FALSE(registry.isHedgeExchangeId("17653460"));
+}
+
+TEST_F(ManualHedgeRegistryTest, BareIdBindsWhenThePositionAppearsLater)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    // Recorded before the engine's sync imported the fill: the bare id is
+    // classified as an order ticket.
+    ASSERT_TRUE(pulse::ok(registry.add({ { "id", "17653462" } })));
+
+    const std::vector<VenuePositionRow> rows{
+        { "17653462", "XAUUSD", "sell", 0.02, 1'797'200'000'000LL },
+    };
+    EXPECT_EQ(1, registry.bindPending(rows, nlohmann::json::object()));
+    const auto entry = registry.find("17653462");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("17653462", entry->exchange_position_id);
+    EXPECT_EQ("sell", entry->side);
+}
+
+TEST_F(ManualHedgeRegistryTest, UnfilledOrderStaysPending)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add({ { "order_id", "72000000000000003" } })));
+
+    nlohmann::json history;
+    history["data"]["list"] = nlohmann::json::array({
+        nlohmann::json{
+            { "order_id", 72'000'000'000'000'003LL },
+            { "state", 0 }, // pending, not filled
+            { "order_opt_type", 2 },
+            { "symbol", "XAUUSD" },
+            { "side", 2 },
+            { "volume", 0.02 },
+            { "time_setup", 1'797'200'000LL },
+        },
+    });
+    EXPECT_EQ(0, registry.bindPending({}, history));
+    EXPECT_EQ("pending", registry.list()["hedges"][0]["status"]);
+}
+
+TEST_F(ManualHedgeRegistryTest, RemoveMatchesAnyIdentity)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add({ { "position_id", "17653462" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("17653462", "XAUUSD_Buy_sync"));
+
+    EXPECT_TRUE(registry.remove("XAUUSD_Buy_sync"));
+    EXPECT_TRUE(registry.empty());
+}
+
+TEST_F(ManualHedgeRegistryTest, DuplicateIdentitiesMergeIntoOneEntry)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    constexpr std::int64_t kTicket = 72'000'000'000'000'009LL;
+    constexpr std::int64_t kSetup = 1'797'200'000LL;
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "order_id", std::to_string(kTicket) }, { "volume", 0.02 } })));
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "position_id", "17653469" } })));
+
+    nlohmann::json history;
+    history["data"]["list"] = nlohmann::json::array({
+        nlohmann::json{
+            { "order_id", kTicket },
+            { "state", 4 },
+            { "order_opt_type", 2 },
+            { "symbol", "XAUUSD" },
+            { "side", 2 },
+            { "volume", 0.02 },
+            { "time_setup", kSetup },
+        },
+    });
+    const std::vector<VenuePositionRow> rows{
+        { "17653469", "XAUUSD", "buy", 0.02, (kSetup + 10) * 1000LL },
+    };
+    (void)registry.bindPending(rows, history);
+
+    // The two registrations describe one hedge: merged, not duplicated.
+    ASSERT_EQ(1, registry.list()["hedges"].size());
+    const auto entry = registry.find("17653469");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ(std::to_string(kTicket), entry->order_id);
+}
+
+TEST_F(ManualHedgeRegistryTest, RetargetFollowsTheSyncAdoption)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    // Recorded while the fill-created position still carried the opening
+    // ticket; the sync then adopts it into the venue record id.
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "position_id", "72000000000000011" },
+          { "engine_position_id", "XAUUSD_Buy_1" } })));
+    EXPECT_TRUE(registry.retargetExchangePosition(
+        "XAUUSD_Buy_1", "72000000000000011", "17653481"));
+    const auto entry = registry.find("XAUUSD_Buy_1");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("17653481", entry->exchange_position_id);
+    EXPECT_EQ("bound", entry->status);
+}
+
+TEST_F(ManualHedgeRegistryTest, PendingOrderMatchesVenueRowsForAdoptionGuard)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "order_id", "72000000000000012" }, { "volume", 0.02 },
+          { "side", "sell" } })));
+
+    EXPECT_TRUE(registry.matchesPendingOrder(
+        VenuePositionRow{ "17653482", "XAUUSD", "sell", 0.02, 0 }));
+    EXPECT_FALSE(registry.matchesPendingOrder(
+        VenuePositionRow{ "17653483", "XAUUSD", "buy", 0.02, 0 }));
+    EXPECT_FALSE(registry.matchesPendingOrder(
+        VenuePositionRow{ "17653484", "XAUUSD", "sell", 0.01, 0 }));
+
+    // Once bound through the order history, the row is no longer "pending":
+    // the adoption guard stops firing for it.
+    constexpr std::int64_t kTicket = 72'000'000'000'000'012LL;
+    constexpr std::int64_t kSetup = 1'797'200'000LL;
+    nlohmann::json history;
+    history["data"]["list"] = nlohmann::json::array({
+        nlohmann::json{
+            { "order_id", kTicket },
+            { "state", 4 },
+            { "order_opt_type", 1 },
+            { "symbol", "XAUUSD" },
+            { "side", 1 },
+            { "volume", 0.02 },
+            { "time_setup", kSetup },
+        },
+    });
+    (void)registry.bindPending(
+        { VenuePositionRow{ "17653482", "XAUUSD", "sell", 0.02,
+                            (kSetup + 5) * 1000LL } },
+        history);
+    EXPECT_FALSE(registry.matchesPendingOrder(
+        VenuePositionRow{ "17653482", "XAUUSD", "sell", 0.02, 0 }));
+}
+
+TEST_F(ManualHedgeRegistryTest, OrphanedRegistrationSurvivesAndPromotes)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add({ { "position_id", "17653470" } })));
+
+    EXPECT_TRUE(registry.markOrphaned("17653470"));
+    EXPECT_EQ("orphaned", registry.list()["hedges"][0]["status"]);
+    // The id match stays alive so a reappearing row is recognised.
+    EXPECT_TRUE(registry.isHedgeExchangeId("17653470"));
+
+    EXPECT_TRUE(registry.bindEnginePosition("17653470", "XAUUSD_Buy_sync"));
+    EXPECT_EQ("bound", registry.list()["hedges"][0]["status"]);
+}
+
+TEST_F(ManualHedgeRegistryTest, CorruptFileLoadsEmptyAndReportsFailure)
+{
+    {
+        std::ofstream output(m_path);
+        output << "this is not json";
+    }
+    ManualHedgeRegistry registry(m_path);
+    EXPECT_FALSE(registry.load());
+    EXPECT_TRUE(registry.empty());
+}
+
+TEST_F(ManualHedgeRegistryTest, TypeMismatchedFieldsLoadEmptyWithoutThrowing)
+{
+    // nlohmann value<T>() throws on a wrong field type; load() must catch it
+    // and fail closed instead of aborting the engine at startup.
+    {
+        std::ofstream output(m_path);
+        output << R"({"schema":"1","hedges":[]})";
+    }
+    {
+        ManualHedgeRegistry registry(m_path);
+        EXPECT_FALSE(registry.load());
+        EXPECT_TRUE(registry.empty());
+    }
+    {
+        std::ofstream output(m_path);
+        output << R"({"schema":1,"hedges":[{"id":"1","kind":"position","volume":"0.02"}]})";
+    }
+    {
+        ManualHedgeRegistry registry(m_path);
+        EXPECT_FALSE(registry.load());
+        EXPECT_TRUE(registry.empty());
+    }
+}
+
+TEST_F(ManualHedgeRegistryTest, InvalidKindAndNegativeVolumeAreRejected)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    EXPECT_FALSE(pulse::ok(registry.add({ { "order_id", "1" },
+                                           { "kind", "sideways" } })));
+    EXPECT_FALSE(pulse::ok(registry.add({ { "order_id", "1" },
+                                           { "volume", -0.01 } })));
+    EXPECT_TRUE(registry.empty());
+}

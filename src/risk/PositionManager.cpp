@@ -40,7 +40,7 @@ void PositionManager::syncPositionFromExchange(
     MarginMode margin_mode, double quanto_multiplier, double maintenance_rate,
     Price liquidation_price, Timestamp open_time, double sl_price,
     double tp_price, const std::string &exchange_position_id,
-    const std::string &attribution)
+    const std::string &attribution, const std::string &origin_override)
 {
     // Startup/hot reconciliation: import positions that already exist on the
     // exchange (previous engine run, manual trading). No limit validation —
@@ -193,7 +193,11 @@ void PositionManager::syncPositionFromExchange(
     // PT-managed again until its owner re-establishes ownership. Persisting
     // or rebuilding origin across restarts is deliberately out of scope; the
     // exchange-native stop attached at entry remains the floor meanwhile.
-    pos.origin = "manual";
+    //
+    // The exception is a registered manual hedge: the caller passes
+    // "hedge" so the entry is born with the do-not-touch tag, closing the
+    // window in which a supervisor could see it as PT-managed.
+    pos.origin = origin_override.empty() ? "manual" : origin_override;
     pos.market_type = market_type;
     pos.leverage = leverage;
     pos.margin_mode = margin_mode;
@@ -244,7 +248,8 @@ Result<std::string> PositionManager::openPosition(
     double total_notional = 0.0;
     for (const auto &[id, pos] : m_positions)
     {
-        if (pos.market_type == market_type)
+        if (pos.market_type == market_type
+            && countsTowardStrategyLimits(pos))
         {
             total_notional += pos.notional_value;
         }
@@ -259,12 +264,21 @@ Result<std::string> PositionManager::openPosition(
             "Total notional limit exceeded" };
     }
 
-    // 4. Check open position count limit.
-    if (static_cast<int>(m_positions.size()) >= m_config.maxOpenPositions)
+    // 4. Check open position count limit. Registered manual hedges do not
+    //    consume a strategy position slot.
+    int strategy_count = 0;
+    for (const auto &[id, pos] : m_positions)
+    {
+        if (countsTowardStrategyLimits(pos))
+        {
+            ++strategy_count;
+        }
+    }
+    if (strategy_count >= m_config.maxOpenPositions)
     {
         PULSE_LOG_WARN("risk",
-            "Position rejected: {} open positions >= limit {}",
-            m_positions.size(), m_config.maxOpenPositions);
+            "Position rejected: {} strategy positions >= limit {}",
+            strategy_count, m_config.maxOpenPositions);
         return PulseError{ ErrorCode::PositionLimitHit,
             "Maximum open positions reached" };
     }
@@ -273,7 +287,7 @@ Result<std::string> PositionManager::openPosition(
     double sym_notional = 0.0;
     for (const auto &[id, pos] : m_positions)
     {
-        if (pos.symbol == symbol)
+        if (pos.symbol == symbol && countsTowardStrategyLimits(pos))
         {
             sym_notional += pos.notional_value;
         }
@@ -678,8 +692,14 @@ bool PositionManager::canOpenPosition(
 
     // 3. Check same-market total notional limit.
     double total_notional = 0.0;
+    int strategy_count = 0;
     for (const auto &[id, pos] : m_positions)
     {
+        if (!countsTowardStrategyLimits(pos))
+        {
+            continue;
+        }
+        ++strategy_count;
         if (pos.market_type == market_type)
         {
             total_notional += pos.notional_value;
@@ -691,8 +711,8 @@ bool PositionManager::canOpenPosition(
         return false;
     }
 
-    // 4. Check open position count.
-    if (static_cast<int>(m_positions.size()) >= m_config.maxOpenPositions)
+    // 4. Check open position count (registered manual hedges excluded).
+    if (strategy_count >= m_config.maxOpenPositions)
     {
         return false;
     }
@@ -701,7 +721,7 @@ bool PositionManager::canOpenPosition(
     double sym_notional = 0.0;
     for (const auto &[id, pos] : m_positions)
     {
-        if (pos.symbol == symbol)
+        if (pos.symbol == symbol && countsTowardStrategyLimits(pos))
         {
             sym_notional += pos.notional_value;
         }
@@ -717,8 +737,21 @@ bool PositionManager::canOpenPosition(
 
 int PositionManager::openPositionCount() const
 {
+    // The TRUE book count, hedge included: this feeds get_status and the
+    // dashboard's account metrics, where hiding a real position would be
+    // misleading. Only the strategy LIMIT checks exclude the hedge (they use
+    // countsTowardStrategyLimits() in their own loops).
     std::shared_lock<std::shared_mutex> read_lock(m_mutex);
     return static_cast<int>(m_positions.size());
+}
+
+bool PositionManager::countsTowardStrategyLimits(
+    const Position &pos) noexcept
+{
+    // A registered manual hedge is real exchange exposure but must never
+    // consume the strategy budget: its ~8.8k USD notional at 0.02 lots would
+    // otherwise fill the whole CFD cap by itself and block every open.
+    return "hedge" != pos.origin;
 }
 
 // ---------------------------------------------------------------------------
@@ -785,8 +818,16 @@ NotionalReservation PositionManager::reserveNotional(
     // Compute current totals under the lock (same-market only for the cap).
     double total_notional = 0.0;
     double sym_notional = 0.0;
+    int strategy_count = 0;
     for (const auto &[id, pos] : m_positions)
     {
+        if (!countsTowardStrategyLimits(pos))
+        {
+            // Registered manual hedge: real exposure, but outside the
+            // strategy budget the operator asked us to ignore it from.
+            continue;
+        }
+        ++strategy_count;
         if (pos.market_type == market_type)
         {
             total_notional += pos.notional_value;
@@ -823,7 +864,8 @@ NotionalReservation PositionManager::reserveNotional(
         double reverse_notional = 0.0;
         for (const auto &[id, pos] : m_positions)
         {
-            if (pos.symbol != symbol || pos.market_type != market_type)
+            if (pos.symbol != symbol || pos.market_type != market_type
+                || !countsTowardStrategyLimits(pos))
             {
                 continue;
             }
@@ -855,7 +897,7 @@ NotionalReservation PositionManager::reserveNotional(
         }
     }
 
-    const int open_count = static_cast<int>(m_positions.size())
+    const int open_count = strategy_count
                          + static_cast<int>(m_pendingReservations.size());
 
     const bool slot_ok = reduce_only || open_count < m_config.maxOpenPositions;

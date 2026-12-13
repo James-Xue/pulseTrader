@@ -2,6 +2,7 @@
 
 #include "control/EngineServices.hpp"
 #include "control/JsonRpcServer.hpp"
+#include "control/ManualHedgeRegistry.hpp"
 #include "control/OrderFlowExecutor.hpp"
 
 #include "core/TimeUtil.hpp"
@@ -24,6 +25,8 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <string>
+#include <unistd.h>
 #include <vector>
 
 using namespace pulse;
@@ -112,12 +115,26 @@ class EngineServicesTest : public ::testing::Test
         m_cfdTracker = std::make_unique<execution::OrderTracker>(
             nullptr, *m_restClient, MarketType::Cfd, false);
 
+        // Manual-hedge registry lives on a per-test temp file so add/remove
+        // persist without touching the repository's data directory.
+        m_hedgePath = std::filesystem::temp_directory_path()
+            / ("engine-services-hedge-" + std::to_string(::getpid()) + ".json");
+        m_hedges = std::make_unique<ManualHedgeRegistry>(m_hedgePath);
+        (void)m_hedges->load();
+
         m_services = std::make_unique<EngineServices>(
             "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
             nullptr, nullptr, nullptr,
             m_restClient.get(), nullptr, nullptr,
             m_spotTracker.get(), m_futuresTracker.get(), m_cfdTracker.get(),
-            *m_flow, *m_board, m_restMutex);
+            *m_flow, *m_board, m_restMutex,
+            nullptr, nullptr, nullptr, nullptr, nullptr, m_hedges.get());
+    }
+
+    void TearDown() override
+    {
+        std::error_code ec;
+        std::filesystem::remove(m_hedgePath, ec);
     }
 
     ExchangeConfig m_config;
@@ -141,6 +158,8 @@ class EngineServicesTest : public ::testing::Test
     std::unique_ptr<execution::OrderTracker> m_futuresTracker;
     std::unique_ptr<execution::OrderTracker> m_cfdTracker;
     std::unique_ptr<EngineServices> m_services;
+    std::unique_ptr<ManualHedgeRegistry> m_hedges;
+    std::filesystem::path m_hedgePath;
     std::mutex m_restMutex;
 };
 
@@ -785,6 +804,54 @@ TEST_F(EngineServicesTest, SetExternalOrdersRegisteredInMethodRegistry)
     EXPECT_FALSE(m_services->externalOrdersEnabled());
 }
 
+TEST_F(EngineServicesTest, AddHedgeOrderAcceptsEngineLocalPositionId)
+{
+    // The client's "Position id" (and scripts/hedge_at_session_close.py) is
+    // the engine-local id, not the venue record id. It must resolve to the
+    // book entry and record both identities.
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.02, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp{}, 0.0, 0.0,
+        "987654322");
+    const auto positions = m_positionMgr->getAllPositions();
+    ASSERT_EQ(1, positions.size());
+    const std::string engine_id = positions[0].position_id;
+
+    auto added = m_services->addHedgeOrder({ { "id", engine_id } });
+    ASSERT_TRUE(ok(added)) << (ok(added) ? "" : error(added).message);
+    const auto pos = m_positionMgr->getPosition(engine_id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_EQ("hedge", pos->origin);
+
+    const auto listed = m_services->listHedgeOrders();
+    ASSERT_EQ(1, listed["hedges"].size());
+    EXPECT_EQ(engine_id,
+              listed["hedges"][0]["engine_position_id"].get<std::string>());
+    EXPECT_EQ("987654322",
+              listed["hedges"][0]["exchange_position_id"].get<std::string>());
+
+    // An engine-id-looking value that matches no position is refused rather
+    // than stored as a permanently pending order ticket.
+    auto missing = m_services->addHedgeOrder({ { "id", "XAUUSD_Buy_99" } });
+    EXPECT_FALSE(ok(missing));
+    EXPECT_EQ(ErrorCode::ControlInvalidRequest, error(missing).code);
+}
+
+TEST_F(EngineServicesTest, HedgeMethodsRegisteredInMethodRegistry)
+{
+    // Socket method names ARE the MCP tool names; all three must exist on
+    // the one shared registry.
+    const auto reg = makeMethodRegistry(*m_services);
+    EXPECT_NE(reg.end(), reg.find("add_hedge_order"));
+    EXPECT_NE(reg.end(), reg.find("remove_hedge_order"));
+    ASSERT_NE(reg.end(), reg.find("list_hedge_orders"));
+
+    const auto listed =
+        reg.find("list_hedge_orders")->second(nlohmann::json::object());
+    ASSERT_TRUE(std::holds_alternative<nlohmann::json>(listed));
+    EXPECT_TRUE(std::get<nlohmann::json>(listed).contains("hedges"));
+}
+
 TEST_F(EngineServicesTest, OpenOrderReplaysSameClientOrderId)
 {
     // The core guarantee: the retry returns the first attempt's OrderResponse
@@ -1136,6 +1203,51 @@ TEST_F(EngineServicesTest, ClosePositionUnknownFails)
     auto result = m_services->closePosition(
         nlohmann::json{ { "position_id", "nope" } });
     ASSERT_FALSE(ok(result));
+}
+
+TEST_F(EngineServicesTest, ManualHedgeIsTaggedAndProtected)
+{
+    // Import a CFD position the way the venue sync does.
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Buy, 0.02, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp{}, 0.0, 0.0,
+        "987654321");
+    const auto positions = m_positionMgr->getAllPositions();
+    ASSERT_EQ(1, positions.size());
+    const std::string engine_id = positions[0].position_id;
+
+    // Recording the venue position id must bind and tag it immediately.
+    auto added = m_services->addHedgeOrder(
+        { { "id", "987654321" }, { "volume", 0.02 } });
+    ASSERT_TRUE(ok(added));
+    const auto pos = m_positionMgr->getPosition(engine_id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_EQ("hedge", pos->origin);
+
+    // get_positions carries both the origin and the explicit boolean.
+    const auto snapshot = m_services->positions(false);
+    ASSERT_EQ(1, snapshot["positions"].size());
+    EXPECT_TRUE(snapshot["positions"][0]["manual_hedge"].get<bool>());
+
+    // Every engine exit path is refused without the explicit override.
+    auto close = m_services->closePosition(
+        { { "position_id", engine_id } });
+    ASSERT_FALSE(ok(close));
+    EXPECT_EQ(ErrorCode::ControlInvalidRequest, error(close).code);
+    auto modify = m_services->modifySlTp(
+        { { "position_id", engine_id }, { "sl_price", 3790.0 } });
+    ASSERT_FALSE(ok(modify));
+    EXPECT_EQ(ErrorCode::ControlInvalidRequest, error(modify).code);
+
+    // Listing and removing round-trip; removal returns PT custody.
+    EXPECT_EQ(1, m_services->listHedgeOrders()["hedges"].size());
+    auto removed = m_services->removeHedgeOrder(
+        { { "id", "987654321" } });
+    ASSERT_TRUE(ok(removed));
+    const auto after = m_positionMgr->getPosition(engine_id);
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ("manual", after->origin);
+    EXPECT_EQ(0, m_services->listHedgeOrders()["hedges"].size());
 }
 
 TEST_F(EngineServicesTest, MarketNoFeedReturnsError)

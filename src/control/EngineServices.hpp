@@ -61,6 +61,7 @@ namespace pulse::control
 {
 
 class OrderFlowExecutor;
+class ManualHedgeRegistry;
 
 class EngineServices
 {
@@ -102,7 +103,8 @@ class EngineServices
                    grid::GridManager *grid = nullptr,
                    core::ParamChangeLog *param_change_log = nullptr,
                    trade_recorder::TradeRecorder *trade_recorder = nullptr,
-                   execution::PaperVenue *paper_venue = nullptr);
+                   execution::PaperVenue *paper_venue = nullptr,
+                   ManualHedgeRegistry *manual_hedges = nullptr);
 
     // --- Queries (each returns ready-to-serialize JSON) ---
     [[nodiscard]] nlohmann::json status() const;
@@ -305,6 +307,33 @@ class EngineServices
     [[nodiscard]] Result<execution::OrderResponse>
     closePosition(const nlohmann::json &params);
 
+    // --- Operator-recorded manual hedges ---------------------------------
+    //
+    // A hedge is an order the operator places by hand in the Gate app. It is
+    // recorded here so PT never manages it: no exit manager closes it or
+    // rewrites its stops, the sync adoption heuristic never fuses it into a
+    // strategy position, and the strategy open-side budget ignores it.
+    // The registry is persisted (data/manual-hedge-orders.json) and is the
+    // restart-stable source of truth; risk::Position::origin == "hedge" is
+    // the in-memory propagation tag re-applied by every sync.
+
+    /// Record one hedge — `add_hedge_order`.
+    /// Params: order_id (opening ticket) or position_id (venue record id);
+    /// optional symbol (default XAUUSD), side, volume, note. The engine
+    /// snapshots the venue once after registering so an already-filled order
+    /// binds immediately; an unfilled order stays pending and binds on a
+    /// later sync. Never places or cancels an order.
+    [[nodiscard]] Result<nlohmann::json> addHedgeOrder(
+        const nlohmann::json &params);
+
+    /// Forget one hedge — `remove_hedge_order`. Params: id (any identity).
+    /// The position, still open, returns to normal PT custody.
+    [[nodiscard]] Result<nlohmann::json> removeHedgeOrder(
+        const nlohmann::json &params);
+
+    /// List registered hedges — `list_hedge_orders`.
+    [[nodiscard]] nlohmann::json listHedgeOrders() const;
+
     /// Cancel an open order; probes futures tracker first, then spot.
     [[nodiscard]] bool cancelOrder(const std::string &order_id);
 
@@ -478,6 +507,16 @@ class EngineServices
     /// Feed pointer for a market type (nullptr if that market is not wired).
     [[nodiscard]] market::MarketFeed *feedFor(MarketType mt) const;
 
+    /// Re-apply origin "hedge" to every book position the registry owns, and
+    /// keep the registry's venue/engine ids aligned with the book.
+    ///
+    /// A fill-created CFD position carries the OPENING ORDER ticket as its
+    /// exchange_position_id until the next sync adopts it into the venue
+    /// position-record id. If the registry kept the ticket, a restart would
+    /// import the position as "manual" and hand it back to the exit managers.
+    /// Runs on the main thread from the sync and from add_hedge_order.
+    void relabelHedgePositions();
+
     /// Freshest reference price for a market order: the paper venue mark when
     /// paper, else the feed's last ticker. 0 = unknown, which makes the risk
     /// gate fail the order closed (audit 2026-11-27 §4.6).
@@ -568,6 +607,8 @@ class EngineServices
     trade_recorder::TradeRecorder *m_tradeRecorder{ nullptr }; ///< Stats (nullable).
     /// In-process simulated exchange (nullable). Null = live Gate path.
     execution::PaperVenue *m_paperVenue{ nullptr };
+    /// Operator-recorded manual hedge registry (nullable; live CFD only).
+    ManualHedgeRegistry *m_manualHedges{ nullptr };
     /// Monotonic counter for synthesized paper-exit report ids.
     std::uint64_t m_paperExitSeq{ 0 };
 

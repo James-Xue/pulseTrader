@@ -107,6 +107,7 @@ Each position carries an in-memory `origin` that decides who owns the exit:
 | `"external"` | Filled from a `size_authority: "caller"` order | The caller (GT/runtime) — **while the exchange-native floor is proven**. The L7 GoldTrader USD ladder never runs on an external position. ProtectiveExitManager skips it only when the CFD `sl_price > 0` or the futures catastrophe trigger has been verified by `ensureFuturesStops()`; when no floor exists (or it cannot be placed), the generic percentage manager keeps custody as a fail-safe. |
 | `"strategy"` | Any non-caller-authoritative order carrying a `client_order_id` (the signal path always mints one) | PT |
 | `"manual"` | Keyless one-shot, or an exchange position imported by sync | PT |
+| `"hedge"` | A CFD position recorded by the operator through `add_hedge_order` (raw Gate order ticket or venue position id) | The operator. No PT exit manager runs on it; `close_position` / `modify_sl_tp` refuse it without `allow_hedge_close` / `allow_hedge_modify`; the strategy budget ignores it. The persisted registry `data/manual-hedge-orders.json` re-applies the tag on every sync, so it survives restarts (unlike the other origins). |
 
 Exit ownership is exclusive: one position has exactly one exit owner. PT's
 software exits are strategy logic (percentage trailing stop,
@@ -168,6 +169,37 @@ reconcile at startup (see below) and, if PT management must be avoided, flatten
 and re-enter with `size_authority: "caller"`; until then the exchange-native
 stop is the only floor. A restart also empties the idempotency cache: an id the
 runtime kept locally is a new identity to the engine.
+
+### 5. Operator manual hedges (CFD only)
+
+The operator sometimes places a hedge by hand in the Gate app (for example
+0.02 lots of XAUUSD) and wants the engine to leave it alone. The control
+methods `add_hedge_order` / `remove_hedge_order` / `list_hedge_orders` record
+the hedge in `data/manual-hedge-orders.json`:
+
+- `add_hedge_order` accepts the opening-order ticket (Gate order history), the
+  venue position-record id (`get_positions.exchange_position_id`), or the
+  engine-local position id (the client's "Position id", also what
+  `scripts/hedge_at_session_close.py` prints). An unfilled order stays
+  `pending` and binds automatically when it fills; a pending entry is shown as
+  "not bound yet" because the engine's protection starts only at binding.
+  It never places or cancels an order.
+- A bound position is imported with `origin = "hedge"` and `manual_hedge: true`
+  in `get_positions`. No PT exit manager (GoldTrader, ProtectiveExitManager,
+  strategy Flat loop) touches it; the engine-wide `close_position` and
+  `modify_sl_tp` refuse it unless the caller passes `allow_hedge_close` /
+  `allow_hedge_modify`; the sync adoption heuristic never fuses it into a
+  strategy position.
+- The strategy open-side budget (notional caps, position count, same-direction
+  count, aggregate stop-risk) excludes it. The exchange's free-margin check
+  still sees the real exposure, because the margin is genuinely consumed.
+- When the operator closes the hedge in the Gate app, the ghost prune removes
+  the local row silently: no synthetic trade row and no drawdown contribution.
+  The registry entry is kept as `orphaned`, so a row that was missing from a
+  single partial snapshot is re-tagged when it reappears; the operator can
+  remove the entry from the card once the hedge is really gone.
+- The GT sim→real account mirror reads the same `origin` / `manual_hedge`
+  flags and never adopts, modifies or closes a registered hedge.
 
 ## Push subscriptions
 

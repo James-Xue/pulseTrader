@@ -180,6 +180,55 @@ std::optional<ParsedCommand> parseCommandLine(const std::string &line)
                               nlohmann::json{ { "order_id", tokens[1] } } };
     }
 
+    // --- hedge <add|remove|list> ... (operator manual CFD hedge) ---
+    if ("hedge" == cmd && tokens.size() >= 2)
+    {
+        const auto &sub = tokens[1];
+        if ("list" == sub)
+        {
+            return ParsedCommand{ "list_hedge_orders",
+                                  nlohmann::json::object() };
+        }
+        if ("remove" == sub && tokens.size() >= 3)
+        {
+            return ParsedCommand{ "remove_hedge_order",
+                                  nlohmann::json{ { "id", tokens[2] } } };
+        }
+        if ("add" == sub && tokens.size() >= 3)
+        {
+            // hedge add <id> [volume] [--side buy|sell] [--symbol XAUUSD]
+            //           [--note text]
+            nlohmann::json params{ { "id", tokens[2] } };
+            size_t index = 3;
+            if (index < tokens.size() && !tokens[index].starts_with("--"))
+            {
+                if (auto volume = parseNumber(tokens[index]);
+                    volume.has_value())
+                {
+                    params["volume"] = *volume;
+                    ++index;
+                }
+            }
+            for (; index + 1 < tokens.size(); ++index)
+            {
+                if ("--side" == tokens[index])
+                {
+                    params["side"] = tokens[index + 1];
+                }
+                else if ("--symbol" == tokens[index])
+                {
+                    params["symbol"] = tokens[index + 1];
+                }
+                else if ("--note" == tokens[index])
+                {
+                    params["note"] = tokens[index + 1];
+                }
+            }
+            return ParsedCommand{ "add_hedge_order", params };
+        }
+        return std::nullopt;
+    }
+
     // --- trigger <place|list|cancel> ... (futures price_orders, M23) ---
     if ("trigger" == cmd && tokens.size() >= 2)
     {
@@ -647,6 +696,12 @@ std::string replHelp()
         "                          [--leverage N] [--reduce-only] [--client-id S]\n"
         "  close <position_id> [qty] [price]\n"
         "  cancel <order_id>      cancel an open order\n"
+        "  hedge add <id> [vol] [--side buy|sell] [--symbol XAUUSD] [--note S]\n"
+        "                          record an operator-placed CFD hedge: the\n"
+        "                          engine never closes it, rewrites its stops or\n"
+        "                          counts it in the strategy budget; id may be an\n"
+        "                          order ticket or a venue position id\n"
+        "  hedge remove <id> / hedge list\n"
         "  switch <spot|futures|cfd>  activate one trading direction (pauses the\n"
         "                          other's strategies, cancels its open orders)\n"
         "  halt / resume          halt or resume all trading\n"

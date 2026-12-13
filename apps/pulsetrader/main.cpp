@@ -60,6 +60,7 @@
 #include "control/CommandParser.hpp"
 #include "control/ControlClient.hpp"
 #include "control/EngineServices.hpp"
+#include "control/ManualHedgeRegistry.hpp"
 #include "grid/GridGateway.hpp"
 #include "funding/FundingWatch.hpp"
 #include "grid/GridManager.hpp"
@@ -384,6 +385,27 @@ static std::filesystem::path drawdownStatePath(const pulse::PulseConfig &cfg)
         }
     }
     return dir / "drawdown-state.json";
+}
+
+/// Path of the operator's manual-hedge registry.
+///
+/// Kept next to the trade DB for the same reason as the drawdown state: every
+/// profile sharing a data directory shares one registry, and the engine's
+/// single-instance lock guarantees one writer. Loaded before the first
+/// position sync so a restart re-tags the hedge before any supervisor runs.
+static std::filesystem::path manualHedgePath(const pulse::PulseConfig &cfg)
+{
+    std::filesystem::path dir = "data";
+    if (!cfg.sqlite.dbPath.empty())
+    {
+        const auto parent =
+            std::filesystem::path(cfg.sqlite.dbPath).parent_path();
+        if (!parent.empty())
+        {
+            dir = parent;
+        }
+    }
+    return dir / "manual-hedge-orders.json";
 }
 
 /// Mutable LIVE cash-flow tracking, threaded through the heartbeat.
@@ -2046,6 +2068,21 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                   cfg.funding_watch.consec_events);
     }
 
+    // Operator-recorded manual hedges. Only the live CFD path can own one;
+    // paper/sim engines keep a null registry and the control methods report
+    // an empty list.
+    std::unique_ptr<pulse::control::ManualHedgeRegistry> manual_hedges;
+    // LIVE only. A standalone `paper` run also builds a CFD REST client and
+    // shares data/trades.db's directory, and paper takes a different
+    // single-instance lock — so a paper engine would otherwise own a second
+    // writer of the live registry file and could erase a live hedge entry.
+    if (cfd_rest && nullptr == paper_venue)
+    {
+        manual_hedges = std::make_unique<pulse::control::ManualHedgeRegistry>(
+            manualHedgePath(cfg));
+        (void)manual_hedges->load();
+    }
+
     pulse::control::EngineServices services(
         "0.1.0",
         engine_start_ref,
@@ -2073,7 +2110,8 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         &grid_mgr,
         &param_change_log,
         trade_recorder_ptr,
-        paper_venue.get());
+        paper_venue.get(),
+        manual_hedges.get());
 
     if (paper_venue)
     {
@@ -2261,6 +2299,11 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         },
         [&gold_armed, &cfg, &services](const pulse::risk::Position &pos)
         {
+            // Operator-recorded manual hedge: never PT-managed.
+            if ("hedge" == pos.origin)
+            {
+                return false;
+            }
             // External position: the caller owns the exit, but only while the
             // exchange-side floor is proven. A missing floor means this
             // manager is the last exit left, so it takes custody (return
@@ -3252,6 +3295,11 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             {
                 for (const auto &pos : position_mgr.getPositionsBySymbol(sig.symbol))
                 {
+                    if ("hedge" == pos.origin)
+                    {
+                        // The operator's hedge is not ours to flatten.
+                        continue;
+                    }
                     if (!pos.strategy_id.empty() && pos.strategy_id != sig.strategy_id)
                     {
                         continue;

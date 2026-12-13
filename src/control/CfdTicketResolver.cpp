@@ -56,6 +56,27 @@ std::int64_t intValue(const nlohmann::json &value)
 
 } // namespace
 
+std::string cfdIdString(const nlohmann::json &value)
+{
+    // A string field is already exact; preserve it as-is.
+    if (value.is_string())
+    {
+        return value.get<std::string>();
+    }
+    // A float-encoded id has ALREADY lost the low bits when nlohmann parsed
+    // it. Refuse it instead of silently rounding to a neighbouring ticket.
+    if (value.is_number_float())
+    {
+        return {};
+    }
+    if (!value.is_number())
+    {
+        return {};
+    }
+    const auto id = intValue(value);
+    return 0 == id ? std::string{} : std::to_string(id);
+}
+
 std::string resolveCfdOpeningTicket(const nlohmann::json &history,
                                     const std::string &symbol,
                                     const std::string &side, double quantity,

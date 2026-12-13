@@ -112,6 +112,11 @@ OPEN_TIME_TOLERANCE_MS = 120000
 # public symbol list; the engine now sends this rung in the CFD order body),
 # so the mirror uses the top rung. It must stay <= [risk] max_leverage.
 REAL_CFD_LEVERAGE = 1000.0
+# The engine marks operator-recorded manual hedges with origin="hedge" (and
+# manual_hedge=true) in get_positions. The mirror must never adopt, modify or
+# close one. The identity set is cached this long so the per-record sync path
+# does not issue one real-book request per mirrored leg per poll.
+REAL_HEDGE_TTL_MS = 5000
 
 
 def _resolve(path: str) -> Path:
@@ -1419,6 +1424,57 @@ class XauPackExecutor:
         rec["retry_next_ms"] = int(time.time() * 1000) + \
             REAL_RETRY_INTERVAL_MS
 
+    @staticmethod
+    def _is_manual_hedge_row(row: dict[str, Any]) -> bool:
+        """True when a real position is an operator-recorded manual hedge.
+
+        The engine publishes both the origin tag and an explicit boolean; the
+        tag is authoritative when present, the boolean covers older engines
+        that still serialise it. The mirror treats such a row as untouchable:
+        it is not a mirror leg, and adopting it would modify or close the
+        operator's hedge.
+        """
+        return (str(row.get("origin") or "") == "hedge"
+                or bool(row.get("manual_hedge")))
+
+    @classmethod
+    def _manual_hedge_ids(cls, rows: list[dict[str, Any]] | None) -> set[str]:
+        """Venue identity of every manual hedge in a real-book snapshot.
+
+        Only the exchange position id is included. Engine-local position ids
+        are regenerated on every engine restart (``XAUUSD_Buy_sync`` moves
+        between rows when a new same-side lot appears), so a stale local id on
+        a mirror record could name the hedge in the new run and make the
+        mirror abandon its own leg. The exchange id is stable.
+        """
+        ids: set[str] = set()
+        for row in rows or []:
+            if not cls._is_manual_hedge_row(row):
+                continue
+            value = str(row.get("exchange_position_id") or "")
+            if value:
+                ids.add(value)
+        return ids
+
+    def _real_hedge_ids(self) -> set[str] | None:
+        """Cached manual-hedge identities, or None when the book is unreadable.
+
+        The cache exists because _account_sync runs once per mirrored leg per
+        poll; an uncached get_positions there would double the mirror's REST
+        traffic. A failed read returns None (callers fail closed, leaving the
+        engine's own hard guards as the last line of defence).
+        """
+        now_ms = int(time.time() * 1000)
+        cached = getattr(self, "_hedge_ids_cache", None)
+        if cached is not None and now_ms - cached[0] < REAL_HEDGE_TTL_MS:
+            return cached[1]
+        rows = self._real_positions()
+        if rows is None:
+            return None
+        ids = self._manual_hedge_ids(rows)
+        self._hedge_ids_cache = (now_ms, ids)
+        return ids
+
     def _unclaimed_real_ids(self, rec: dict[str, Any]) -> set[str]:
         """Real ids already referenced by another account-mirror record.
 
@@ -1479,8 +1535,15 @@ class XauPackExecutor:
             self._discard_real_client()
             rec["resolve_next_ms"] = now_ms + REAL_RESOLVE_RETRY_MS
             return "unknown"
+        # Operator-recorded manual hedges are never mirror legs. Excluding
+        # them from every match path here also keeps the direct strategy-id
+        # and exchange-id fallbacks from claiming one.
+        hedge_ids = self._manual_hedge_ids(rows)
         matches = [row for row in rows
-                   if str(row.get("strategy_id") or "").startswith(client_id)]
+                   if str(row.get("strategy_id") or "").startswith(client_id)
+                   and str(row.get("position_id") or "") not in hedge_ids
+                   and str(row.get("exchange_position_id") or "")
+                   not in hedge_ids]
         # The engine rebuilds its local position ids on restart and an
         # imported exchange position loses the client tag, so the strategy-id
         # match above goes blind. The EXCHANGE position id survives both, so
@@ -1490,7 +1553,10 @@ class XauPackExecutor:
         if not matches and exchange_id:
             matches = [row for row in rows
                        if str(row.get("exchange_position_id") or "")
-                       == exchange_id]
+                       == exchange_id
+                       and str(row.get("position_id") or "") not in hedge_ids
+                       and str(row.get("exchange_position_id") or "")
+                       not in hedge_ids]
         # Last resort: the engine rebuilds local ids on restart and a CFD fill
         # stores the opening ORDER ticket, not the venue position-record id.
         # Adopt the single same-symbol/side/lots position; an ambiguous book
@@ -1501,7 +1567,7 @@ class XauPackExecutor:
             if reversed_:
                 want_side = "sell" if want_side == "buy" else "buy"
             want_lots = float(rec.get("lots") or 0.0)
-            claimed = self._unclaimed_real_ids(rec)
+            claimed = self._unclaimed_real_ids(rec) | hedge_ids
             candidates = [
                 row for row in rows
                 if str(row.get("symbol") or "") == self.config.symbol
@@ -1695,6 +1761,23 @@ class XauPackExecutor:
         real_id = str(rec.get("real_position_id") or "")
         if not real_id:
             return changed
+        # Operator manual hedges are untouchable. This can only be hit by a
+        # record adopted by an older build, but releasing custody here is what
+        # keeps a stale mirror from rewriting the hedge's stops every poll.
+        hedge_ids = self._real_hedge_ids()
+        hedge_exchange_id = str(rec.get("real_exchange_position_id") or "")
+        if hedge_ids and (real_id in hedge_ids
+                          or (hedge_exchange_id
+                              and hedge_exchange_id in hedge_ids)):
+            log.warning(
+                "account REAL mirror %s points at a manual hedge %s; "
+                "releasing custody",
+                rec.get("sim_exchange_position_id") or rec.get("strategy_id"),
+                real_id)
+            rec["ignored"] = True
+            rec["ignore_reason"] = "operator manual hedge"
+            rec["real_position_id"] = ""
+            return True
         if (sl, tp) == (rec.get("applied_sl"), rec.get("applied_tp")):
             return changed
         if not self._account_retry_due(rec):
@@ -1752,6 +1835,19 @@ class XauPackExecutor:
         real_id = str(rec.get("real_position_id") or "")
         if not real_id:
             return True
+        # Never close an operator-recorded manual hedge. Dropping the record
+        # is correct here: the hedge belongs to the operator, not the mirror.
+        hedge_ids = self._real_hedge_ids()
+        hedge_exchange_id = str(rec.get("real_exchange_position_id") or "")
+        if hedge_ids and (real_id in hedge_ids
+                          or (hedge_exchange_id
+                              and hedge_exchange_id in hedge_ids)):
+            log.warning(
+                "account REAL mirror %s pointed at a manual hedge %s; "
+                "leaving it untouched",
+                rec.get("sim_exchange_position_id") or rec.get("strategy_id"),
+                real_id)
+            return True
         if not self._account_retry_due(rec):
             return False
         ok, _ = self._call_real(lambda client: client.close_position(real_id))
@@ -1760,6 +1856,7 @@ class XauPackExecutor:
             return True
         rows = self._real_positions()
         if rows is not None:
+            hedge_ids = self._manual_hedge_ids(rows)
             current = next(
                 (row for row in rows
                  if str(row.get("position_id")) == real_id), None)
@@ -1769,6 +1866,14 @@ class XauPackExecutor:
                     (row for row in rows
                      if str(row.get("exchange_position_id") or "")
                      == exchange_id), None)
+            if current is not None and (
+                    str(current.get("position_id") or "") in hedge_ids
+                    or str(current.get("exchange_position_id") or "")
+                    in hedge_ids):
+                log.warning(
+                    "account REAL mirror %s resolved onto a manual hedge; "
+                    "leaving it untouched", real_id)
+                return True
             if current is None:
                 # Last resort: a restart rewrites a restored CFD position's
                 # local id and drops the client attribution (origin=manual).
@@ -1781,7 +1886,7 @@ class XauPackExecutor:
                 if reversed_:
                     want_side = "sell" if want_side == "buy" else "buy"
                 want_lots = float(rec.get("lots") or 0.0)
-                claimed = self._unclaimed_real_ids(rec)
+                claimed = self._unclaimed_real_ids(rec) | hedge_ids
                 candidates = [
                     row for row in rows
                     if str(row.get("symbol") or "") == self.config.symbol
@@ -1970,6 +2075,10 @@ class XauPackExecutor:
             for key, row in by_key.items():
                 pid = str(row.get("position_id") or "")
                 if not key or key in owned or pid in owned or key in mirrors:
+                    continue
+                if self._is_manual_hedge_row(row):
+                    # A simulated leg can never be the operator's real hedge;
+                    # defensive only, but never mirror it if one is tagged.
                     continue
                 if "off" == self._member_mode(row):
                     continue

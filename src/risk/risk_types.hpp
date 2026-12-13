@@ -107,6 +107,11 @@ struct Position
     ///   "strategy" — a strategy/signal order placed by the engine
     ///   "manual"   — an operator/API one-shot without a client tag, or an
     ///                exchange position imported by startup/hot sync
+    ///   "hedge"    — operator-recorded manual hedge (ManualHedgeRegistry):
+    ///                no PT exit manager may close it or rewrite its stops,
+    ///                and the strategy open-side budget ignores it. The tag
+    ///                is re-applied by every position sync from the persisted
+    ///                registry (origin itself is in-memory).
     ///   "external" — a caller-authoritative order (external runtime, GT):
     ///                the CALLER owns the exit while the exchange-native
     ///                protection floor exists — a CFD entry's price_sl, or the

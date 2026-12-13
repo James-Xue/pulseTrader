@@ -212,6 +212,13 @@ GoldTrader::TickResult GoldTrader::tick(Timestamp now)
         {
             continue;
         }
+        // A registered manual hedge is operator-owned: this supervisor must
+        // never attach a USD dynamic stop to it or close it. The registry
+        // re-applies this tag on every sync (origin is in-memory only).
+        if ("hedge" == pos.origin)
+        {
+            continue;
+        }
         live.emplace(pos.position_id, pos);
     }
 

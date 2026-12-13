@@ -1142,6 +1142,18 @@ MethodRegistry makeMethodRegistry(EngineServices &services)
     {
         return RpcResult{ services.modifySlTp(params) };
     };
+    reg["add_hedge_order"] = [&services](const nlohmann::json &params)
+    {
+        return RpcResult{ services.addHedgeOrder(params) };
+    };
+    reg["remove_hedge_order"] = [&services](const nlohmann::json &params)
+    {
+        return RpcResult{ services.removeHedgeOrder(params) };
+    };
+    reg["list_hedge_orders"] = [&services](const nlohmann::json &)
+    {
+        return RpcResult{ services.listHedgeOrders() };
+    };
     reg["get_market"] = [&services](const nlohmann::json &params)
     {
         const auto symbol = params.value("symbol", "");
