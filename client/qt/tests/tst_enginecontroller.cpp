@@ -926,8 +926,11 @@ void TestEngineController::mergedHistoryPairsLegs()
              QStringLiteral("closed"));
     QCOMPARE(paired.value(QStringLiteral("entry_price")).toDouble(), 3600.0);
     QCOMPARE(paired.value(QStringLiteral("exit_price")).toDouble(), 3610.0);
-    QCOMPARE(paired.value(QStringLiteral("pnl")).toDouble(), 10.0);
+    QCOMPARE(paired.value(QStringLiteral("gross_pnl")).toDouble(), 10.0);
     QCOMPARE(paired.value(QStringLiteral("fees")).toDouble(), 0.06);
+    // Net PnL subtracts both legs' fees, so the row reconciles with the
+    // Fees column (2026-12-13: the UI showed gross PnL under "Net PnL").
+    QCOMPARE(paired.value(QStringLiteral("net_pnl")).toDouble(), 9.94);
     // The round trip carries the exit row's peak/trough excursions.
     QCOMPARE(paired.value(QStringLiteral("mfe_usd")).toDouble(), 12.5);
     QCOMPARE(paired.value(QStringLiteral("mae_usd")).toDouble(), -3.0);
@@ -990,7 +993,8 @@ void TestEngineController::mergedHistoryPairsLegs()
              QStringLiteral("ETH_USDT_Buy_7"));
     QCOMPARE(livePair.value(QStringLiteral("status")).toString(),
              QStringLiteral("closed"));
-    QCOMPARE(livePair.value(QStringLiteral("pnl")).toDouble(), 2.0);
+    QCOMPARE(livePair.value(QStringLiteral("gross_pnl")).toDouble(), 2.0);
+    QCOMPARE(livePair.value(QStringLiteral("net_pnl")).toDouble(), 1.98);
     QCOMPARE(livePair.value(QStringLiteral("legs")).toList().size(), 2);
 }
 
@@ -1577,14 +1581,15 @@ void TestEngineController::dailyPnlRollup()
 
     QCOMPARE(days.size(), 3);
 
-    // Newest day first; two closed trips, one winner, realised net 6.
+    // Newest day first; two closed trips, one winner. Net is after fees:
+    // (10 - 1) + (-4 - 1) = 4.
     const QVariantMap first = days.at(0).toMap();
     QCOMPARE(first.value(QStringLiteral("dateKey")).toString(),
              QStringLiteral("2026-12-09"));
     QCOMPARE(first.value(QStringLiteral("trades")).toInt(), 2);
     QCOMPARE(first.value(QStringLiteral("open")).toInt(), 0);
     QCOMPARE(first.value(QStringLiteral("wins")).toInt(), 1);
-    QCOMPARE(first.value(QStringLiteral("net")).toDouble(), 6.0);
+    QCOMPARE(first.value(QStringLiteral("net")).toDouble(), 4.0);
     QCOMPARE(first.value(QStringLiteral("fees")).toDouble(), 2.0);
     QCOMPARE(first.value(QStringLiteral("winRate")).toDouble(), 0.5);
 

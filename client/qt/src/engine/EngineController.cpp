@@ -1023,8 +1023,17 @@ QVariantList EngineController::mergedTradeHistory() const
         order[QStringLiteral("entry_time_ms")] = entryMs;
         order[QStringLiteral("exit_price")] = exitPrice;
         order[QStringLiteral("exit_time_ms")] = exitMs;
+        // pnl stays the realised price PnL (gross) for the expanded exit leg;
+        // the collapsed "Net PnL" column uses net_pnl, which subtracts both
+        // legs' fees so the row reconciles with the Fees column (2026-12-13).
         order[QStringLiteral("pnl")] = pnl;
+        order[QStringLiteral("gross_pnl")] = pnl;
+        order[QStringLiteral("net_pnl")] = pnl - fees;
         order[QStringLiteral("fees")] = fees;
+        // Contract size from the entry leg, so the client can show the
+        // base-currency amount behind a contract quantity.
+        order[QStringLiteral("quanto_multiplier")] =
+            entry.value(QStringLiteral("quanto_multiplier"));
         // Only present when the engine measured the position; legacy rows
         // stay absent so the table can render a dash instead of 0.00.
         if (mfeUsd.isValid() && !mfeUsd.isNull())
@@ -1082,7 +1091,7 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
     {
         int trades = 0; ///< Closed round trips.
         int open = 0;   ///< Still-open round trips; no realised P&L.
-        int wins = 0;   ///< Closed round trips with pnl > 0.
+        int wins = 0;   ///< Closed round trips with net PnL (after fees) > 0.
         double net = 0.0;
         double fees = 0.0;
     };
@@ -1119,10 +1128,16 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
             bucket.open += 1;
             continue;
         }
+        const double fees = row.value(QStringLiteral("fees")).toDouble();
         const double pnl = row.value(QStringLiteral("pnl")).toDouble();
+        // Prefer the merged row's net (pnl - both legs' fees); fall back for
+        // callers that build rows by hand (tests) to the same arithmetic.
+        const double net = row.contains(QStringLiteral("net_pnl"))
+                               ? row.value(QStringLiteral("net_pnl")).toDouble()
+                               : pnl - fees;
         bucket.trades += 1;
-        bucket.net += pnl;
-        if (pnl > 0.0)
+        bucket.net += net;
+        if (net > 0.0)
         {
             bucket.wins += 1;
         }
@@ -2270,7 +2285,9 @@ void EngineController::rebuildEthTeam()
         row[QStringLiteral("auto_trade")] =
             strategy.value(QStringLiteral("auto_trade")).toBool();
         row[QStringLiteral("trades")] = trades;
-        row[QStringLiteral("net_pnl")] = pnl;
+        // The Team page labels this Net PnL: subtract the fees the engine
+        // reports separately instead of showing the gross figure.
+        row[QStringLiteral("net_pnl")] = pnl - fees;
         row[QStringLiteral("fees")] = fees;
         row[QStringLiteral("win_rate")] =
             trades > 0.0 ? weightedWinRate / trades : 0.0;
@@ -2312,7 +2329,7 @@ void EngineController::rebuildEthTeam()
     summary[QStringLiteral("max_open_positions")] = 0;
     summary[QStringLiteral("eth_team")] = true;
     summary[QStringLiteral("fees_reported")] = totalFees;
-    summary[QStringLiteral("net_pnl")] = totalPnl;
+    summary[QStringLiteral("net_pnl")] = totalPnl - totalFees;
 
     m_teamRows = rows;
     m_teamSummary = summary;

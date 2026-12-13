@@ -2523,6 +2523,17 @@ TEST_F(PaperEngineServicesTest, TradeHistoryReturnsNewestPageAndTimeFilter)
     // reply so the client can show "0.01 ×1000" per round trip.
     EXPECT_DOUBLE_EQ(1000.0, rows[0].at("leverage").get<double>());
     EXPECT_DOUBLE_EQ(1000.0, rows[1].at("leverage").get<double>());
+    // Contract size must survive too: the client derives the base amount
+    // (qty × quanto) so the price move and the PnL reconcile.
+    EXPECT_DOUBLE_EQ(100.0,
+                     rows[0].at("quanto_multiplier").get<double>());
+
+    // Summary: gross PnL 0 + 1 + 2 across the three matched fills, fees
+    // 3 × 0.06, net = gross - fees. A smaller page must not change it.
+    const auto &summary = value(page).at("summary");
+    EXPECT_DOUBLE_EQ(3.0, summary.at("gross_pnl").get<double>());
+    EXPECT_DOUBLE_EQ(0.18, summary.at("fees").get<double>());
+    EXPECT_DOUBLE_EQ(2.82, summary.at("net_pnl").get<double>());
 
     // Time window around the middle row: only it is returned.
     const auto middle_ns = std::chrono::duration_cast<std::chrono::milliseconds>(

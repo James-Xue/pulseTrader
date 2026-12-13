@@ -234,8 +234,13 @@ ColumnLayout {
             fees += Number(orders[i].fees || 0)
             if (orders[i].status !== "closed") continue
             closed += 1
-            net += Number(orders[i].pnl || 0)
-            if (Number(orders[i].pnl || 0) > 0) wins += 1
+            // Net after both legs' fees; fall back to pnl - fees for rows
+            // produced outside the merged-history path.
+            const netPnl = orders[i].net_pnl !== undefined
+                           ? Number(orders[i].net_pnl || 0)
+                           : Number(orders[i].pnl || 0) - Number(orders[i].fees || 0)
+            net += netPnl
+            if (netPnl > 0) wins += 1
         }
         return {
             count: orders.length,
@@ -527,7 +532,9 @@ ColumnLayout {
     /// its two columns (and, for the last separator, between Status and the
     /// flexible Strategy column), so the table always fits the viewport.
     property var historyRatios: [
-        0.12, 0.11, 0.10, 0.09, 0.12, 0.11, 0.09, 0.10
+        // Wider qty (3) and price (4) cells: contracts now carry the base
+        // amount and closed rows show entry → exit.
+        0.12, 0.08, 0.10, 0.12, 0.12, 0.11, 0.09, 0.10
     ]
 
     /// Table width minus the eight gaps between columns: the pixel basis a
@@ -1213,7 +1220,7 @@ ColumnLayout {
                                    font.pixelSize: Style.fontSizeSmall
                                    horizontalAlignment: Text.AlignRight
                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[3]) }
-                            SelectableText { text: qsTr("Last price"); color: Style.labelText
+                            SelectableText { text: qsTr("Entry → exit"); color: Style.labelText
                                    font.pixelSize: Style.fontSizeSmall
                                    horizontalAlignment: Text.AlignRight
                                    Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[4]) }
@@ -1342,14 +1349,27 @@ ColumnLayout {
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2])
                                 }
                                 SelectableText {
-                                    // Quantity and the leverage recorded on
-                                    // the entry leg ("0.01 ×1000"); legacy
-                                    // rows without a captured leverage show
-                                    // the bare quantity.
+                                    // Show the base-currency amount behind a
+                                    // contract quantity: "10 ×200" reads as
+                                    // 2000 units and hides that 10 ETH
+                                    // contracts are only 0.1 ETH — the PnL
+                                    // then looks 100x off the price move.
+                                    // Spot rows (quanto == 1) keep the old
+                                    // quantity × leverage form.
                                     text: {
-                                        const qty = Format.qty(order.quantity)
+                                        const qty = Number(order.quantity || 0)
+                                        const quanto = Number(order.quanto_multiplier || 1)
+                                        const base = String(order.symbol || "").split("_")[0]
                                         const lev = Number(order.leverage || 0)
-                                        return lev > 0 ? qty + " ×" + lev : qty
+                                        if (quanto > 0 && quanto !== 1) {
+                                            const levText = lev > 0 ? " ×" + lev : ""
+                                            return Format.qty(qty) + " ("
+                                                + Format.qty(qty * quanto) + " "
+                                                + base + ")" + levText
+                                        }
+                                        return lev > 0
+                                            ? Format.qty(qty) + " ×" + lev
+                                            : Format.qty(qty)
                                     }
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
@@ -1358,9 +1378,13 @@ ColumnLayout {
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[3])
                                 }
                                 SelectableText {
-                                    text: Format.price(order.status === "closed"
-                                                       ? order.exit_price
-                                                       : order.entry_price)
+                                    // Closed round trips show both prices so
+                                    // the move is explicit; an open trip only
+                                    // has its entry price.
+                                    text: order.status === "closed"
+                                          ? Format.price(order.entry_price)
+                                            + " → " + Format.price(order.exit_price)
+                                          : Format.price(order.entry_price)
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
@@ -1368,12 +1392,12 @@ ColumnLayout {
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[4])
                                 }
                                 SelectableText {
-                                    // Only a closed round trip has a realised
-                                    // result; an open one must not read as a
-                                    // 0.00 win.
+                                    // Net of BOTH legs' fees. Only a closed
+                                    // round trip has a realised result; an
+                                    // open one must not read as a 0.00 win.
                                     text: order.status === "closed"
-                                          ? Format.signed(order.pnl) : Format.dash
-                                    color: Number(order.pnl || 0) >= 0
+                                          ? Format.signed(order.net_pnl) : Format.dash
+                                    color: Number(order.net_pnl || 0) >= 0
                                            ? Style.upColor : Style.downColor
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily
@@ -1458,7 +1482,18 @@ ColumnLayout {
                                         Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2])
                                     }
                                     SelectableText {
-                                        text: "×" + Format.qty(modelData.quantity)
+                                        text: {
+                                            const qty = Number(modelData.quantity || 0)
+                                            const quanto = Number(modelData.quanto_multiplier || 1)
+                                            const base = String(modelData.symbol
+                                                                || order.symbol || "").split("_")[0]
+                                            if (quanto > 0 && quanto !== 1) {
+                                                return "×" + Format.qty(qty) + " ("
+                                                    + Format.qty(qty * quanto) + " "
+                                                    + base + ")"
+                                            }
+                                            return "×" + Format.qty(qty)
+                                        }
                                         color: Style.text
                                         font.pixelSize: Style.fontSizeSmall
                                         font.family: Style.monoFamily

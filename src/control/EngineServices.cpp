@@ -1160,7 +1160,14 @@ Result<nlohmann::json> EngineServices::tradeHistory(
 
     // Summary over EVERY matched row, so the headline numbers do not change
     // when the caller asks for a smaller page.
-    double net = 0.0;
+    //
+    // gross_pnl is the realised price PnL (sum of trade.pnl); net_pnl is that
+    // figure AFTER every leg's fees, matching the backtest report's definition
+    // (2026-12-13: the history view labeled the gross sum "net", so a trade
+    // with +0.069 gross and 0.1044 fees still read as a win). The per-fill
+    // win counter stays pre-fee on purpose: entry fills carry pnl == 0, so
+    // scoring them on net would count every entry as a loss.
+    double gross = 0.0;
     double fees = 0.0;
     int filled = 0;
     int wins = 0;
@@ -1171,13 +1178,14 @@ Result<nlohmann::json> EngineServices::tradeHistory(
             continue;
         }
         ++filled;
-        net += trade.pnl;
+        gross += trade.pnl;
         fees += trade.fees;
         if (trade.pnl > 0.0)
         {
             ++wins;
         }
     }
+    const double net = gross - fees;
 
     nlohmann::json rows = nlohmann::json::array();
     // getTrades() returns newest-first; take the head of that order. Iterating
@@ -1202,6 +1210,10 @@ Result<nlohmann::json> EngineServices::tradeHistory(
             // Persisted since schema v1 (0 = legacy row with no leverage
             // captured); the history table shows it next to the quantity.
             { "leverage", it->leverage },
+            // Contract size: the history view derives the base-currency
+            // amount (10 contracts × 0.01 ETH = 0.1 ETH) so the price move
+            // and the PnL reconcile.
+            { "quanto_multiplier", it->quanto_multiplier },
             { "exchange_position_id", it->exchange_position_id },
             // Engine-local position id (schema v4): live futures fills have
             // no venue position id, and the history view pairs entry/exit
@@ -1220,6 +1232,7 @@ Result<nlohmann::json> EngineServices::tradeHistory(
         { "filled", filled },
         { "wins", wins },
         { "win_rate", (filled > 0) ? static_cast<double>(wins) / filled : 0.0 },
+        { "gross_pnl", gross },
         { "net_pnl", net },
         { "fees", fees },
     };

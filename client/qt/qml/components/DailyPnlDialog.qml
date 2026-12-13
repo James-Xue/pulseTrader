@@ -12,7 +12,8 @@ import Pulse.Client
 /// 1. one bucket per local calendar day (the row's `dateKey`, else derived
 ///    from its exit-else-entry timestamp);
 /// 2. `trades` counts closed round trips, `open` counts the rest;
-/// 3. `net` is realised P&L, `fees` sums every trip that day.
+/// 3. `net` is realised P&L after both legs' fees; `fees` sums every trip
+///    that day.
 Dialog {
     id: root
 
