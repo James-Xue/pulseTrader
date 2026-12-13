@@ -85,7 +85,10 @@ CREATE TABLE IF NOT EXISTS trades (
     -- v3: close-only excursions (USDT). NULL on entries and legacy rows so
     -- the history view can render "unknown" instead of a fake 0.00.
     mfe_usd         REAL DEFAULT NULL,
-    mae_usd         REAL DEFAULT NULL
+    mae_usd         REAL DEFAULT NULL,
+    -- v4: engine-local position id. Live futures fills carry no venue
+    -- position id, so the history view pairs entry/exit by this column.
+    position_id     TEXT DEFAULT ''
 );
 )";
 
@@ -266,6 +269,22 @@ Result<bool> TradeRecorder::migrateSchema()
             m_db->exec("PRAGMA user_version = 3");
         }
 
+        if (version < 4)
+        {
+            // v4 adds the engine-local position id. Append-only, so a v3
+            // binary that reads the first 24 columns keeps working.
+            const int has_position_id = m_db->execAndGet(
+                "SELECT COUNT(*) FROM pragma_table_info('trades') "
+                "WHERE name='position_id'")
+                                            .getInt();
+            if (0 == has_position_id)
+            {
+                m_db->exec("ALTER TABLE trades ADD COLUMN "
+                           "position_id TEXT DEFAULT ''");
+            }
+            m_db->exec("PRAGMA user_version = 4");
+        }
+
         return true;
     }
     catch (const SQLite::Exception &e)
@@ -284,7 +303,8 @@ Result<bool> TradeRecorder::recordTrade(
     const std::string &strategy_name,
     MarketType market_type,
     double leverage,
-    double quanto_multiplier)
+    double quanto_multiplier,
+    const std::string &position_id)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -313,9 +333,9 @@ Result<bool> TradeRecorder::recordTrade(
             "submit_mid_price, slippage_bps, fees, pnl, latency_ms, "
             "final_status, strategy_name, market_type, leverage, "
             "quanto_multiplier, exchange_position_id, epoch, "
-            "mfe_usd, mae_usd) "
+            "mfe_usd, mae_usd, position_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?, ?, ?, ?, ?, ?)");
+            "?, ?, ?, ?, ?, ?, ?, ?)");
 
         stmt.bind(1, report.order_id);
         stmt.bind(2, report.client_order_id);
@@ -356,6 +376,8 @@ Result<bool> TradeRecorder::recordTrade(
         {
             stmt.bind(23);
         }
+        // v4: engine-local position id (entry/exit pairing without a venue id).
+        stmt.bind(24, position_id);
 
         stmt.exec();
 
@@ -519,6 +541,7 @@ Result<std::vector<TradeRecord>> TradeRecorder::getTrades(
                               ? std::nullopt
                               : std::optional<double>(
                                     stmt.getColumn(23).getDouble());
+            rec.position_id = stmt.getColumn(24).getString();
             results.push_back(std::move(rec));
         }
 
@@ -583,6 +606,7 @@ Result<std::vector<TradeRecord>> TradeRecorder::getTradesByStrategy(
                               ? std::nullopt
                               : std::optional<double>(
                                     stmt.getColumn(23).getDouble());
+            rec.position_id = stmt.getColumn(24).getString();
             results.push_back(std::move(rec));
         }
 

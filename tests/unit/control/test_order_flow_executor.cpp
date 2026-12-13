@@ -15,6 +15,10 @@
 #include "risk/PositionManager.hpp"
 #include "risk/RiskManager.hpp"
 
+#ifdef PULSE_ENABLE_SQLITE
+#include "trade_recorder/TradeRecorder.hpp"
+#endif
+
 #include <gtest/gtest.h>
 
 #include <memory>
@@ -193,14 +197,27 @@ class OrderFlowTest : public ::testing::Test
             &m_book, &m_book, m_restMutex, nullptr);
     }
 
+#ifdef PULSE_ENABLE_SQLITE
+    /// Rebuild the flow with a trade recorder attached (netting-leg tests).
+    void rebuildWithBook(trade_recorder::TradeRecorder *recorder)
+    {
+        m_flow = std::make_unique<OrderFlowExecutor>(
+            m_strategyCfg, *m_riskMgr, *m_positionMgr, *m_drawdownGuard,
+            nullptr, m_placer.get(), nullptr,
+            nullptr, m_tracker.get(), nullptr,
+            &m_book, &m_book, m_restMutex, recorder);
+    }
+#endif
+
     /// Push a BTC_USDT futures instance with the given order config.
-    void addFuturesInstance(OrderType order_type, std::uint32_t timeout_ms = 0)
+    void addFuturesInstance(OrderType order_type, std::uint32_t timeout_ms = 0,
+                            double order_quantity = 2.0)
     {
         StrategyInstanceConfig inst;
         inst.name = "momentum_scalper";
         inst.symbol = "BTC_USDT";
         inst.market_type = MarketType::Futures;
-        inst.order_quantity = 2.0;
+        inst.order_quantity = order_quantity;
         inst.leverage = 10.0;
         inst.enabled = true;
         inst.order_type = order_type;
@@ -1627,6 +1644,93 @@ TEST_F(OrderFlowTest, PostOnlyExpiredAttemptCancelsWithoutFallback)
     completeCancelled("fake_1");
     EXPECT_EQ(0, m_positionMgr->openPositionCount());
 }
+
+#ifdef PULSE_ENABLE_SQLITE
+TEST_F(OrderFlowTest, NettingFillRecordsCloseAndOpenLegs)
+{
+    // 2026-12-13 history readability: a fill that closes an opposite
+    // position and opens a remainder must produce two trade rows — the
+    // close leg carries the realised PnL and the position owner, the open
+    // leg is a clean entry — and both must be grouped by the engine
+    // position id.
+    auto opened = trade_recorder::TradeRecorder::open(":memory:");
+    ASSERT_TRUE(ok(opened)) << error(opened).message;
+    auto recorder = std::move(value(opened));
+
+    addFuturesInstance(OrderType::Market, 0, 3.0);
+    rebuildWithBook(&recorder);
+
+    auto entry_sig = makeBuySignal();
+    entry_sig.contributor_id = "momentum_scalper";
+    m_flow->onSignal(entry_sig);
+    ASSERT_EQ(1, m_placer->place_count);
+    completeOrder("fake_1", Side::Buy, 2.0, 65000.0);
+    ASSERT_EQ(1, m_positionMgr->openPositionCount());
+    const std::string long_id =
+        m_positionMgr->getAllPositions().front().position_id;
+
+    auto exit_sig = makeBuySignal();
+    exit_sig.type = SignalType::Sell;
+    exit_sig.contributor_id = "mean_reversion_scalper";
+    m_flow->onSignal(exit_sig);
+    ASSERT_EQ(2, m_placer->place_count);
+    completeOrder("fake_2", Side::Sell, 3.0, 66000.0);
+
+    // The long is closed and the remainder opens a short.
+    ASSERT_EQ(1, m_positionMgr->openPositionCount());
+    const std::string short_id =
+        m_positionMgr->getAllPositions().front().position_id;
+    EXPECT_NE(long_id, short_id);
+
+    const auto rows_result = recorder.getTrades();
+    ASSERT_TRUE(ok(rows_result));
+    const auto &rows = value(rows_result);
+    ASSERT_EQ(3u, rows.size());
+
+    const trade_recorder::TradeRecord *entry_row = nullptr;
+    const trade_recorder::TradeRecord *close_row = nullptr;
+    const trade_recorder::TradeRecord *open_row = nullptr;
+    for (const auto &row : rows)
+    {
+        if ("fake_1" == row.order_id)
+        {
+            entry_row = &row;
+        }
+        else if ("fake_2#close1" == row.order_id)
+        {
+            close_row = &row;
+        }
+        else if ("fake_2#open" == row.order_id)
+        {
+            open_row = &row;
+        }
+    }
+    ASSERT_NE(nullptr, entry_row);
+    ASSERT_NE(nullptr, close_row);
+    ASSERT_NE(nullptr, open_row);
+
+    // Entries and their exits share the engine position id.
+    EXPECT_EQ(long_id, entry_row->position_id);
+    EXPECT_EQ(long_id, close_row->position_id);
+    EXPECT_EQ(short_id, open_row->position_id);
+
+    // The close carries the realised PnL; entry/open rows are clean.
+    EXPECT_DOUBLE_EQ(0.0, entry_row->pnl);
+    EXPECT_DOUBLE_EQ(0.0, open_row->pnl);
+    EXPECT_GT(close_row->pnl, 0.0);   // long 65000 -> 66000
+    EXPECT_DOUBLE_EQ(2.0, close_row->filled_qty);
+    EXPECT_DOUBLE_EQ(1.0, open_row->filled_qty);
+
+    // Both legs of the round trip name the position owner; the new short
+    // names the strategy whose order opened it.
+    EXPECT_EQ("momentum_scalper", entry_row->strategy_name);
+    EXPECT_EQ("momentum_scalper", close_row->strategy_name);
+    EXPECT_EQ("mean_reversion_scalper", open_row->strategy_name);
+
+    // Fees are split across the legs without loss.
+    EXPECT_NEAR(0.1, close_row->fees + open_row->fees, 1e-9);
+}
+#endif
 
 TEST_F(OrderFlowTest, MakerFirstNotExpiredNoFallback)
 {

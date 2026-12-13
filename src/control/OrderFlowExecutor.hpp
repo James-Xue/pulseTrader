@@ -353,7 +353,8 @@ class OrderFlowExecutor
     void recordCompletedTrade(const execution::ExecutionReport &report,
                               double pnl, MarketType market_type,
                               double leverage, double quanto_multiplier,
-                              const std::string &attribution = {});
+                              const std::string &attribution = {},
+                              const std::string &position_id = {});
 
     StrategyConfig m_strategyCfg;
     const bool m_signalOnly; ///< Startup default observability flag (config [strategy]

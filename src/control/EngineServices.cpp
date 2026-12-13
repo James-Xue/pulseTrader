@@ -1203,6 +1203,10 @@ Result<nlohmann::json> EngineServices::tradeHistory(
             // captured); the history table shows it next to the quantity.
             { "leverage", it->leverage },
             { "exchange_position_id", it->exchange_position_id },
+            // Engine-local position id (schema v4): live futures fills have
+            // no venue position id, and the history view pairs entry/exit
+            // by this column.
+            { "position_id", it->position_id },
             { "epoch", it->epoch },
             { "mfe_usd", it->mfe_usd ? nlohmann::json(*it->mfe_usd)
                                      : nlohmann::json(nullptr) },

@@ -61,7 +61,8 @@ class TradeRecorder
         const std::string &strategy_name,
         MarketType market_type = MarketType::Spot,
         double leverage = 1.0,
-        double quanto_multiplier = 1.0);
+        double quanto_multiplier = 1.0,
+        const std::string &position_id = std::string{});
 
     /// Backfill the venue position id on the open row for `client_order_id`.
     ///
@@ -131,7 +132,8 @@ class TradeRecorder
     [[nodiscard]] Result<bool> createSchema();
 
     /// Versioned schema migration (v0 → v1: market_type/leverage/quanto;
-    /// v1 → v2: exchange_position_id/epoch). Idempotent — safe on fresh and
+    /// v1 → v2: exchange_position_id/epoch; v2 → v3: mfe_usd/mae_usd;
+    /// v3 → v4: engine-local position_id). Idempotent — safe on fresh and
     /// already-migrated databases.
     [[nodiscard]] Result<bool> migrateSchema();
 

@@ -805,6 +805,44 @@ void TestEngineController::mergedHistoryPairsLegs()
                      { QStringLiteral("market_type"), QStringLiteral("futures") },
                      { QStringLiteral("exchange_position_id"),
                        QStringLiteral("pp-12") } },
+        // A live-futures pair carries no venue position id; the engine-local
+        // position_id is the grouping key (schema v4, 2026-12-13).
+        QJsonObject{ { QStringLiteral("order_id"), QStringLiteral("sig-7") },
+                     { QStringLiteral("client_order_id"),
+                       QStringLiteral("sig-7") },
+                     { QStringLiteral("symbol"), QStringLiteral("ETH_USDT") },
+                     { QStringLiteral("side"), QStringLiteral("buy") },
+                     { QStringLiteral("quantity"), 10.0 },
+                     { QStringLiteral("price"), 3000.0 },
+                     { QStringLiteral("time_ms"), 40000 },
+                     { QStringLiteral("fees"), 0.01 },
+                     { QStringLiteral("pnl"), 0.0 },
+                     { QStringLiteral("status"), QStringLiteral("filled") },
+                     { QStringLiteral("strategy"),
+                       QStringLiteral("eth_momentum_scalper_ETH_USDT") },
+                     { QStringLiteral("market_type"),
+                       QStringLiteral("futures") },
+                     { QStringLiteral("exchange_position_id"), QString() },
+                     { QStringLiteral("position_id"),
+                       QStringLiteral("ETH_USDT_Buy_7") } },
+        QJsonObject{ { QStringLiteral("order_id"), QStringLiteral("sig-8") },
+                     { QStringLiteral("client_order_id"),
+                       QStringLiteral("sig-8") },
+                     { QStringLiteral("symbol"), QStringLiteral("ETH_USDT") },
+                     { QStringLiteral("side"), QStringLiteral("sell") },
+                     { QStringLiteral("quantity"), 10.0 },
+                     { QStringLiteral("price"), 3010.0 },
+                     { QStringLiteral("time_ms"), 50000 },
+                     { QStringLiteral("fees"), 0.01 },
+                     { QStringLiteral("pnl"), 2.0 },
+                     { QStringLiteral("status"), QStringLiteral("filled") },
+                     { QStringLiteral("strategy"),
+                       QStringLiteral("eth_momentum_scalper_ETH_USDT") },
+                     { QStringLiteral("market_type"),
+                       QStringLiteral("futures") },
+                     { QStringLiteral("exchange_position_id"), QString() },
+                     { QStringLiteral("position_id"),
+                       QStringLiteral("ETH_USDT_Buy_7") } },
     };
 
     QHash<QTcpSocket*, QByteArray> buffers;
@@ -876,7 +914,7 @@ void TestEngineController::mergedHistoryPairsLegs()
                                  == EngineController::ConnectionState::Ready,
                              5000);
     controller.fetchTradeHistory();
-    QTRY_VERIFY_WITH_TIMEOUT(controller.mergedTradeHistory().size() == 5, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.mergedTradeHistory().size() == 6, 5000);
 
     const QVariantList orders = controller.mergedTradeHistory();
     const QVariantMap paired = orders.at(0).toMap();
@@ -907,7 +945,7 @@ void TestEngineController::mergedHistoryPairsLegs()
     QCOMPARE(unpaired.value(QStringLiteral("legs")).toList().size(), 1);
 
     // A lone untagged close (entry outside the window) is an orphan exit.
-    const QVariantMap orphan = orders.at(2).toMap();
+    const QVariantMap orphan = orders.at(3).toMap();
     QCOMPARE(orphan.value(QStringLiteral("key")).toString(),
              QStringLiteral("pp-12"));
     QCOMPARE(orphan.value(QStringLiteral("status")).toString(),
@@ -917,7 +955,7 @@ void TestEngineController::mergedHistoryPairsLegs()
 
     // A partial reduce-only close (4 of 10) stays open: the remaining six
     // lots must not disappear behind a fabricated close time.
-    const QVariantMap partial = orders.at(3).toMap();
+    const QVariantMap partial = orders.at(4).toMap();
     QCOMPARE(partial.value(QStringLiteral("key")).toString(),
              QStringLiteral("pp-11"));
     QCOMPARE(partial.value(QStringLiteral("status")).toString(),
@@ -931,7 +969,7 @@ void TestEngineController::mergedHistoryPairsLegs()
 
     // The unprefixed paper-futures full close is inferred from its side:
     // status closed and a real close time, not an eternal "open" row.
-    const QVariantMap inferred = orders.at(4).toMap();
+    const QVariantMap inferred = orders.at(5).toMap();
     QCOMPARE(inferred.value(QStringLiteral("key")).toString(),
              QStringLiteral("pp-10"));
     QCOMPARE(inferred.value(QStringLiteral("status")).toString(),
@@ -944,6 +982,16 @@ void TestEngineController::mergedHistoryPairsLegs()
     QCOMPARE(inferredLegs.at(1).toMap()
                  .value(QStringLiteral("is_exit")).toBool(),
              true);
+
+    // A live-futures pair (no venue position id) folds on the engine
+    // position id instead, so the entry and exit still render as one order.
+    const QVariantMap livePair = orders.at(2).toMap();
+    QCOMPARE(livePair.value(QStringLiteral("key")).toString(),
+             QStringLiteral("ETH_USDT_Buy_7"));
+    QCOMPARE(livePair.value(QStringLiteral("status")).toString(),
+             QStringLiteral("closed"));
+    QCOMPARE(livePair.value(QStringLiteral("pnl")).toDouble(), 2.0);
+    QCOMPARE(livePair.value(QStringLiteral("legs")).toList().size(), 2);
 }
 
 

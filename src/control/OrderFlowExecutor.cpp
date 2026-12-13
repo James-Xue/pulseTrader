@@ -822,6 +822,20 @@ void OrderFlowExecutor::onOrderComplete(
     double pnl = 0.0;
     double remaining = report.filled_qty;
 
+    // One economic leg per closed position (2026-12-13 readability fix).
+    // Each leg is recorded as its own trade row keyed by the engine-local
+    // position id, so the history pairs an exit with its entry even when the
+    // venue exposes no position id (live futures).
+    struct ClosedLeg
+    {
+        std::string position_id;
+        std::string attribution; ///< Position owner (entry strategy).
+        double qty{ 0.0 };
+        double pnl{ 0.0 };
+    };
+    std::vector<ClosedLeg> closed_legs;
+    std::string opened_position_id;
+
     // CFD is 1:1 with venue positions (audit P2, 2026-11-27). PaperVenue — and
     // Gate's TradFi book — opens one position per order and never nets, so an
     // opposite-side fill must NOT close another member's (or an earlier) CFD
@@ -845,6 +859,15 @@ void OrderFlowExecutor::onOrderComplete(
             {
                 pnl += close_result.value();
                 remaining -= closed_qty;
+                closed_legs.push_back({
+                    pos.position_id,
+                    // The close belongs to the position's owner, not to the
+                    // strategy whose signal happened to close it — otherwise
+                    // the two legs of one round trip show different names.
+                    pos.attribution.empty() ? pos.strategy_id
+                                            : pos.attribution,
+                    closed_qty,
+                    close_result.value() });
                 log_app->info("Closed position {} (realized PnL: {:.4f})",
                               pos.position_id, close_result.value());
             }
@@ -915,6 +938,8 @@ void OrderFlowExecutor::onOrderComplete(
         }
         else
         {
+            opened_position_id = value(open_result);
+
             // Label the new position with its provenance so the exit layers
             // can honour ownership. In priority order:
             //   1. size_authoritative → "external": an external runtime (GT)
@@ -952,9 +977,71 @@ void OrderFlowExecutor::onOrderComplete(
                            ? 1.0
                            : reservation.request.leverage;
 
-    recordCompletedTrade(report, pnl, mt, lev,
-                         reservation.request.quanto_multiplier,
-                         reservation.request.attribution);
+    // Record one row per economic leg:
+    //   1. Each closed position becomes its own row, keyed by the engine
+    //      position id, so the history pairs it with the entry that opened
+    //      it. Its strategy is the position owner.
+    //   2. The opened remainder becomes a separate row with pnl = 0, so a
+    //      netting fill no longer shows realised PnL on what looks like an
+    //      entry.
+    //   3. Fees are split by quantity; the final leg absorbs the rounding
+    //      remainder so the rows always sum to the report's fees.
+    // A fill with one economic leg keeps the original order id; multi-leg
+    // fills use <order_id>#close<N> / <order_id>#open to preserve the
+    // trades table's UNIQUE(order_id) contract. Zero-fill terminals
+    // (cancellations) produce no row.
+    const std::size_t leg_count =
+        closed_legs.size() + (remaining > 0.0 ? 1U : 0U);
+    if (leg_count > 0 && report.filled_qty > 0.0)
+    {
+        double fee_left = report.fees;
+        std::size_t leg_index = 0;
+        for (const auto &leg : closed_legs)
+        {
+            ++leg_index;
+            execution::ExecutionReport leg_report = report;
+            leg_report.requested_qty = leg.qty;
+            leg_report.filled_qty = leg.qty;
+            // MFE/MAE describe the position close; keep them on the first
+            // close leg so a split does not duplicate the excursion values.
+            if (leg_index > 1)
+            {
+                leg_report.mfe_usd.reset();
+                leg_report.mae_usd.reset();
+            }
+            if (leg_count > 1)
+            {
+                leg_report.order_id = report.order_id + "#close"
+                    + std::to_string(leg_index);
+            }
+            const bool last_leg = (leg_index == leg_count);
+            leg_report.fees = last_leg
+                ? fee_left
+                : report.fees * (leg.qty / report.filled_qty);
+            fee_left -= leg_report.fees;
+            recordCompletedTrade(leg_report, leg.pnl, mt, lev,
+                                 reservation.request.quanto_multiplier,
+                                 leg.attribution, leg.position_id);
+        }
+
+        if (remaining > 0.0)
+        {
+            execution::ExecutionReport leg_report = report;
+            leg_report.requested_qty = remaining;
+            leg_report.filled_qty = remaining;
+            leg_report.mfe_usd.reset();
+            leg_report.mae_usd.reset();
+            if (leg_count > 1)
+            {
+                leg_report.order_id = report.order_id + "#open";
+            }
+            leg_report.fees = fee_left;
+            recordCompletedTrade(leg_report, 0.0, mt, lev,
+                                 reservation.request.quanto_multiplier,
+                                 reservation.request.attribution,
+                                 opened_position_id);
+        }
+    }
 
     // Announce the terminal report to push subscribers (subscribe_orders →
     // order.update). This runs LAST and inside try/catch: the tracker has
@@ -1053,7 +1140,7 @@ void OrderFlowExecutor::recordExternalClose(const execution::ExecutionReport &re
 void OrderFlowExecutor::recordCompletedTrade(
     const execution::ExecutionReport &report, double pnl, MarketType market_type,
     double leverage, double quanto_multiplier,
-    const std::string &attribution)
+    const std::string &attribution, const std::string &position_id)
 {
 #ifdef PULSE_ENABLE_SQLITE
     if (!m_tradeRecorder)
@@ -1079,7 +1166,8 @@ void OrderFlowExecutor::recordCompletedTrade(
             : (inst ? inst->name : report.client_order_id);
 
     auto rec_result = m_tradeRecorder->recordTrade(
-        report, pnl, strategy_name, market_type, leverage, quanto_multiplier);
+        report, pnl, strategy_name, market_type, leverage, quanto_multiplier,
+        position_id);
     if (!ok(rec_result))
     {
         log_app->warn("Trade recorder INSERT failed: {}",
@@ -1091,6 +1179,8 @@ void OrderFlowExecutor::recordCompletedTrade(
     (void)market_type;
     (void)leverage;
     (void)quanto_multiplier;
+    (void)attribution;
+    (void)position_id;
 #endif
 }
 

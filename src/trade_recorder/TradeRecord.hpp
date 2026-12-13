@@ -37,6 +37,11 @@ struct TradeRecord
     double leverage;             ///< 1.0 for spot / unset.
     double quanto_multiplier;
     std::string exchange_position_id; ///< Venue id ("pp-276"); v2 column.
+    /// Engine-local position id ("ETH_USDT_Sell_17"); v4 column. Groups an
+    /// entry with its exit when the venue exposes no position id (live
+    /// futures). Empty on legacy rows. The history view uses the venue id
+    /// first, then this column, then the order id.
+    std::string position_id;
     std::int64_t epoch;               ///< Capital epoch; v2 column.
     /// Close-only excursions in USDT (v3 columns). Empty on entry rows,
     /// legacy rows, and closes whose source could not measure them.

@@ -811,14 +811,26 @@ QVariantList EngineController::mergedTradeHistory() const
     {
         const QVariantMap row = item.toMap();
         const QString orderId = row.value(QStringLiteral("order_id")).toString();
+        // Pairing key priority:
+        //   1. exchange_position_id — the venue id groups CFD and paper
+        //      futures rows, including entries recorded before schema v4.
+        //   2. position_id (v4) — live futures fills carry no venue id, so
+        //      the engine-local id is the only stable round-trip key.
+        //   3. the order id, for id-less legacy rows.
+        const QString positionId =
+            row.value(QStringLiteral("position_id")).toString();
         const QString venueId =
             row.value(QStringLiteral("exchange_position_id")).toString();
-        if (orderId.isEmpty() && venueId.isEmpty())
+        if (orderId.isEmpty() && venueId.isEmpty() && positionId.isEmpty())
         {
             continue;
         }
         const QString key =
-            venueId.isEmpty() ? QStringLiteral("row:") + orderId : venueId;
+            !venueId.isEmpty()
+                ? venueId
+                : (!positionId.isEmpty()
+                       ? positionId
+                       : QStringLiteral("row:") + orderId);
         int at = groupIndex.value(key, -1);
         if (at < 0)
         {

@@ -313,7 +313,7 @@ TEST(TradeRecorder, FreshDatabaseSetsUserVersion)
     SQLite::Database db(path, SQLite::OPEN_READONLY);
     SQLite::Statement stmt(db, "PRAGMA user_version");
     ASSERT_TRUE(stmt.executeStep());
-    EXPECT_EQ(3, stmt.getColumn(0).getInt64());
+    EXPECT_EQ(4, stmt.getColumn(0).getInt64());
 }
 
 TEST(TradeRecorder, MigrationUpgradesOldSchema)
@@ -374,13 +374,14 @@ VALUES ('OLD001', '', 123, 'BTC_USDT', 'buy', 'market', 0.001, 0.001,
     EXPECT_EQ(0, t.epoch);                 // v2 default
     EXPECT_FALSE(t.mfe_usd.has_value());   // v3: legacy rows are unknown
     EXPECT_FALSE(t.mae_usd.has_value());
+    EXPECT_EQ("", t.position_id);          // v4 default
 
     // New inserts work after migration.
     EXPECT_TRUE(ok(rec.recordTrade(make_report("NEW001"), 1.0, "s")));
     EXPECT_EQ(2, rec.tradeCount());
 
-    // Schema now has 24 columns (17 + market_type/leverage/quanto +
-    // exchange_position_id/epoch + mfe_usd/mae_usd).
+    // Schema now has 25 columns (17 + market_type/leverage/quanto +
+    // exchange_position_id/epoch + mfe_usd/mae_usd + position_id).
     SQLite::Database db(path, SQLite::OPEN_READONLY);
     SQLite::Statement col_stmt(db, "PRAGMA table_info(trades)");
     int ncols = 0;
@@ -388,7 +389,7 @@ VALUES ('OLD001', '', 123, 'BTC_USDT', 'buy', 'market', 0.001, 0.001,
     {
         ++ncols;
     }
-    EXPECT_EQ(24, ncols);
+    EXPECT_EQ(25, ncols);
 }
 
 TEST(TradeRecorder, MigrationIdempotentReopen)
@@ -547,6 +548,32 @@ TEST(TradeRecorder, SetExchangePositionIdBackfillsTheOpenRow)
     ASSERT_TRUE(ok(rows));
     ASSERT_EQ(1u, value(rows).size());
     EXPECT_EQ("POS-ID-9", value(rows)[0].exchange_position_id);
+}
+
+TEST(TradeRecorder, PositionIdRoundTrips)
+{
+    // v4: the engine-local position id groups an entry with its exit when
+    // the venue exposes no position id (live futures).
+    auto recorder = open_memory_db();
+    auto entry = make_report("ENTRY-POS");
+    ASSERT_TRUE(ok(recorder.recordTrade(entry, 0.0, "momentum_scalper",
+                                        MarketType::Futures, 200.0, 0.01,
+                                        "BTC_USDT_Buy_7")));
+
+    auto exit_report = make_report("EXIT-POS");
+    exit_report.side = Side::Sell;
+    ASSERT_TRUE(ok(recorder.recordTrade(exit_report, 1.5,
+                                        "momentum_scalper",
+                                        MarketType::Futures, 200.0, 0.01,
+                                        "BTC_USDT_Buy_7")));
+
+    const auto rows = recorder.getTrades();
+    ASSERT_TRUE(ok(rows));
+    ASSERT_EQ(2u, value(rows).size());
+    for (const auto &row : value(rows))
+    {
+        EXPECT_EQ("BTC_USDT_Buy_7", row.position_id);
+    }
 }
 
 TEST(TradeRecorder, SetExchangePositionIdLeavesCloseRowsAlone)
