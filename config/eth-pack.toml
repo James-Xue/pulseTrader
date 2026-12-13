@@ -9,7 +9,9 @@
 #   1. 200x leverage, cross margin only (Gate ETH_USDT leverage_max = 200).
 #   2. Maker execution is mandatory: post-only limit orders, no taker
 #      fallback. Gate futures taker fees are 2.5x maker per side, so a taker
-#      entry round trip doubles the cost.
+#      entry round trip doubles the cost. An unfilled post-only order expires
+#      after 60s (maker_timeout_ms) and is cancelled WITHOUT a taker
+#      fallback — the next signal re-quotes.
 #   3. Basic unit 10 contracts = 0.1 ETH; risk envelope 600 USDT notional
 #      and at most 2 concurrent positions.
 #   4. family = "eth" — AI deltas from this family never touch the gold/CFD
@@ -25,6 +27,7 @@ family = "eth"
 leverage = 200
 margin_mode = "cross"
 order_type = "post_only"
+maker_timeout_ms = 60000
 order_quantity = 10
 min_confidence = 0.6
 enabled = true
@@ -38,6 +41,7 @@ family = "eth"
 leverage = 200
 margin_mode = "cross"
 order_type = "post_only"
+maker_timeout_ms = 60000
 order_quantity = 10
 min_confidence = 0.6
 enabled = true
@@ -51,6 +55,7 @@ family = "eth"
 leverage = 200
 margin_mode = "cross"
 order_type = "post_only"
+maker_timeout_ms = 60000
 order_quantity = 10
 min_confidence = 0.6
 enabled = true
@@ -69,6 +74,7 @@ family = "eth"
 leverage = 200
 margin_mode = "cross"
 order_type = "post_only"
+maker_timeout_ms = 60000
 order_quantity = 10
 min_confidence = 0.6
 enabled = true
@@ -86,6 +92,7 @@ family = "eth"
 leverage = 200
 margin_mode = "cross"
 order_type = "post_only"
+maker_timeout_ms = 60000
 order_quantity = 10
 min_confidence = 0.6
 enabled = true

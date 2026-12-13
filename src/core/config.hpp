@@ -468,12 +468,22 @@ struct StrategyInstanceConfig
 //   1. strategies               — list of active strategy instances
 //   2. signal_aggregator_threshold — minimum aggregated confidence to act
 //   3. signal_cooldown_sec      — seconds between signals for the same symbol
+//   4. signal_aggregator_window_sec — max age of signals counted by the aggregator
 // ---------------------------------------------------------------------------
 struct StrategyConfig
 {
     std::vector<StrategyInstanceConfig> strategies; ///< Active strategy instances.
     double signal_aggregator_threshold = 0.7;       ///< Minimum aggregated confidence to act.
     std::uint32_t signal_cooldown_sec = 30;         ///< Cooldown between signals per symbol.
+
+    /// Accumulation window for the signal aggregator, in seconds. When > 0,
+    /// the per-symbol buy/sell sums and weights are reset once the oldest
+    /// signal since the last emission is older than this window. Without it
+    /// the sums never decay, so a balanced buy/sell mix can hold the
+    /// normalized confidence below the threshold indefinitely (2026-12-13
+    /// ETH paper starvation: 16 hours without a consensus). 0 = legacy
+    /// unbounded accumulation.
+    std::uint32_t signal_aggregator_window_sec = 0;
 
     /// Signal-only mode: strategies keep computing and publishing signals
     /// (signal board), but the aggregator output never reaches the order

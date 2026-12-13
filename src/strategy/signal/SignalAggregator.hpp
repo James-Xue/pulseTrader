@@ -92,6 +92,10 @@ class SignalAggregator
         double buy_weighted_sum = 0.0;   ///< Sum of weighted Buy confidences.
         double sell_weighted_sum = 0.0;  ///< Sum of weighted Sell confidences.
         double weight_sum = 0.0;         ///< Sum of all weights (for normalization).
+        /// Epoch-ms timestamp of the first signal in the current accumulation
+        /// window (0 = nothing accumulated). Used by the optional window reset
+        /// configured through signal_aggregator_window_sec.
+        std::int64_t window_start_ms = 0;
         /// Strongest contributor per direction, kept so the consolidated
         /// signal can name the strategy that actually drove it. Without this
         /// every aggregated fill is attributed to the first instance on the

@@ -402,24 +402,39 @@ void OrderFlowExecutor::onSignal(const strategy::TradingSignal &sig)
         return;
     }
 
-    // Maker-first: register a fallback attempt (deadline = now + timeout).
-    // Only for signals whose config is maker_first and whose request was
-    // actually placed as post-only (i.e. the book was available). The sweep
-    // cancels expired attempts and re-issues the remainder as a market order.
+    // Register a maker attempt (deadline = now + timeout) when the order was
+    // actually placed as post-only (i.e. the book was available):
+    //   - maker_first: the sweep cancels it and re-issues the remainder as a
+    //     market order;
+    //   - post_only: the sweep cancels it with NO taker fallback.
+    // A resting post-only order is not harmless: it holds a PositionManager
+    // reservation, and the risk gate counts reservations against
+    // maxOpenPositions, so one unfilled maker order can block every later
+    // entry (2026-12-13 ETH paper starvation: two orders held both slots for
+    // 18 hours). maker_timeout_ms > 0 opts into the expiry; 0 keeps the
+    // historical rest-forever behaviour.
     if (OrderType::PostOnly == req.type)
     {
         const auto *inst = matchInstanceConfig(sig);
-        if (inst && OrderType::MakerFirst == inst->order_type
-            && inst->maker_timeout_ms > 0)
+        if (inst && inst->maker_timeout_ms > 0)
         {
-            std::lock_guard lock(m_mutex);
-            m_makerAttempts[value(result).order_id] = MakerAttempt{
-                std::chrono::steady_clock::now()
-                    + std::chrono::milliseconds(inst->maker_timeout_ms),
-                req,
-                req.market_type };
-            log_app->info("Maker-first attempt registered: id={} fallback in {}ms",
-                          value(result).order_id, inst->maker_timeout_ms);
+            const bool maker_first = (OrderType::MakerFirst == inst->order_type);
+            if (maker_first || OrderType::PostOnly == inst->order_type)
+            {
+                std::lock_guard lock(m_mutex);
+                m_makerAttempts[value(result).order_id] = MakerAttempt{
+                    std::chrono::steady_clock::now()
+                        + std::chrono::milliseconds(inst->maker_timeout_ms),
+                    req,
+                    req.market_type,
+                    maker_first };
+                log_app->info(
+                    "{} attempt registered: id={} expiry in {}ms{}",
+                    maker_first ? "Maker-first" : "Post-only",
+                    value(result).order_id,
+                    inst->maker_timeout_ms,
+                    maker_first ? "" : " (cancel only, no taker fallback)");
+            }
         }
     }
 }
@@ -1268,6 +1283,18 @@ void OrderFlowExecutor::sweepMakerAttempts()
                 it->second.reservation_id = 0;
             }
             m_makerAttempts.erase(e.order_id);
+        }
+
+        // Post-only expiry — cancel only, never take liquidity. The operator's
+        // maker-execution policy forbids a taker entry, so the remainder is
+        // simply not entered; the next signal re-quotes. Phase 4 already
+        // released the reservation (id zeroed), and the Cancelled report owns
+        // the m_reservations cleanup from here.
+        if (!e.attempt.fallback_to_market)
+        {
+            log_app->info("Post-only expired: cancelled {} (no taker fallback)",
+                          e.order_id);
+            continue;
         }
 
         // Phase 5 — fresh market fallback for the REMAINDER. Full re-eval:

@@ -246,10 +246,12 @@ class OrderFlowExecutor
     /// Must be called with the shared rest_mutex held.
     [[nodiscard]] bool cancelOrder(const std::string &order_id);
 
-    /// Maker-first sweep: cancel expired post-only attempts and re-issue the
-    /// remainder as market orders (fresh risk evaluation). Call every main-loop
-    /// iteration WITHOUT holding rest_mutex — the sweep acquires it internally
-    /// around the cancel only, and placeOrder() acquires it internally too.
+    /// Maker sweep: cancel expired post-only attempts. maker_first attempts
+    /// re-issue the remainder as a market order (fresh risk evaluation);
+    /// post_only attempts are cancelled only, with no taker fallback. Call
+    /// every main-loop iteration WITHOUT holding rest_mutex — the sweep
+    /// acquires it internally around the cancel only, and placeOrder()
+    /// acquires it internally too.
     void sweepMakerAttempts();
 
     // --- Active trading direction (runtime-switchable) ---
@@ -309,13 +311,18 @@ class OrderFlowExecutor
     evaluateAndPlace(const execution::OrderRequest &req,
                      bool announce_submit);
 
-    /// One in-flight maker-first attempt: the placed post-only request plus
-    /// the deadline after which it falls back to a taker order.
+    /// One in-flight maker attempt: the placed post-only request plus the
+    /// deadline at which the sweep cancels it. maker_first attempts then
+    /// re-issue the remainder as a taker order; plain post_only attempts are
+    /// cancelled without a fallback (the operator's maker-execution policy
+    /// forbids taking liquidity on entry).
     struct MakerAttempt
     {
         std::chrono::steady_clock::time_point deadline;
         execution::OrderRequest request; ///< The request actually placed (post-Modified).
         MarketType market_type;
+        /// true = maker_first fallback (market re-issue); false = cancel only.
+        bool fallback_to_market{ true };
     };
 
     /// Locate the strategy instance backing a signal (name match, then first

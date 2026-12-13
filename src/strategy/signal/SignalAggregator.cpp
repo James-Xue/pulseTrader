@@ -44,6 +44,37 @@ void SignalAggregator::addSignal(const TradingSignal &signal)
 
     // 3. Accumulate into the per-symbol state.
     auto &state = m_symbolStates[signal.symbol];
+
+    // 3a. Optional accumulation window (2026-12-13). The sums below never
+    //     decay on their own, so a balanced buy/sell mix can pin the
+    //     normalized confidence under the threshold indefinitely — the ETH
+    //     paper aggregator stayed silent for 16 hours that way. When a window
+    //     is configured, drop the whole accumulation once it is older than
+    //     the window; the next signal starts a fresh one. Sums-only state is
+    //     why this resets instead of pruning individual signal events.
+    const auto current_ms = nowMs();
+    if (0 != m_config.signal_aggregator_window_sec
+        && 0 != state.window_start_ms)
+    {
+        const auto window_ms = static_cast<std::int64_t>(
+            m_config.signal_aggregator_window_sec) * 1000;
+        if (current_ms - state.window_start_ms >= window_ms)
+        {
+            state.buy_weighted_sum = 0.0;
+            state.sell_weighted_sum = 0.0;
+            state.weight_sum = 0.0;
+            state.buy_leader.clear();
+            state.buy_leader_weight = -1.0;
+            state.sell_leader.clear();
+            state.sell_leader_weight = -1.0;
+            state.window_start_ms = 0;
+        }
+    }
+    if (0.0 == state.weight_sum)
+    {
+        state.window_start_ms = current_ms;
+    }
+
     const double weighted_confidence = signal.confidence * weight;
 
     if (SignalType::Buy == signal.type)
@@ -167,6 +198,7 @@ void SignalAggregator::evaluateAndEmit(const Symbol &symbol)
     state.buy_weighted_sum = 0.0;
     state.sell_weighted_sum = 0.0;
     state.weight_sum = 0.0;
+    state.window_start_ms = 0;
     state.last_signal_ms = current_ms;
 }
 

@@ -450,6 +450,7 @@ TEST(ConfigLoader, ParseStrategy_MultipleInstances)
 [strategy]
 signal_aggregator_threshold = 0.8
 signal_cooldown_sec = 60
+signal_aggregator_window_sec = 300
 
 [[strategy.instances]]
 name = "momentum_scalper"
@@ -480,6 +481,7 @@ poll_interval_ms = 500
     const auto &strat = value(result).strategy;
     EXPECT_DOUBLE_EQ(0.8, strat.signal_aggregator_threshold);
     EXPECT_EQ(60u, strat.signal_cooldown_sec);
+    EXPECT_EQ(300u, strat.signal_aggregator_window_sec);
     ASSERT_EQ(3u, strat.strategies.size());
 
     EXPECT_EQ("momentum_scalper", strat.strategies[0].name);

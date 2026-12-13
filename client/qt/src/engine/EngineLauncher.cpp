@@ -123,6 +123,10 @@ void appendEthPackEmbedded(QTextStream& out)
         out << "leverage = 200\n";
         out << "margin_mode = \"cross\"\n";
         out << "order_type = \"post_only\"\n";
+        // Resting maker orders expire and are cancelled without a taker
+        // fallback; a stale order otherwise holds a risk reservation and can
+        // block every later entry (2026-12-13 starvation).
+        out << "maker_timeout_ms = 60000\n";
         out << "order_quantity = 10\n";
         out << "min_confidence = 0.6\n";
         out << "enabled = true\n";
@@ -633,6 +637,10 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
         out << "signal_only = false\n";
         out << "signal_aggregator_threshold = 0.7\n";
         out << "signal_cooldown_sec = 30\n";
+        // Bound the aggregation window: without it the buy/sell sums never
+        // decay and a balanced mix can hold the ratio below the threshold
+        // for hours (2026-12-13 ETH paper went silent for 16 hours).
+        out << "signal_aggregator_window_sec = 300\n";
 
         // Phase 1 (ETH separation): the five instance blocks live in the
         // checked-in config/eth-pack.toml — the single source of truth for
@@ -672,6 +680,12 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
         out << "max_leverage = 200\n";
         out << "protective_exit_enabled = false\n";
         out << "maxOrdersPerSec = 5\n";
+        // External futures opens (the GT team runner through open_order)
+        // require this flag, otherwise EngineServices refuses a position with
+        // no protection floor. In paper mode ensureFuturesStops() is a no-op
+        // (the venue cannot place exchange trigger orders); the floor is the
+        // PaperVenue's own 5% stop-out, mirrored back into the engine view.
+        out << "exchange_stop_enabled = true\n";
 
         out << "\n[control]\n";
         out << "enabled = true\n";
@@ -836,7 +850,8 @@ QString EngineLauncher::buildMonitorConfig(const QString& apiKey,
     out << "\n[strategy]\n"
         << "signal_only = false\n"
         << "signal_aggregator_threshold = 0.7\n"
-        << "signal_cooldown_sec = 30\n";
+        << "signal_cooldown_sec = 30\n"
+        << "signal_aggregator_window_sec = 300\n";
 
     const QString pack = readEthPack(repoRoot);
 

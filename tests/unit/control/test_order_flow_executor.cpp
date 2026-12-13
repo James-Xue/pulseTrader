@@ -1601,6 +1601,33 @@ TEST_F(OrderFlowTest, MakerFirstExpiredAttemptCancelsAndFallsBack)
     EXPECT_EQ(1, m_positionMgr->openPositionCount());
 }
 
+TEST_F(OrderFlowTest, PostOnlyExpiredAttemptCancelsWithoutFallback)
+{
+    // A plain post_only instance opts into the expiry through
+    // maker_timeout_ms: the sweep cancels the resting maker order and never
+    // takes liquidity. A stale order would otherwise hold a risk reservation
+    // and block every later entry (2026-12-13 starvation).
+    addFuturesInstance(OrderType::PostOnly, 1);
+    applyBook(66000.0, 66010.0);
+    rebuildWithBook();
+
+    m_flow->onSignal(makeBuySignal());
+    ASSERT_EQ(1, m_placer->place_count);
+    EXPECT_EQ(OrderType::PostOnly, m_placer->placed[0].type);
+    EXPECT_DOUBLE_EQ(66000.0, m_placer->placed[0].price);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    m_flow->sweepMakerAttempts();
+
+    // Cancelled, and NO market fallback was placed.
+    EXPECT_EQ(1, m_placer->cancel_count);
+    EXPECT_EQ(1, m_placer->place_count);
+
+    // The Cancelled report opens nothing and releases the reservation.
+    completeCancelled("fake_1");
+    EXPECT_EQ(0, m_positionMgr->openPositionCount());
+}
+
 TEST_F(OrderFlowTest, MakerFirstNotExpiredNoFallback)
 {
     addFuturesInstance(OrderType::MakerFirst, 60000);

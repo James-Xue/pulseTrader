@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <thread>
 #include <vector>
 
 using namespace pulse;
@@ -245,4 +247,56 @@ TEST(SignalAggregator, NoCallbackNoCrash)
     // No output callback set — should not crash.
     agg.addSignal(make_signal(SignalType::Buy, "BTC_USDT", 0.8, "strat_a"));
     EXPECT_EQ(1u, agg.signalCount());
+}
+
+TEST(SignalAggregator, StaleSignalsExpireAfterWindow)
+{
+    // Window of 1s: a 0.5 sell followed (after the window) by a 1.0 buy must
+    // emit. Without the window the two sides would still be summed
+    // (1.0 / 2.0 = 0.5 < threshold) and the aggregator would stay silent —
+    // the 2026-12-13 starvation this test pins.
+    StrategyConfig config;
+    config.signal_aggregator_threshold = 0.7;
+    config.signal_cooldown_sec = 0;
+    config.signal_aggregator_window_sec = 1;
+    SignalAggregator agg(config);
+
+    std::vector<TradingSignal> emitted;
+    agg.setOutputCallback([&](const TradingSignal &s)
+        {
+            emitted.push_back(s);
+        });
+
+    agg.addSignal(make_signal(SignalType::Sell, "BTC_USDT", 0.5, "strat_a"));
+    EXPECT_TRUE(emitted.empty());
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+
+    agg.addSignal(make_signal(SignalType::Buy, "BTC_USDT", 1.0, "strat_b"));
+    ASSERT_EQ(1u, emitted.size());
+    EXPECT_EQ(SignalType::Buy, emitted[0].type);
+}
+
+TEST(SignalAggregator, SignalsInsideWindowStillAccumulate)
+{
+    StrategyConfig config;
+    config.signal_aggregator_threshold = 0.7;
+    config.signal_cooldown_sec = 0;
+    config.signal_aggregator_window_sec = 60;
+    SignalAggregator agg(config);
+
+    std::vector<TradingSignal> emitted;
+    agg.setOutputCallback([&](const TradingSignal &s)
+        {
+            emitted.push_back(s);
+        });
+
+    // Confidence normalizes by the weight sum (average, not total): 0.6
+    // alone stays below the threshold, and 0.6 + 0.9 averages 0.75 → emit.
+    agg.addSignal(make_signal(SignalType::Buy, "BTC_USDT", 0.6, "strat_a"));
+    EXPECT_TRUE(emitted.empty());
+    agg.addSignal(make_signal(SignalType::Buy, "BTC_USDT", 0.9, "strat_b"));
+    ASSERT_EQ(1u, emitted.size());
+    EXPECT_EQ(SignalType::Buy, emitted[0].type);
+    EXPECT_DOUBLE_EQ(0.75, emitted[0].confidence);
 }
