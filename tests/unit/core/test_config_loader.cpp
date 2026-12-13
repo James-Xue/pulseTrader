@@ -1621,5 +1621,31 @@ options = ["BTC_USDT"]
               error(result).message.find("unknown market"));
 }
 
+TEST(ConfigLoader, ParsePaperFundedLegs)
+{
+    TempToml tmp(R"(
+[paper]
+enabled = true
+funded_legs = ["futures"]
+)");
+
+    auto result = loadConfigFile(tmp.path());
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    ASSERT_EQ(1u, value(result).paper.funded_legs.size());
+    EXPECT_EQ("futures", value(result).paper.funded_legs[0]);
+}
+
+TEST(ConfigLoader, PaperFundedLegsAbsentKeepsAllWallets)
+{
+    TempToml tmp(R"(
+[paper]
+enabled = true
+)");
+
+    auto result = loadConfigFile(tmp.path());
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    EXPECT_TRUE(value(result).paper.funded_legs.empty());
+}
+
 } // namespace
 } // namespace pulse

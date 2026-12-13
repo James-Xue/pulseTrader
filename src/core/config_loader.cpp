@@ -1061,6 +1061,7 @@ PulseError parsePaper(const toml::value &root, PaperConfig &out)
         "enabled",
         "account_id",
         "initial_balance_usdt",
+        "funded_legs",
         "state_file",
         "lock_file",
         "maker_fee_rate",
@@ -1095,6 +1096,16 @@ PulseError parsePaper(const toml::value &root, PaperConfig &out)
     out.account_id = toml::find_or(sec, "account_id", out.account_id);
     out.initial_balance_usdt =
         toml::find_or(sec, "initial_balance_usdt", out.initial_balance_usdt);
+    // Optional per-leg funding list. An absent key keeps the historical
+    // all-three-wallets seed; the validator rejects unknown leg names.
+    if (sec.contains("funded_legs"))
+    {
+        out.funded_legs.clear();
+        for (const auto &leg : sec.at("funded_legs").as_array())
+        {
+            out.funded_legs.push_back(leg.as_string());
+        }
+    }
     out.state_file = toml::find_or(sec, "state_file", out.state_file);
     out.lock_file = toml::find_or(sec, "lock_file", out.lock_file);
     out.maker_fee_rate = toml::find_or(sec, "maker_fee_rate", out.maker_fee_rate);

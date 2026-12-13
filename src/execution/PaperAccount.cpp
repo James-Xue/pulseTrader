@@ -38,17 +38,38 @@ PaperAccount::PaperAccount(const PaperConfig &cfg)
     : m_accountId{ cfg.account_id }
     , m_initialBalance{ cfg.initial_balance_usdt }
 {
-    // Every leg starts with the same seeded balance, mirroring Gate's
-    // independent wallets rather than splitting one total (see the design
-    // note in docs/paper-trading.md).
-    m_spot.cash = cfg.initial_balance_usdt;
-    m_futures.cash = cfg.initial_balance_usdt;
-    m_cfd.cash = cfg.initial_balance_usdt;
-    m_spot.deposits = cfg.initial_balance_usdt;
-    m_futures.deposits = cfg.initial_balance_usdt;
-    m_cfd.deposits = cfg.initial_balance_usdt;
+    // Seed only the configured legs, mirroring Gate's independent wallets
+    // rather than splitting one total (see docs/paper-trading.md). Empty
+    // funded_legs keeps the historical behaviour: all three wallets get the
+    // same balance. A futures-only profile leaves spot/CFD at zero, so the
+    // account total and the drawdown baseline describe the money the
+    // strategies can actually use.
+    const auto funded = [&cfg](const std::string &leg)
+    {
+        return cfg.funded_legs.empty()
+            || std::find(cfg.funded_legs.begin(), cfg.funded_legs.end(), leg)
+                   != cfg.funded_legs.end();
+    };
+    double seeded_total = 0.0;
+    if (funded("spot"))
+    {
+        m_spot.cash = cfg.initial_balance_usdt;
+        m_spot.deposits = cfg.initial_balance_usdt;
+        seeded_total += cfg.initial_balance_usdt;
+    }
+    if (funded("futures"))
+    {
+        m_futures.cash = cfg.initial_balance_usdt;
+        m_futures.deposits = cfg.initial_balance_usdt;
+        seeded_total += cfg.initial_balance_usdt;
+    }
+    if (funded("cfd"))
+    {
+        m_cfd.cash = cfg.initial_balance_usdt;
+        m_cfd.deposits = cfg.initial_balance_usdt;
+        seeded_total += cfg.initial_balance_usdt;
+    }
 
-    const double seeded_total = cfg.initial_balance_usdt * 3.0;
     m_peakEquity = seeded_total;
     m_dailyStartEquity = seeded_total;
 }
@@ -288,6 +309,34 @@ CapitalEvent PaperAccount::applyCapital(PaperLeg leg, const std::string &kind,
 
     const double recorded_amount = ("withdraw" == kind) ? -amount_usdt
                                                         : amount_usdt;
+
+    // Keep the drawdown baselines consistent with the capital change: a
+    // withdrawal must not read as a trading drawdown, and a top-up must not
+    // erase one. seed/reset start a new capital base, so both baselines are
+    // re-anchored at the current total equity (positions are flat for
+    // reset; seed is a first-start path). topup/withdraw shift the
+    // baselines by the same flow the cash changed by.
+    const double total_equity =
+        m_spot.cash + m_spot.locked_margin + m_futures.cash
+        + m_futures.locked_margin + m_cfd.cash + m_cfd.locked_margin;
+    if ("seed" == kind || "reset" == kind)
+    {
+        m_peakEquity = total_equity;
+        m_dailyStartEquity = total_equity;
+    }
+    else
+    {
+        if (0.0 < m_peakEquity)
+        {
+            m_peakEquity = std::max(0.0, m_peakEquity + recorded_amount);
+        }
+        if (0.0 < m_dailyStartEquity)
+        {
+            m_dailyStartEquity =
+                std::max(0.0, m_dailyStartEquity + recorded_amount);
+        }
+    }
+
     CapitalEvent event;
     event.id = "cap:" + std::string(legToString(leg)) + ":" + kind + ":"
         + std::to_string(ts_ms);

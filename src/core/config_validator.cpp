@@ -44,6 +44,19 @@ PulseError validatePaperConfig(const PulseConfig &cfg)
                            "[paper] initial_balance_usdt must be > 0" };
     }
 
+    // funded_legs selects which wallets the seed funds. Unknown names would
+    // silently leave a leg unfunded (or fund nothing at all), so reject them.
+    for (const auto &leg : p.funded_legs)
+    {
+        if ("spot" != leg && "futures" != leg && "cfd" != leg)
+        {
+            return PulseError{
+                ErrorCode::ConfigValidationError,
+                "[paper] funded_legs entries must be spot/futures/cfd (got \""
+                    + leg + "\")" };
+        }
+    }
+
     const auto rate_ok = [](double r) { return r >= 0.0 && r < 0.01; };
     if (!rate_ok(p.maker_fee_rate) || !rate_ok(p.taker_fee_rate)
         || !rate_ok(p.spot_fee_rate))

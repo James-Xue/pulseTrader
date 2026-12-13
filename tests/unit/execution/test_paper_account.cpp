@@ -35,6 +35,50 @@ TEST(PaperAccountTest, SeedsEveryLegIndependently)
     EXPECT_DOUBLE_EQ(30'000.0, s.peak_equity_usdt);
 }
 
+TEST(PaperAccountTest, FundedLegsSelectTheSeededWallets)
+{
+    // A futures-only profile must not credit spot/CFD: those wallets would
+    // inflate the account total and the drawdown baseline with money no
+    // strategy uses (2026-12-13 ETH paper).
+    PaperConfig cfg;
+    cfg.initial_balance_usdt = 100.0;
+    cfg.funded_legs = { "futures" };
+    PaperAccount account(cfg);
+
+    const auto s = account.snapshot(0.0);
+    EXPECT_DOUBLE_EQ(0.0, s.spot.cash_usdt);
+    EXPECT_DOUBLE_EQ(100.0, s.futures.cash_usdt);
+    EXPECT_DOUBLE_EQ(0.0, s.cfd.cash_usdt);
+    EXPECT_NEAR(100.0, s.equity_usdt, 1e-9);
+    EXPECT_NEAR(100.0, s.peak_equity_usdt, 1e-9);
+    EXPECT_NEAR(100.0, s.daily_start_equity_usdt, 1e-9);
+    EXPECT_DOUBLE_EQ(0.0, account.netDeposits(PaperLeg::Spot));
+    EXPECT_DOUBLE_EQ(100.0, account.netDeposits(PaperLeg::Futures));
+    EXPECT_DOUBLE_EQ(0.0, account.netDeposits(PaperLeg::Cfd));
+}
+
+TEST(PaperAccountTest, CapitalEventsMoveTheDrawdownBaselines)
+{
+    // A withdrawal must not read as a trading drawdown, and a top-up must
+    // not erase one: both baselines follow the external flow.
+    PaperConfig cfg;
+    cfg.initial_balance_usdt = 100.0;
+    cfg.funded_legs = { "futures" };
+    PaperAccount account(cfg);
+
+    account.applyCapital(PaperLeg::Futures, "withdraw", 40.0, "out", 1);
+    auto s = account.snapshot(0.0);
+    EXPECT_NEAR(60.0, s.futures.cash_usdt, 1e-9);
+    EXPECT_NEAR(60.0, s.peak_equity_usdt, 1e-9);
+    EXPECT_NEAR(60.0, s.daily_start_equity_usdt, 1e-9);
+
+    account.applyCapital(PaperLeg::Futures, "topup", 10.0, "in", 2);
+    s = account.snapshot(0.0);
+    EXPECT_NEAR(70.0, s.futures.cash_usdt, 1e-9);
+    EXPECT_NEAR(70.0, s.peak_equity_usdt, 1e-9);
+    EXPECT_NEAR(70.0, s.daily_start_equity_usdt, 1e-9);
+}
+
 TEST(PaperAccountTest, SeedOpeningBalancesMirrorsLiveLegs)
 {
     PaperAccount account(makePaperConfig());

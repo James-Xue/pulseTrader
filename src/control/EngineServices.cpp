@@ -1316,6 +1316,13 @@ Result<nlohmann::json> EngineServices::paperCapital(
                            "paper_capital: refused (locked margin on the leg)" };
     }
 
+    // The account shifted its persisted peak/daily-start baselines inside
+    // applyCapital(); mirror the same flow in the live drawdown guard so the
+    // next equity snapshot does not read a withdrawal as a trading drawdown
+    // (a 200 USDT withdrawal against a 300 USDT baseline used to look like a
+    // 67% drawdown).
+    m_riskMgr.drawdownGuard().applyExternalFlow(event.amount_usdt);
+
     const nlohmann::json event_json{
         { "id", event.id },
         { "ts_ms", event.ts_ms },

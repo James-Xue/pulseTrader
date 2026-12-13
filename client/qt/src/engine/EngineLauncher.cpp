@@ -705,6 +705,10 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
         out << "enabled = true\n";
         out << "account_id = \"eth-paper\"\n";
         out << "initial_balance_usdt = 100.0\n";
+        // ETH mode trades the futures wallet only: leave spot and CFD at zero
+        // so the account total and the drawdown baseline describe the one leg
+        // the strategies actually use (operator preference 2026-12-13).
+        out << "funded_legs = [\"futures\"]\n";
         out << "state_file = \"" << tomlString(ethState) << "\"\n";
         out << "lock_file = \"" << tomlString(ethLock) << "\"\n";
         out << "maker_fee_rate = 0.0002\n";

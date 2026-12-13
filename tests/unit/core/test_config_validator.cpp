@@ -715,5 +715,21 @@ TEST(ConfigValidator, IgnoresGoldTraderWhenDisabled)
 
     EXPECT_EQ(ErrorCode::Ok, validateConfig(cfg).code);
 }
+
+TEST(ConfigValidator, RejectsUnknownPaperFundedLeg)
+{
+    // A typo in funded_legs would silently leave a wallet unfunded, so the
+    // validator refuses unknown leg names instead of ignoring them.
+    auto cfg = valid_config();
+    cfg.paper.enabled = true;
+    cfg.exchange.apiKey.clear();
+    cfg.exchange.apiSecret.clear();
+    cfg.paper.funded_legs = { "futures", "wallet" };
+
+    auto err = validateConfig(cfg);
+    EXPECT_EQ(ErrorCode::ConfigValidationError, err.code);
+    EXPECT_NE(std::string::npos, err.message.find("funded_legs"))
+        << err.message;
+}
 } // namespace
 } // namespace pulse

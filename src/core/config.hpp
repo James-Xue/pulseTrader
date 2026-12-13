@@ -674,6 +674,12 @@ struct PaperConfig
     /// Seeded available balance per wallet leg (spot / futures / cfd).
     double initial_balance_usdt = 10000.0;
 
+    /// Wallet legs seeded with initial_balance_usdt at first start. Empty =
+    /// all three legs (historical behaviour). A futures-only profile sets
+    /// ["futures"] so spot and CFD start at zero instead of inflating the
+    /// account total and the drawdown baseline with money no strategy uses.
+    std::vector<std::string> funded_legs;
+
     /// Atomic JSON snapshot of cash, positions, peak equity and resting
     /// orders. tmp + fsync + rename + .bak; corruption is fail-closed.
     std::string state_file = "data/paper-state.json";
