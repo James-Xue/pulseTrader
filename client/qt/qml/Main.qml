@@ -223,9 +223,63 @@ ApplicationWindow {
         onConfirmed: Qt.quit()
     }
 
+    // ------------------------------------------------------------------
+    // Startup gate: external orders
+    //
+    // [control] external_orders_enabled decides whether caller-authoritative
+    // opens (GT/external runtime through open_order) are accepted. The engine
+    // can restart with either value depending on the profile, and an armed
+    // gate is a real risk increase, so the operator explicitly answers once
+    // per client launch. The answer is authoritative: Enable arms it, Keep
+    // off disarms it (Escape counts as Keep off — fail-safe).
+    // ------------------------------------------------------------------
+    property bool externalOrdersPrompted: false
+
+    function maybePromptExternalOrders() {
+        if (root.externalOrdersPrompted || engine.autoConnect
+            || !accounts || !accounts.unlocked
+            || !root.showShell
+            || engine.connectionState !== EngineController.Ready) {
+            return
+        }
+        root.externalOrdersPrompted = true
+        externalOrdersDialog.open()
+    }
+
     Connections {
         target: engine
-        function onConnectionStateChanged() { root.attachSecondaryEngine() }
+        function onStatusChanged() { root.maybePromptExternalOrders() }
+        function onConnectionStateChanged() {
+            root.attachSecondaryEngine()
+            root.maybePromptExternalOrders()
+        }
+    }
+
+    ConfirmDialog {
+        id: externalOrdersDialog
+        title: qsTr("External orders")
+        message: engine.externalOrdersEnabled
+                 ? qsTr("External orders are currently ENABLED: the GT/external runtime may place caller-sized orders through this engine. Keep them enabled for this session?")
+                 : qsTr("External orders are currently OFF: caller-sized opens from the GT/external runtime are refused. Enable them for this session?")
+        confirmText: engine.externalOrdersEnabled
+                     ? qsTr("Keep enabled")
+                     : qsTr("Enable")
+        cancelText: engine.externalOrdersEnabled
+                    ? qsTr("Disable")
+                    : qsTr("Keep off")
+        onConfirmed: {
+            if (!engine.externalOrdersEnabled) {
+                engine.setExternalOrdersEnabled(true)
+            }
+        }
+        onRejected: {
+            // Escape and the cancel button both land here. Leaving an armed
+            // gate after the operator dismissed the prompt would be the
+            // unsafe direction, so the dismissal disarms it.
+            if (engine.externalOrdersEnabled) {
+                engine.setExternalOrdersEnabled(false)
+            }
+        }
     }
 
     Connections {
