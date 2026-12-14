@@ -138,15 +138,31 @@ class DrawdownGuard
     /// Subtracting a withdrawal from the current equity breaks continuity at
     /// the UTC day boundary and across restarts (the day-scoped flow window
     /// disappears while the peak does not). Adjusting the baselines instead
-    /// keeps the raw-equity series continuous:
+    /// keeps the raw-equity series continuous. The policy is selected by
+    /// RiskConfig::drawdownFlowPolicy:
+    ///
+    /// Shift (default, historical):
     ///   1. deposit  -> peak += flow, daily start += flow;
     ///   2. withdrawal -> peak -= |flow|, daily start -= |flow|;
     ///   3. both are floored at zero (a full withdrawal leaves no capital
     ///      base to measure a percentage against; the next snapshot re-arms
     ///      the peak).
     ///
+    /// ProfitFirst (2026-12-14):
+    ///   1. deposit  -> same as Shift (a deposit adds principal);
+    ///   2. withdrawal -> profit = max(0, current equity - daily start) is
+    ///      spent first; only the remainder reduces the daily start. The peak
+    ///      still drops by the full withdrawal because that equity left the
+    ///      account;
+    ///   3. a withdrawal made under water has no profit, so the daily start
+    ///      drops by the full amount and the ratio widens against the
+    ///      remaining capital;
+    ///   4. both are floored at zero, same re-arm rule as Shift.
+    ///
     /// Must be called with the flow observed up to the SAME equity snapshot
-    /// the next updateEquity() will carry (see CfdTransfers.hpp).
+    /// the next updateEquity() will carry (see CfdTransfers.hpp). The
+    /// profit-first branch reads m_currentEquity, i.e. the last snapshot
+    /// BEFORE the transfer, which is exactly the pre-withdrawal equity.
     void applyExternalFlow(double flow);
 
     // --- Circuit breaker queries ---

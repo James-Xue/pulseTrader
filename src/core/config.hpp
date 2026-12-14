@@ -256,13 +256,39 @@ struct NewsConfig
 //      for the position-notional cap; when unset, maxPositionNotional applies.
 //   8. stop_loss           — Default stop-loss configuration for new positions
 //   9. take_profit         — Default take-profit ladder configuration
+//  10. drawdownFlowPolicy  — How transfers adjust the drawdown baselines
 // ---------------------------------------------------------------------------
+
+/// How an external cash flow is folded into the drawdown baselines.
+///
+/// Shift is the historical behaviour: both the peak and the daily start move
+/// by the full flow. A profitable withdrawal therefore shrinks the capital
+/// base by the withdrawn profit, which turns that profit into a fresh loss
+/// buffer and understates later drawdowns (principal 100, profit 20 taken
+/// out: the account can lose 20 again before the ratio leaves zero).
+///
+/// ProfitFirst treats the day's profit as a buffer: a withdrawal consumes
+/// max(0, equity - daily_start) first and only the remainder reduces the
+/// principal (daily start). The peak still drops by the full withdrawal
+/// because that equity left the account. A withdrawal made while the account
+/// is under water therefore reduces the principal by the full amount (the
+/// remaining capital carries the same absolute loss, as it should).
+enum class DrawdownFlowPolicy
+{
+    Shift,
+    ProfitFirst,
+};
+
 struct RiskConfig
 {
     double maxPositionNotional = 1'000.0; ///< Max open notional value (USDT), per market type.
     int maxOpenPositions = 5;             ///< Max concurrent open positions (all markets).
     double maxDailyDrawdown = 0.02;       ///< Max daily loss as fraction of equity.
     double maxDrawdown = 0.05;            ///< Max total drawdown before halt.
+    /// Transfer handling for the drawdown baselines (see DrawdownFlowPolicy).
+    /// Shift keeps the historical behaviour; ProfitFirst lets a profitable
+    /// withdrawal come out of the day's profit before it shrinks principal.
+    DrawdownFlowPolicy drawdownFlowPolicy = DrawdownFlowPolicy::Shift;
     /// Master switch for the engine-side ProtectiveExitManager (the percentage
     /// stop-loss / take-profit supervisor). When false the engine never closes
     /// a position on its own — every exit belongs to its strategy or to the

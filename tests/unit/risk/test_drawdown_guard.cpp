@@ -18,6 +18,16 @@ static RiskConfig make_config(double max_daily = 0.02, double max_dd = 0.05)
     return cfg;
 }
 
+/// Profit-first transfer policy (2026-12-14 operator decision): a withdrawal
+/// consumes the day's profit before it reduces principal.
+static RiskConfig make_profit_first_config(double max_daily = 0.20,
+                                           double max_dd = 0.40)
+{
+    auto cfg = make_config(max_daily, max_dd);
+    cfg.drawdownFlowPolicy = DrawdownFlowPolicy::ProfitFirst;
+    return cfg;
+}
+
 // ---------------------------------------------------------------------------
 // Construction
 // ---------------------------------------------------------------------------
@@ -642,6 +652,110 @@ TEST(DrawdownGuard, FullWithdrawalFloorsTheBaselines)
     guard.updateEquity(10.0, day);
     EXPECT_DOUBLE_EQ(10.0, guard.peakEquity());
     EXPECT_FALSE(guard.isHalted());
+}
+
+TEST(DrawdownGuard, ProfitFirstWithdrawalSpendsProfitBeforePrincipal)
+{
+    // Principal 100, equity 120 (profit 20). Withdrawing the profit must not
+    // shrink the principal: a drop back to 90 reads 10%, while the shift
+    // policy would read 0% because the withdrawn profit became a fresh
+    // loss buffer.
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_profit_first_config());
+    guard.updateEquity(100.0, day);
+    guard.updateEquity(120.0, day);
+    guard.applyExternalFlow(-20.0);
+
+    EXPECT_NEAR(100.0, guard.dailyStartEquity(), 1e-9);
+    EXPECT_NEAR(100.0, guard.peakEquity(), 1e-9);
+
+    guard.updateEquity(100.0, day);
+    EXPECT_NEAR(0.0, guard.dailyDrawdown(), 1e-9);
+
+    guard.updateEquity(90.0, day);
+    EXPECT_NEAR(0.10, guard.dailyDrawdown(), 1e-9);
+    EXPECT_FALSE(guard.isHalted());
+}
+
+TEST(DrawdownGuard, ProfitFirstWithdrawalBeyondProfitReducesPrincipal)
+{
+    // Profit 20, withdraw 30: 20 comes out of profit, 10 out of principal.
+    // Baselines: peak 120 - 30 = 90, daily start 100 - 10 = 90.
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_profit_first_config());
+    guard.updateEquity(100.0, day);
+    guard.updateEquity(120.0, day);
+    guard.applyExternalFlow(-30.0);
+
+    EXPECT_NEAR(90.0, guard.dailyStartEquity(), 1e-9);
+    EXPECT_NEAR(90.0, guard.peakEquity(), 1e-9);
+
+    guard.updateEquity(90.0, day);
+    EXPECT_NEAR(0.0, guard.dailyDrawdown(), 1e-9);
+
+    guard.updateEquity(81.0, day);
+    EXPECT_NEAR(0.10, guard.dailyDrawdown(), 1e-9);
+}
+
+TEST(DrawdownGuard, ProfitFirstWithdrawalUnderWaterReducesPrincipalInFull)
+{
+    // No profit to spend: the full withdrawal leaves the principal base and
+    // the same absolute loss now reads larger against the remaining capital.
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_profit_first_config());
+    guard.updateEquity(100.0, day);
+    guard.updateEquity(90.0, day); // 10% daily drawdown
+    guard.applyExternalFlow(-10.0);
+
+    EXPECT_NEAR(90.0, guard.dailyStartEquity(), 1e-9);
+    EXPECT_NEAR(90.0, guard.peakEquity(), 1e-9);
+
+    guard.updateEquity(80.0, day);
+    EXPECT_NEAR(10.0 / 90.0, guard.dailyDrawdown(), 1e-9);
+}
+
+TEST(DrawdownGuard, ProfitFirstDepositStillAddsPrincipal)
+{
+    // A deposit is capital, not profit: both baselines rise by the flow.
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_profit_first_config());
+    guard.updateEquity(100.0, day);
+    guard.applyExternalFlow(50.0);
+    guard.updateEquity(150.0, day);
+
+    EXPECT_NEAR(150.0, guard.dailyStartEquity(), 1e-9);
+    EXPECT_NEAR(150.0, guard.peakEquity(), 1e-9);
+    EXPECT_NEAR(0.0, guard.dailyDrawdown(), 1e-9);
+
+    guard.updateEquity(120.0, day);
+    EXPECT_NEAR(30.0 / 150.0, guard.dailyDrawdown(), 1e-9);
+}
+
+TEST(DrawdownGuard, ShiftPolicyRemainsTheDefault)
+{
+    // Backward compatibility: the historical policy still shrinks the
+    // principal base by the full withdrawal.
+    const auto day = utcDayNumber();
+
+    DrawdownGuard guard(make_config(0.20, 0.40));
+    guard.updateEquity(100.0, day);
+    guard.updateEquity(120.0, day);
+    guard.applyExternalFlow(-20.0);
+
+    EXPECT_NEAR(80.0, guard.dailyStartEquity(), 1e-9);
+    EXPECT_NEAR(100.0, guard.peakEquity(), 1e-9);
+
+    // The withdrawn profit is reborn as a loss buffer: equity 90 against the
+    // 80 base still reads as no drawdown (the profit can be lost twice).
+    guard.updateEquity(90.0, day);
+    EXPECT_NEAR(0.0, guard.dailyDrawdown(), 1e-9);
+
+    guard.updateEquity(70.0, day);
+    EXPECT_NEAR(10.0 / 80.0, guard.dailyDrawdown(), 1e-9);
 }
 
 TEST(DrawdownGuard, GetBaselinesExposePersistableValues)

@@ -155,7 +155,48 @@ void DrawdownGuard::applyExternalFlow(double flow)
 
     std::unique_lock<std::shared_mutex> write_lock(m_mutex);
 
-    // Shift the baselines, never the equity. Floor at zero: a withdrawal
+    // Profit-first withdrawals: the day's profit is a buffer and is spent
+    // before any principal leaves the drawdown base:
+    //   1. profit = max(0, current equity - daily start). m_currentEquity is
+    //      the last snapshot BEFORE the transfer (see the caller contract in
+    //      CfdTransfers.hpp), so this is the pre-withdrawal profit.
+    //   2. Only the withdrawal amount above that profit reduces the daily
+    //      start (the principal). A withdrawal made while under water has no
+    //      profit to consume, so it reduces principal by the full amount and
+    //      the ratio worsens against the remaining capital, as it should.
+    //   3. The peak always drops by the full withdrawal: that equity left the
+    //      account, so the high-water mark of the remaining account is lower.
+    //   4. Both are floored at zero; the next snapshot re-arms an emptied
+    //      baseline (same rule as the shift policy).
+    if (DrawdownFlowPolicy::ProfitFirst == m_config.drawdownFlowPolicy
+        && 0.0 > flow)
+    {
+        const double withdrawal = -flow;
+        const double profit = std::max(
+            0.0, m_currentEquity - m_dailyStartEquity);
+        const double principal = std::max(0.0, withdrawal - profit);
+
+        if (m_dailyStartEquity > 0.0)
+        {
+            m_dailyStartEquity =
+                std::max(0.0, m_dailyStartEquity - principal);
+        }
+        if (m_peakEquity > 0.0)
+        {
+            m_peakEquity = std::max(0.0, m_peakEquity - withdrawal);
+        }
+
+        PULSE_LOG_INFO("risk",
+            "External flow {:+.2f} (profit-first: profit {:.2f}, "
+            "principal {:.2f}) applied to drawdown baselines "
+            "(peak {:.2f}, daily start {:.2f})",
+            flow, std::min(withdrawal, profit), principal,
+            m_peakEquity, m_dailyStartEquity);
+        return;
+    }
+
+    // Shift policy (and every deposit, which adds capital either way):
+    // move both baselines, never the equity. Floor at zero: a withdrawal
     // larger than the peak leaves no capital base to measure a percentage
     // against; the next snapshot re-arms the peak.
     if (m_peakEquity > 0.0)

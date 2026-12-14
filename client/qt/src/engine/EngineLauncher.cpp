@@ -399,6 +399,10 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
             << "maxOpenPositions = 20\n"
             << "maxDailyDrawdown = 0.20\n"
             << "maxDrawdown = 0.40\n"
+            // Operator decision 2026-12-14: a profitable withdrawal spends
+            // the day's profit before it shrinks the principal base, so the
+            // withdrawn profit cannot come back as a fresh loss buffer.
+            << "drawdown_flow_policy = \"profit_first\"\n"
             << "max_leverage = 1000\n"
             << "minAvailableAfterStopUsd = 6.0\n"
             // P0 aggregate gate. The operator raised the fraction from 5% to

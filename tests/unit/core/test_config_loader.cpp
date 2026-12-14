@@ -365,6 +365,42 @@ max_hold_seconds = 600
     EXPECT_EQ(600u, risk.stop_loss.max_hold_seconds);
 }
 
+TEST(ConfigLoader, ParseRisk_DrawdownFlowPolicy)
+{
+    TempToml tmp(R"(
+[risk]
+maxPositionNotional = 2000.0
+drawdown_flow_policy = "profit_first"
+)");
+
+    auto result = loadConfigFile(tmp.path());
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    EXPECT_EQ(DrawdownFlowPolicy::ProfitFirst,
+              value(result).risk.drawdownFlowPolicy);
+
+    // Absent key keeps the historical shift behaviour.
+    TempToml defaults(R"(
+[risk]
+maxPositionNotional = 2000.0
+)");
+    auto default_result = loadConfigFile(defaults.path());
+    ASSERT_TRUE(ok(default_result)) << error(default_result).message;
+    EXPECT_EQ(DrawdownFlowPolicy::Shift,
+              value(default_result).risk.drawdownFlowPolicy);
+}
+
+TEST(ConfigLoader, ParseRisk_RejectsUnknownDrawdownFlowPolicy)
+{
+    TempToml tmp(R"(
+[risk]
+maxPositionNotional = 2000.0
+drawdown_flow_policy = "profit-first"
+)");
+
+    auto result = loadConfigFile(tmp.path());
+    ASSERT_FALSE(ok(result));
+}
+
 TEST(ConfigLoader, ParseRisk_WithPerMarketNotionalCaps)
 {
     TempToml tmp(R"(

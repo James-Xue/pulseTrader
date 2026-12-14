@@ -577,6 +577,25 @@ PulseError parseRisk(const toml::value &root, RiskConfig &out)
         findDouble(sec, "maxDailyDrawdown", out.maxDailyDrawdown);
     out.maxDrawdown =
         findDouble(sec, "maxDrawdown", out.maxDrawdown);
+    // Transfer -> baseline policy. The default keeps the historical "shift
+    // both baselines by the full flow" behaviour; "profit_first" makes a
+    // withdrawal consume the day's profit before principal.
+    const auto drawdown_flow_policy =
+        toml::find_or(sec, "drawdown_flow_policy", std::string{ "shift" });
+    if ("shift" == drawdown_flow_policy)
+    {
+        out.drawdownFlowPolicy = DrawdownFlowPolicy::Shift;
+    }
+    else if ("profit_first" == drawdown_flow_policy)
+    {
+        out.drawdownFlowPolicy = DrawdownFlowPolicy::ProfitFirst;
+    }
+    else
+    {
+        return PulseError{ ErrorCode::ConfigParseError,
+                           "risk.drawdown_flow_policy must be 'shift' or "
+                           "'profit_first'" };
+    }
     // Master switch for the engine-side protective exits (see RiskConfig).
     // Absent key keeps the historical behaviour: the supervisor runs.
     out.protectiveExitEnabled =
