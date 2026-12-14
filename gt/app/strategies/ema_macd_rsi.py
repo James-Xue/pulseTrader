@@ -182,8 +182,43 @@ class EmaMacdRsiMember(MemberTrader):
         sign = 1.0 if side == "buy" else -1.0
         pnl_r = (price - entry) * sign / risk0
 
-        if pnl_r >= self.be_r:
+        # The engine tracks the position's true peak excursion (mfe_usd); the
+        # sampled mark can miss a spike between position pushes. Convert it to
+        # R with the position's own multiplier so the breakeven fires even
+        # when the peak was never observed at a poll (2026-12-14: a 0.57R peak
+        # was missed, the 0.5R breakeven never fired, and the trade took the
+        # full structural stop).
+        peak_r = pnl_r
+        mfe_usd = float(position.get("mfe_usd") or 0.0)
+        usd_per_price = (
+            float(position.get("quantity") or 0.0)
+            * float(position.get("quanto_multiplier") or 0.0)
+        )
+        risk_usd = risk0 * usd_per_price
+        if mfe_usd > 0.0 and risk_usd > 0.0:
+            peak_r = max(peak_r, mfe_usd / risk_usd)
+
+        if peak_r >= self.be_r:
             breakeven = entry + sign * self.be_buffer
+            # A stop on/behind the mark is invalid (and would pre-trigger).
+            # When the market already crossed the breakeven level after the
+            # peak, realise the breakeven outcome at market instead of sending
+            # an impossible stop.
+            safe_side = (
+                price > breakeven + 1e-9
+                if sign > 0.0
+                else price < breakeven - 1e-9
+            )
+            if not safe_side:
+                memo["closing"] = True
+                try:
+                    ctx.close_position(pid)
+                    self._last_reason = "breakeven_market"
+                    ctx.log("%s: close %s (breakeven market)", self.name, pid)
+                except Exception as exc:  # noqa: BLE001 - keep the position
+                    memo["closing"] = False
+                    ctx.log("%s: breakeven close failed: %s", self.name, exc)
+                return
             if (breakeven - memo["last_sl"]) * sign > 1e-9:
                 self._modify(pid, breakeven, memo, ctx, "breakeven")
 
