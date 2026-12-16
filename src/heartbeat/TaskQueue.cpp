@@ -40,10 +40,17 @@ void TaskQueue::stop()
         return;
     }
 
-    // 1. Signal the worker to stop
-    m_worker.request_stop();
+    // 1. Signal the worker to stop while holding m_mutex. The worker checks
+    //    stoken.stop_requested() inside the condition_variable predicate under
+    //    the same lock; setting the stop state outside the lock would let the
+    //    worker see false and then go to sleep after our notify (lost wakeup),
+    //    hanging join().
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_worker.request_stop();
+    }
 
-    // 2. Wake the worker if it is blocked on the condition variable
+    // 2. Wake the worker if it is already blocked on the condition variable
     m_cv.notify_one();
 
     // 3. Join the worker thread (blocks until currently-executing task finishes)

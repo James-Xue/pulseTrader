@@ -92,11 +92,17 @@ class TaskQueue
     ///   1. stoken — stop_token for cooperative cancellation
     void workerLoop(std::stop_token stoken);
 
-    std::jthread m_worker;                        ///< Dedicated worker thread.
+    // Data members MUST be declared before m_worker: the worker thread starts
+    // inside m_worker's constructor and immediately touches m_mutex/m_cv/
+    // m_queue in workerLoop(). Declaring the thread first started it against
+    // unconstructed members — undefined behaviour that manifested under load
+    // as hung stops, lost tasks and `std::system_error` (EINVAL) from the cv
+    // (2026-12-16 parallel ctest + stress run).
     std::deque<Task> m_queue;                     ///< Pending tasks.
     mutable std::mutex m_mutex;                   ///< Protects m_queue.
     std::condition_variable m_cv;                 ///< Wakes worker on enqueue.
     std::atomic<bool> m_running{ false };         ///< Worker running state.
+    std::jthread m_worker;                        ///< Dedicated worker thread (last).
 };
 
 } // namespace pulse::heartbeat
