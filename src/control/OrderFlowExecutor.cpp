@@ -1096,20 +1096,35 @@ void OrderFlowExecutor::recordCfdClose(const execution::ExecutionReport &report,
 void OrderFlowExecutor::recordExternalClose(const execution::ExecutionReport &report,
                                             double pnl, MarketType market_type,
                                             double leverage,
-                                            double quanto_multiplier)
+                                            double quanto_multiplier,
+                                            bool price_estimated)
 {
     auto log_app = logging::Logger::get("app");
 
-    // exit price is a best-effort estimate from the last known mark — flag
-    // it so consumers never mistake it for an exchange-confirmed fill.
-    log_app->info("EXTERNAL close recorded (exit price ~estimate): id={} "
-                  "{} {} {:.6f} @ ~{:.2f} pnl={:.4f}",
-                  report.order_id,
-                  report.symbol,
-                  (Side::Buy == report.side) ? "BUY" : "SELL",
-                  report.filled_qty,
-                  report.avg_fill_price,
-                  pnl);
+    // A last-mark fallback must never be mistaken for a venue-confirmed fill;
+    // a positions/history (or paper venue) fill is logged as the venue's own.
+    if (price_estimated)
+    {
+        log_app->info("EXTERNAL close recorded (exit price ~estimate): id={} "
+                      "{} {} {:.6f} @ ~{:.2f} pnl={:.4f}",
+                      report.order_id,
+                      report.symbol,
+                      (Side::Buy == report.side) ? "BUY" : "SELL",
+                      report.filled_qty,
+                      report.avg_fill_price,
+                      pnl);
+    }
+    else
+    {
+        log_app->info("EXTERNAL close recorded (venue fill): id={} "
+                      "{} {} {:.6f} @ {:.2f} pnl={:.4f}",
+                      report.order_id,
+                      report.symbol,
+                      (Side::Buy == report.side) ? "BUY" : "SELL",
+                      report.filled_qty,
+                      report.avg_fill_price,
+                      pnl);
+    }
 
     execution::IOrderTracker *tracker = nullptr;
     if (MarketType::Cfd == market_type)

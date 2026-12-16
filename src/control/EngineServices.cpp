@@ -11,6 +11,7 @@
 #include "ai/ParamBounds.hpp"
 #include "core/snapshot_types.hpp"
 #include "core/types.hpp"
+#include "execution/CfdPositionHistory.hpp"
 #include "execution/ExecutionReport.hpp"
 #include "execution/ExchangeStopPlan.hpp"
 #include "execution/OrderExecutor.hpp"
@@ -30,9 +31,12 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <map>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -452,7 +456,124 @@ nlohmann::json spotBalances(
     return out;
 }
 
+/// Extract a CLOSED venue row from a positions/history reply.
+///
+/// `primary_id` is the ticket used for the request (or the stored exchange
+/// id); `fallback_id` is the other id the row may carry (a position-record id
+/// on older imports). Only closed rows with a positive close price are usable
+/// as a fill — open/partial rows fall back to the caller's mark estimate.
+std::optional<execution::CfdPositionHistoryRow> closedCfdRowFromHistory(
+        const nlohmann::json &history, const std::string &primary_id,
+        const std::string &fallback_id)
+{
+    auto row = execution::findCfdPositionHistoryRow(history, primary_id);
+    if (!row.has_value() && !fallback_id.empty() && fallback_id != primary_id)
+    {
+        row = execution::findCfdPositionHistoryRow(history, fallback_id);
+    }
+    if (!row.has_value() || !row->closed || row->price_close <= 0.0)
+    {
+        return std::nullopt;
+    }
+    return row;
+}
+
+/// Run a cleanup callback on scope exit (in-flight close mark, etc.).
+class ScopeExit
+{
+  public:
+    explicit ScopeExit(std::function<void()> fn)
+        : m_fn{ std::move(fn) }
+    {
+    }
+    ~ScopeExit()
+    {
+        if (m_fn)
+        {
+            m_fn();
+        }
+    }
+    ScopeExit(const ScopeExit &) = delete;
+    ScopeExit &operator=(const ScopeExit &) = delete;
+
+  private:
+    std::function<void()> m_fn;
+};
+
 } // anonymous namespace
+
+bool EngineServices::isPositionCloseInFlight(
+    const std::string &position_id) const
+{
+    std::lock_guard lock(m_closingPositionsMutex);
+    return m_closingPositions.contains(position_id);
+}
+
+void EngineServices::setPositionCloseInFlight(const std::string &position_id,
+                                              bool in_flight)
+{
+    std::lock_guard lock(m_closingPositionsMutex);
+    if (in_flight)
+    {
+        m_closingPositions.insert(position_id);
+    }
+    else
+    {
+        m_closingPositions.erase(position_id);
+    }
+}
+
+bool EngineServices::hasBookedCfdEntry(const std::string &symbol,
+                                       const std::string &ref,
+                                       const std::string &ticket,
+                                       const std::string &client_order_id) const
+{
+#ifdef PULSE_ENABLE_SQLITE
+    if (nullptr == m_tradeRecorder)
+    {
+        return false;
+    }
+    const auto trades = m_tradeRecorder->getTrades(symbol);
+    if (!ok(trades))
+    {
+        return false;
+    }
+    for (const auto &row : value(trades))
+    {
+        if ("filled" != row.final_status || "cfd" != row.market_type)
+        {
+            continue;
+        }
+        if (row.order_id.starts_with("close_")
+            || row.order_id.starts_with("ext_close_")
+            || row.order_id.starts_with("paper_exit_"))
+        {
+            continue;
+        }
+        if (!row.exchange_position_id.empty()
+            && (row.exchange_position_id == ref
+                || row.exchange_position_id == ticket))
+        {
+            return true;
+        }
+        if (!ticket.empty() && row.order_id == ticket)
+        {
+            return true;
+        }
+        if (!client_order_id.empty()
+            && row.client_order_id == client_order_id)
+        {
+            return true;
+        }
+    }
+#else
+    (void)symbol;
+    (void)ref;
+    (void)ticket;
+    (void)client_order_id;
+#endif
+    return false;
+}
 
 double EngineServices::spotPriceUsdt(const std::string &currency)
 {
@@ -2333,11 +2454,21 @@ EngineServices::closePosition(const nlohmann::json &params)
                       "by id)" };
         }
         const double close_qty = params.value("quantity", pos.quantity);
+        // A concurrent ~10 s sync must not ghost-prune this position while
+        // the close POST and its positions/history fill lookup are in flight
+        // (the venue position disappears from the open list immediately after
+        // the close; pruning + close_position would both record an exit and
+        // double-book the PnL). Cleared on every exit path via ScopeExit.
+        setPositionCloseInFlight(position_id, true);
+        ScopeExit clear_close_in_flight(
+            [this, position_id]()
+            { setPositionCloseInFlight(position_id, false); });
         // Paper mode: the venue is the exchange. It performs the ledger close
         // and returns the fill price; no REST call and no business-error body.
         double venue_exit_price = 0.0;
         double venue_realized = 0.0;
         double venue_fee = 0.0;
+        std::optional<execution::CfdPositionHistoryRow> venue_fill;
         if (nullptr != m_paperVenue)
         {
             const auto venue_close = m_paperVenue->closeCfdPosition(
@@ -2403,21 +2534,103 @@ EngineServices::closePosition(const nlohmann::json &params)
                                    "CFD close rejected for " + position_id + ": "
                                        + business_error->message };
             }
+
+            // The close POST does not echo a fill price. Read the venue's
+            // actual close fill from positions/history; otherwise the last
+            // known mark was persisted as an estimate (2026-12-15: 64/69
+            // matched live closes differed from Gate's close_price). Retry a
+            // few times because the history endpoint can lag the close call.
+            // Partial closes keep the mark fallback: the history row stays
+            // open until the position is fully closed.
+            if (2 == close_type)
+            {
+                for (int attempt = 0; attempt < 3 && !venue_fill.has_value();
+                     ++attempt)
+                {
+                    if (attempt > 0)
+                    {
+                        std::this_thread::sleep_for(
+                            std::chrono::milliseconds{ 150 });
+                    }
+                    std::lock_guard lock(m_restMutex);
+                    const auto history =
+                        m_cfdRest->getCfdPositionHistory(pos.symbol);
+                    if (!ok(history))
+                    {
+                        PULSE_LOG_WARN("app",
+                            "close_position: CFD position history query failed "
+                            "({}/3): {}", attempt + 1,
+                            error(history).message);
+                        continue;
+                    }
+                    venue_fill = closedCfdRowFromHistory(
+                        value(history), close_id, exchange_pid);
+                }
+                if (venue_fill.has_value())
+                {
+                    venue_exit_price = venue_fill->price_close;
+                    // Engine-opened fills already booked the one-time
+                    // commission on their entry row. A position without an
+                    // entry row (synced / manual app open) must carry the
+                    // venue's fee on the exit row or its net PnL overstates.
+                    if (!hasBookedCfdEntry(pos.symbol, exchange_pid, close_id,
+                                           pos.strategy_id))
+                    {
+                        venue_fee = venue_fill->fee;
+                    }
+                }
+            }
         }
-        // Local bookkeeping. Paper uses the venue's fill; live falls back to
-        // the latest known price (best effort).
+        // Local bookkeeping. Paper uses the venue's fill; live uses the
+        // positions/history fill when available, falling back to the latest
+        // known mark only when the venue history cannot be read.
         const double exit_price = (venue_exit_price > 0.0)
             ? venue_exit_price
             : (pos.current_price > 0.0 ? pos.current_price : pos.entry_price);
+        if (nullptr == m_paperVenue && venue_exit_price <= 0.0)
+        {
+            PULSE_LOG_WARN("app",
+                "close_position: no venue close fill for {} (ticket {}); "
+                "recording mark estimate {:.2f}",
+                pos.position_id, exchange_pid, exit_price);
+        }
         double mfe_usd = 0.0;
         double mae_usd = 0.0;
         const auto pnl = m_positionMgr.closePosition(
             position_id, close_qty, exit_price, &mfe_usd, &mae_usd);
+        if (!pnl.has_value())
+        {
+            // The local position disappeared before bookkeeping (e.g. a
+            // concurrent close/ghost path already recorded the exit). Never
+            // synthesize a second exit row for the same fill.
+            PULSE_LOG_WARN("app",
+                "close_position: {} vanished from the local book before close "
+                "bookkeeping; skipping duplicate exit record",
+                position_id);
+            return PulseError{ ErrorCode::ControlInvalidRequest,
+                               "close_position: position " + position_id
+                                   + " is no longer open" };
+        }
         // Paper: the venue's realized number wins; the mirrored book may have
-        // drifted (imported entry price, netting). Live keeps the PM number.
-        const double realized = (nullptr != m_paperVenue)
+        // drifted (imported entry price, netting). Live keeps the PM number
+        // computed from the venue exit price (handles partial closes without
+        // re-booking the position lifetime's aggregate venue PnL).
+        double realized = (nullptr != m_paperVenue)
             ? venue_realized
-            : (pnl.has_value() ? pnl.value() : 0.0);
+            : pnl.value();
+        if (nullptr == m_paperVenue && venue_fill.has_value()
+            && close_qty >= pos.quantity - 1e-9
+            && std::abs(venue_fill->closed_pnl - realized) > 1e-4)
+        {
+            PULSE_LOG_WARN("app",
+                "close_position: venue PnL {:.4f} != engine PnL {:.4f} for "
+                "{}; recording engine value",
+                venue_fill->closed_pnl, realized, pos.position_id);
+        }
+        const Timestamp fill_time =
+            (venue_fill.has_value() && venue_fill->time_close_ms > 0)
+                ? execution::cfdTimestampFromMs(venue_fill->time_close_ms)
+                : now();
 
         // Synthesize a terminal fill report for the close side and route it
         // through the shared record pipeline (completed reports, drawdown
@@ -2442,8 +2655,8 @@ EngineServices::closePosition(const nlohmann::json &params)
         report.slippage_bps        = 0.0;
         report.fees                = venue_fee; // 0 on the live path (venue_fee stays 0)
         report.latency             = std::chrono::milliseconds{ 0 };
-        report.submit_time         = now();
-        report.fill_time           = now();
+        report.submit_time         = fill_time;
+        report.fill_time           = fill_time;
         report.final_status        = OrderStatus::Filled;
         report.exchange_position_id = exchange_pid;
         report.mfe_usd = mfe_usd;
@@ -3582,6 +3795,12 @@ int EngineServices::pruneGhostPositions(
         {
             continue;
         }
+        if (isPositionCloseInFlight(pos.position_id))
+        {
+            // close_position is mid-flight (close POST or venue-fill lookup);
+            // it owns the exit bookkeeping for this position.
+            continue;
+        }
         if (pos.exchange_position_id.empty())
         {
             // No exchange id to compare — leave it to the restart sync.
@@ -3653,17 +3872,75 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
     // liquidation fired without the engine ever seeing the order. Trace the
     // close side through the shared record pipeline (recentReports /
     // trades.db / drawdown guard / execution.log) so the audit trail is
-    // complete. The exit price is a best-effort estimate from the last known
-    // mark (falling back to entry → realized 0, keeping the ledger clean) —
-    // order_id carries the "ext_" marker and the log flags the estimate so
-    // consumers can reconcile via API.
-    const double exit_price = pos.current_price > 0.0
-                                  ? pos.current_price : pos.entry_price;
+    // complete. The live venue's positions/history row supplies the actual
+    // close_price / closed_pnl / time_close; the last known mark is only a
+    // fallback when the history cannot be read.
+    std::optional<execution::CfdPositionHistoryRow> venue_fill;
+    if (MarketType::Cfd == pos.market_type && nullptr == m_paperVenue
+        && nullptr != m_cfdRest)
+    {
+        std::lock_guard lock(m_restMutex);
+        if (const auto history = m_cfdRest->getCfdPositionHistory(pos.symbol);
+            ok(history))
+        {
+            venue_fill = closedCfdRowFromHistory(
+                value(history), pos.exchange_position_id, {});
+            if (!venue_fill.has_value())
+            {
+                // Older rows stored the position-record id instead of the
+                // opening ticket; resolve it from the recent order history
+                // the same way close_position does.
+                if (const auto orders =
+                        m_cfdRest->getCfdOrderHistory(pos.symbol);
+                    ok(orders))
+                {
+                    const auto open_ms = std::chrono::duration_cast<
+                        std::chrono::milliseconds>(
+                        pos.open_time.time_since_epoch()).count();
+                    const auto ticket = resolveCfdOpeningTicket(
+                        value(orders), pos.symbol,
+                        (Side::Buy == pos.side) ? "buy" : "sell",
+                        pos.quantity, open_ms);
+                    if (!ticket.empty())
+                    {
+                        venue_fill = closedCfdRowFromHistory(
+                            value(history), ticket, {});
+                    }
+                }
+            }
+        }
+        else
+        {
+            PULSE_LOG_WARN("app",
+                "Position sync: CFD position history query failed for {}: {}",
+                pos.position_id, error(history).message);
+        }
+    }
+    const bool exit_estimated = !venue_fill.has_value();
+    const double exit_price =
+        (venue_fill.has_value() && venue_fill->price_close > 0.0)
+            ? venue_fill->price_close
+            : (pos.current_price > 0.0 ? pos.current_price : pos.entry_price);
     double mfe_usd = 0.0;
     double mae_usd = 0.0;
     const auto pnl = m_positionMgr.closePosition(
         pos.position_id, pos.quantity, exit_price, &mfe_usd, &mae_usd);
-    const double realized = pnl.has_value() ? pnl.value() : 0.0;
+    // Use the engine's per-position PnL at the venue exit price: it already
+    // reflects any prior partial closes, whereas the venue row's closed_pnl
+    // may cover the position's whole lifetime.
+    double realized = pnl.has_value() ? pnl.value() : 0.0;
+    if (venue_fill.has_value()
+        && std::abs(venue_fill->closed_pnl - realized) > 1e-4)
+    {
+        PULSE_LOG_WARN("app",
+            "Position sync: venue PnL {:.4f} != engine PnL {:.4f} for {}; "
+            "recording engine value",
+            venue_fill->closed_pnl, realized, pos.position_id);
+    }
+    const Timestamp fill_time =
+        (venue_fill.has_value() && venue_fill->time_close_ms > 0)
+            ? execution::cfdTimestampFromMs(venue_fill->time_close_ms)
+            : now();
 
     execution::ExecutionReport report;
     const std::string ref = pos.exchange_position_id.empty()
@@ -3681,20 +3958,366 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
     report.slippage_bps      = 0.0;
     report.mfe_usd           = mfe_usd;
     report.mae_usd           = mae_usd;
+    // Exit fee is booked on the entry row for engine-opened positions; a
+    // synced/manual position has no entry row, so the exit row carries the
+    // venue's one-time commission or its net PnL would overstate.
     report.fees              = 0.0;
+    if (venue_fill.has_value()
+        && !hasBookedCfdEntry(pos.symbol, pos.exchange_position_id,
+                              venue_fill->position_id, pos.strategy_id))
+    {
+        report.fees = venue_fill->fee;
+    }
     report.latency           = std::chrono::milliseconds{ 0 };
-    report.submit_time       = now();
-    report.fill_time         = now();
+    report.submit_time       = fill_time;
+    report.fill_time         = fill_time;
     report.final_status      = OrderStatus::Filled;
     report.exchange_position_id = pos.exchange_position_id;
     m_orderFlow.recordExternalClose(report, realized, pos.market_type,
-                                    pos.leverage, pos.quanto_multiplier);
+                                    pos.leverage, pos.quanto_multiplier,
+                                    exit_estimated);
 
     PULSE_LOG_INFO("app",
         "Position sync: pruned ghost {} (absent from exchange; "
-        "external close traced, exit ~{:.2f}, pnl {:.4f})",
-        pos.position_id, exit_price, realized);
+        "external close traced, exit {}{:.2f}, pnl {:.4f})",
+        pos.position_id, exit_estimated ? "~estimate " : "venue ",
+        exit_price, realized);
     return 1;
+}
+
+bool EngineServices::reconcileOfflineCfdCloses()
+{
+#ifdef PULSE_ENABLE_SQLITE
+    if (nullptr == m_tradeRecorder || nullptr == m_cfdRest
+        || nullptr != m_paperVenue)
+    {
+        return true;
+    }
+    const auto all_trades = m_tradeRecorder->getTrades();
+    if (!ok(all_trades))
+    {
+        PULSE_LOG_WARN("app",
+            "Offline CFD reconcile: trade query failed: {}",
+            error(all_trades).message);
+        return false;
+    }
+
+    const auto is_exit_order = [](const std::string &order_id)
+    {
+        return order_id.starts_with("close_")
+               || order_id.starts_with("ext_close_")
+               || order_id.starts_with("paper_exit_");
+    };
+    const auto exit_ref = [](const trade_recorder::TradeRecord &row)
+    {
+        if (!row.exchange_position_id.empty())
+        {
+            return row.exchange_position_id;
+        }
+        if (row.order_id.starts_with("ext_close_"))
+        {
+            return row.order_id.substr(std::string("ext_close_").size());
+        }
+        if (row.order_id.starts_with("close_"))
+        {
+            return row.order_id.substr(std::string("close_").size());
+        }
+        return std::string{};
+    };
+
+    struct ExitInfo
+    {
+        double qty{ 0.0 };
+        double pnl{ 0.0 };
+    };
+    std::map<std::string, ExitInfo> exited_by_id;
+    std::vector<trade_recorder::TradeRecord> exit_rows;
+    std::set<std::string> exit_order_ids;
+    for (const auto &row : value(all_trades))
+    {
+        if ("filled" != row.final_status || !is_exit_order(row.order_id))
+        {
+            continue;
+        }
+        exit_rows.push_back(row);
+        exit_order_ids.insert(row.order_id);
+        const std::string ref = exit_ref(row);
+        if (!ref.empty())
+        {
+            auto &info = exited_by_id[ref];
+            info.qty += row.filled_qty;
+            info.pnl += row.pnl;
+        }
+    }
+
+    std::set<std::string> live_tickets;
+    std::set<std::string> live_client_ids;
+    for (const auto &pos : m_positionMgr.getAllPositions())
+    {
+        if (!pos.exchange_position_id.empty())
+        {
+            live_tickets.insert(pos.exchange_position_id);
+        }
+        if (!pos.strategy_id.empty())
+        {
+            live_client_ids.insert(pos.strategy_id);
+        }
+    }
+
+    struct PendingEntry
+    {
+        trade_recorder::TradeRecord entry;
+        double remaining_qty{ 0.0 };
+    };
+    std::map<std::string, std::vector<PendingEntry>> pending;
+    for (const auto &row : value(all_trades))
+    {
+        if ("filled" != row.final_status || "cfd" != row.market_type)
+        {
+            continue;
+        }
+        if (is_exit_order(row.order_id) || 0.0 != row.pnl
+            || row.filled_qty <= 0.0 || row.exchange_position_id.empty())
+        {
+            continue;
+        }
+        double exited = 0.0;
+        for (const std::string &id :
+             { row.exchange_position_id, row.order_id })
+        {
+            const auto it = exited_by_id.find(id);
+            if (it != exited_by_id.end())
+            {
+                exited = std::max(exited, it->second.qty);
+            }
+        }
+        if (exited >= row.filled_qty - 1e-9)
+        {
+            continue; // already fully exited
+        }
+        if (live_tickets.contains(row.exchange_position_id)
+            || live_tickets.contains(row.order_id)
+            || (!row.client_order_id.empty()
+                && live_client_ids.contains(row.client_order_id)))
+        {
+            continue; // still held (the sync just restored it)
+        }
+        pending[row.symbol].push_back(
+            PendingEntry{ row, row.filled_qty - exited });
+    }
+    if (pending.empty())
+    {
+        return true;
+    }
+
+    const auto list_size = [](const nlohmann::json &reply) -> std::size_t
+    {
+        const auto data = reply.find("data");
+        if (data == reply.end() || !data->is_object())
+        {
+            return 0;
+        }
+        const auto list = data->find("list");
+        return (list != data->end() && list->is_array())
+                   ? list->size()
+                   : 0;
+    };
+
+    // True when an existing exit row already records this venue fill under a
+    // different id scheme (e.g. the entry kept the opening ticket while the
+    // close row keyed on the venue position-record id).
+    const auto exit_already_covers =
+        [&](const trade_recorder::TradeRecord &entry,
+            const execution::CfdPositionHistoryRow &fill)
+    {
+        const std::string close_side = ("buy" == entry.side) ? "sell" : "buy";
+        for (const auto &row : exit_rows)
+        {
+            if (row.symbol != entry.symbol || row.side != close_side)
+            {
+                continue;
+            }
+            const std::string id = exit_ref(row);
+            if (!id.empty()
+                && (id == entry.exchange_position_id || id == entry.order_id
+                    || id == fill.position_id))
+            {
+                return true;
+            }
+            const bool price_match =
+                std::abs(row.avg_fill_price - fill.price_close) <= 0.005;
+            const bool pnl_match =
+                std::abs(row.pnl - fill.closed_pnl) <= 0.005;
+            const bool time_match =
+                std::abs(row.timestamp_ns / 1'000'000LL
+                         - fill.time_close_ms) <= 5000;
+            if (price_match && pnl_match && time_match)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    bool complete = true;
+    std::unordered_set<std::string> used_history_ids;
+    std::set<std::string> processed_refs;
+    for (const auto &[symbol, entries] : pending)
+    {
+        // Newest 5 pages (50 rows) of closed positions cover the downtime
+        // window; the page size is 10 regardless of `limit`.
+        std::vector<nlohmann::json> pages;
+        for (int page = 1; page <= 5; ++page)
+        {
+            std::lock_guard lock(m_restMutex);
+            const auto history =
+                m_cfdRest->getCfdPositionHistory(symbol, page, 50);
+            if (!ok(history))
+            {
+                PULSE_LOG_WARN("app",
+                    "Offline CFD reconcile: position history query failed "
+                    "for {} (page {}): {}",
+                    symbol, page, error(history).message);
+                complete = false;
+                break;
+            }
+            pages.push_back(value(history));
+            if (list_size(pages.back()) < 10)
+            {
+                break;
+            }
+        }
+        if (pages.empty())
+        {
+            continue;
+        }
+
+        for (const auto &pending_entry : entries)
+        {
+            const auto &entry = pending_entry.entry;
+            const double remaining = pending_entry.remaining_qty;
+            const std::string ref = entry.exchange_position_id;
+            if (!processed_refs.insert(ref).second)
+            {
+                continue;
+            }
+
+            std::optional<execution::CfdPositionHistoryRow> fill;
+            for (const auto &page : pages)
+            {
+                fill = execution::findCfdPositionHistoryRow(page, ref);
+                if (!fill.has_value() && entry.order_id != ref)
+                {
+                    fill = execution::findCfdPositionHistoryRow(
+                        page, entry.order_id);
+                }
+                if (fill.has_value())
+                {
+                    break;
+                }
+            }
+            if (!fill.has_value())
+            {
+                // Older entry rows stored a position-record id instead of the
+                // opening ticket (or the tracked id was internal). Match on
+                // symbol/side/volume; the 120 s lookback covers the venue's
+                // accepted fill-registration lag. Each history row can be
+                // consumed at most once per pass.
+                const auto anchor_ms = entry.timestamp_ns / 1'000'000LL;
+                const Side entry_side =
+                    ("buy" == entry.side) ? Side::Buy : Side::Sell;
+                for (const auto &page : pages)
+                {
+                    fill = execution::findCfdPositionHistoryByKey(
+                        page, symbol, entry_side, entry.filled_qty, anchor_ms,
+                        /*before_slack_s=*/120, /*after_slack_s=*/120,
+                        &used_history_ids);
+                    if (fill.has_value())
+                    {
+                        break;
+                    }
+                }
+            }
+            if (!fill.has_value())
+            {
+                continue;
+            }
+            if (!used_history_ids.insert(fill->position_id).second)
+            {
+                continue; // another entry already consumed this venue fill
+            }
+            if (!fill->closed || fill->price_close <= 0.0
+                || fill->time_close_ms <= 0)
+            {
+                continue;
+            }
+            const bool full_remaining = remaining >= entry.filled_qty - 1e-9;
+            if (full_remaining && exit_already_covers(entry, *fill))
+            {
+                continue;
+            }
+
+            // Full close: the venue's closed_pnl is exact. Partial remainder
+            // (an earlier partial exit is already booked): derive this leg's
+            // PnL from the venue exit price and remaining quantity instead of
+            // trusting a position-lifetime aggregate.
+            double pnl = fill->closed_pnl;
+            if (!full_remaining)
+            {
+                const double sign = ("buy" == entry.side) ? 1.0 : -1.0;
+                const double quanto =
+                    entry.quanto_multiplier > 0.0
+                        ? entry.quanto_multiplier
+                        : 1.0;
+                pnl = (fill->price_close - entry.avg_fill_price) * sign
+                      * remaining * quanto;
+            }
+
+            std::string exit_oid = "ext_close_" + ref;
+            for (int suffix = 1; exit_order_ids.contains(exit_oid); ++suffix)
+            {
+                exit_oid = "ext_close_" + ref + "_" + std::to_string(suffix);
+            }
+            exit_order_ids.insert(exit_oid);
+
+            // Synthesize the close row from the venue's actual fill. Keep the
+            // entry's exchange_position_id as both the row id and venue link
+            // so the history view pairs the two legs (older rows carry a
+            // record id rather than the opening ticket).
+            execution::ExecutionReport report;
+            report.order_id = exit_oid;
+            report.client_order_id = exit_oid;
+            report.symbol = entry.symbol;
+            report.side = ("buy" == entry.side) ? Side::Sell : Side::Buy;
+            report.type = OrderType::Market;
+            report.requested_qty = remaining;
+            report.filled_qty = remaining;
+            report.avg_fill_price = fill->price_close;
+            report.submit_mid_price = fill->price_close;
+            report.slippage_bps = 0.0;
+            report.fees = 0.0;
+            report.latency = std::chrono::milliseconds{ 0 };
+            const Timestamp fill_time =
+                execution::cfdTimestampFromMs(fill->time_close_ms);
+            report.submit_time = fill_time;
+            report.fill_time = fill_time;
+            report.final_status = OrderStatus::Filled;
+            report.exchange_position_id = ref;
+            m_orderFlow.recordExternalClose(
+                report, pnl, MarketType::Cfd,
+                entry.leverage > 0.0 ? entry.leverage : 1.0,
+                entry.quanto_multiplier,
+                /*price_estimated=*/false);
+            PULSE_LOG_INFO("app",
+                "Offline CFD reconcile: recorded venue close for {} "
+                "(entry {}, qty {:.2f}) @ {:.2f} pnl {:.4f}",
+                ref, entry.order_id, remaining, fill->price_close, pnl);
+        }
+    }
+    return complete;
+#else
+    return true;
+#endif
 }
 
 int EngineServices::pruneGhostFuturesByContract(
@@ -3780,6 +4403,22 @@ nlohmann::json EngineServices::syncPositions()
             }
             (void)m_tradeRecorder->setExchangePositionId(
                 pos.strategy_id, pos.exchange_position_id);
+        }
+
+        // Startup pass: repair CFD entries whose position closed while the
+        // engine was down (the venue no longer lists it, so prune cannot trace
+        // it). A transient REST failure leaves the pass unclaimed so the next
+        // ~10 s sync retries; once complete it is not repeated this process.
+        if (nullptr == m_paperVenue && nullptr != m_cfdRest
+            && !m_cfdOfflineReconcileDone.load()
+            && !m_cfdOfflineReconcileBusy.exchange(true))
+        {
+            ScopeExit release_busy(
+                [this]() { m_cfdOfflineReconcileBusy.store(false); });
+            if (reconcileOfflineCfdCloses())
+            {
+                m_cfdOfflineReconcileDone.store(true);
+            }
         }
     }
 #endif
@@ -3920,7 +4559,8 @@ void EngineServices::tickPaperVenue(std::int64_t now_ms)
 
         m_orderFlow.recordExternalClose(report, event.realized_pnl,
                                         event.market_type, event.leverage,
-                                        event.quanto);
+                                        event.quanto,
+                                        /*price_estimated=*/false);
 
         PULSE_LOG_INFO("control",
                        "paper exit {} lots={:.2f} @ {:.2f} pnl={:.2f} "

@@ -213,3 +213,32 @@ target_link_libraries(test_control_manual_hedge
 )
 include(GoogleTest)
 gtest_discover_tests(test_control_manual_hedge)
+
+# Live CFD close/ghost reconciliation against a loopback Gate HTTP mock.
+# Needs SQLite to assert the persisted trades.db row.
+if(PULSE_ENABLE_SQLITE)
+    add_executable(test_control_cfd_close
+        test_cfd_close_reconcile.cpp
+    )
+    target_link_libraries(test_control_cfd_close
+        PRIVATE
+            pulse::control
+            pulse::risk
+            pulse::execution
+            pulse::exchange
+            pulse::core
+            pulse::logging
+            pulse::trade_recorder
+            GTest::gtest_main
+    )
+    target_compile_definitions(test_control_cfd_close
+        PRIVATE PULSE_ENABLE_SQLITE=1
+    )
+    target_include_directories(test_control_cfd_close
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/tests
+            ${PULSE_ASIO_INCLUDE_DIR}
+    )
+    include(GoogleTest)
+    gtest_discover_tests(test_control_cfd_close)
+endif()

@@ -1,0 +1,688 @@
+// test_cfd_close_reconcile.cpp — live CFD close/ghost fills from Gate history
+//
+// Before this fix, EngineServices recorded live CFD closes at the last mark
+// (pos.current_price) because the close POST echoes no fill price. Tests here
+// drive the real GateRestClient against a loopback HTTP mock serving
+// /api/v4/tradfi/positions/history, and assert that trades.db receives the
+// venue's close_price / closed_pnl / time_close — with the mark fallback
+// preserved for missing history.
+
+#include "control/EngineServices.hpp"
+#include "control/OrderFlowExecutor.hpp"
+#include "exchange/GateRestClient.hpp"
+#include "execution/CfdPositionHistory.hpp"
+#include "execution/OrderTracker.hpp"
+#include "risk/DrawdownGuard.hpp"
+#include "risk/OrderRateLimiter.hpp"
+#include "risk/PositionManager.hpp"
+#include "risk/RiskManager.hpp"
+#include "strategy/StrategyManager.hpp"
+#include "strategy/signal/SignalBoard.hpp"
+#include "support/HttpMockServer.hpp"
+#include "trade_recorder/TradeRecorder.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+
+using namespace pulse;
+using namespace pulse::control;
+using namespace pulse::exchange;
+using namespace pulse::risk;
+using namespace pulse::strategy;
+
+namespace
+{
+
+constexpr const char *kTicket = "72057594058116262";
+constexpr const char *kShortEntry = "xau_team:xau_supertrend_1m:000002";
+
+/// A closed row shaped like GET /api/v4/tradfi/positions/history
+/// (the 2026-12-15 09:02 short closed by its TP at 3671.87).
+nlohmann::json closedHistoryRow(std::string ticket = kTicket,
+                                double close_price = 3671.87,
+                                double closed_pnl = 3.14,
+                                std::int64_t time_close = 1797296642)
+{
+    return nlohmann::json{
+        { "position_id", std::strtoll(ticket.c_str(), nullptr, 10) },
+        { "symbol", "XAUUSD" },
+        { "volume", 0.01 },
+        { "price_open", 3675.01 },
+        { "position_dir", "Short" },
+        { "close_price", close_price },
+        { "time_create", "1797296527" },
+        { "time_close", std::to_string(time_close) },
+        { "position_status", "1" },
+        { "realized_pnl_detail",
+          { { "closed_pnl", std::to_string(closed_pnl) },
+            { "fee", "-0.06" } } },
+    };
+}
+
+std::string listBody(const nlohmann::json &list)
+{
+    return nlohmann::json{ { "data", { { "list", list } } } }.dump();
+}
+
+bool endsWith(const std::string &text, const std::string &suffix)
+{
+    return text.size() >= suffix.size()
+           && 0 == text.compare(text.size() - suffix.size(), suffix.size(),
+                                suffix);
+}
+
+} // namespace
+
+class CfdCloseReconcileTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        m_exchangeCfg.apiKey = "test-key";
+        m_exchangeCfg.apiSecret = "test-secret";
+        m_exchangeCfg.restBaseUrl = m_server.baseUrl();
+        m_exchangeCfg.maxRetries = 0;
+        m_exchangeCfg.restTimeoutMs = 3000;
+        // Explicit empty proxy: never inherit an ambient HTTPS_PROXY for
+        // loopback requests.
+        m_exchangeCfg.proxyUrl.clear();
+        m_exchangeCfg.proxyUrlExplicit = true;
+
+        m_restClient = std::make_unique<GateRestClient>(m_exchangeCfg,
+                                                        MarketType::Cfd);
+        m_riskCfg.maxPositionNotional = 20000.0;
+        m_riskCfg.maxSymbolNotional = 20000.0;
+        m_riskCfg.maxPositionNotionalCfd = 20000.0;
+        m_riskCfg.maxOpenPositions = 5;
+
+        m_positionMgr = std::make_unique<PositionManager>(m_riskCfg);
+        m_drawdownGuard = std::make_unique<DrawdownGuard>(m_riskCfg);
+        m_rateLimiter =
+            std::make_unique<OrderRateLimiter>(m_riskCfg.maxOrdersPerSec);
+        m_riskMgr = std::make_unique<RiskManager>(
+            m_riskCfg, *m_positionMgr, *m_drawdownGuard, *m_rateLimiter);
+        m_board = std::make_unique<SignalBoard>(
+            m_strategyCfg.signal_aggregator_threshold);
+        m_cfdTracker = std::make_unique<execution::OrderTracker>(
+            nullptr, *m_restClient, MarketType::Cfd, false);
+
+        auto *test_info = ::testing::UnitTest::GetInstance()->current_test_info();
+        m_dbPath = (std::filesystem::temp_directory_path()
+                    / (std::string("pulse_cfd_close_") + test_info->name()
+                       + ".db"))
+                       .string();
+        cleanupDb();
+        auto recorder = trade_recorder::TradeRecorder::open(m_dbPath);
+        ASSERT_TRUE(ok(recorder)) << error(recorder).message;
+        m_recorder = std::make_unique<trade_recorder::TradeRecorder>(
+            std::move(value(recorder)));
+
+        m_flow = std::make_unique<OrderFlowExecutor>(
+            m_strategyCfg, *m_riskMgr, *m_positionMgr, *m_drawdownGuard,
+            nullptr, nullptr, nullptr,
+            nullptr, nullptr, m_cfdTracker.get(),
+            nullptr, nullptr, m_restMutex, m_recorder.get());
+
+        m_services = std::make_unique<EngineServices>(
+            "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+            nullptr, nullptr, nullptr,
+            nullptr, nullptr, m_restClient.get(),
+            nullptr, nullptr, m_cfdTracker.get(),
+            *m_flow, *m_board, m_restMutex,
+            nullptr, nullptr, nullptr, m_recorder.get(), nullptr, nullptr);
+    }
+
+    void TearDown() override
+    {
+        m_services.reset();
+        m_flow.reset();
+        m_recorder.reset();
+        cleanupDb();
+    }
+
+    void cleanupDb()
+    {
+        std::error_code ec;
+        std::filesystem::remove(m_dbPath, ec);
+        std::filesystem::remove(m_dbPath + "-wal", ec);
+        std::filesystem::remove(m_dbPath + "-shm", ec);
+    }
+
+    /// Open a 0.01-lot XAUUSD short in the engine book with the venue ticket.
+    std::string openShort(double entry, double mark)
+    {
+        const auto opened = m_positionMgr->openPosition(
+            "XAUUSD", Side::Sell, 0.01, entry, kShortEntry, MarketType::Cfd,
+            1000.0, MarginMode::Cross, 100.0, 0.0);
+        EXPECT_TRUE(ok(opened)) << (ok(opened) ? "" : error(opened).message);
+        const std::string code = value(opened);
+        m_positionMgr->setExchangePositionId(code, kTicket);
+        m_positionMgr->updatePrice(code, mark);
+        return code;
+    }
+
+    /// Script the close flow: order-history empty (ticket falls back to the
+    /// exchange id), the close POST succeeds, and positions/history returns
+    /// `history_row` when `has_history` is true.
+    void installCloseMock(const nlohmann::json &history_row,
+                          bool has_history = true)
+    {
+        m_server.setHandler(
+            [history_row, has_history](const pulse::test::HttpMockRequest &req)
+                -> pulse::test::HttpMockResponse
+            {
+                if ("/api/v4/tradfi/orders/history" == req.path)
+                {
+                    return { 200, listBody(nlohmann::json::array()) };
+                }
+                if (endsWith(req.path, "/close") && "POST" == req.method)
+                {
+                    return { 200, R"({"data":{}})" };
+                }
+                if ("/api/v4/tradfi/positions/history" == req.path)
+                {
+                    nlohmann::json list = nlohmann::json::array();
+                    if (has_history)
+                    {
+                        list.push_back(history_row);
+                    }
+                    return { 200, listBody(list) };
+                }
+                return { 404, "{}" };
+            });
+    }
+
+    /// Script ghost-prune sync: the open-positions list is empty (the venue
+    /// position vanished) and positions/history returns `history_row`.
+    void installGhostMock(const nlohmann::json &history_row,
+                          bool has_history = true)
+    {
+        m_server.setHandler(
+            [history_row, has_history](const pulse::test::HttpMockRequest &req)
+                -> pulse::test::HttpMockResponse
+            {
+                if ("/api/v4/tradfi/orders/history" == req.path)
+                {
+                    return { 200, listBody(nlohmann::json::array()) };
+                }
+                if ("/api/v4/tradfi/positions" == req.path)
+                {
+                    return { 200, listBody(nlohmann::json::array()) };
+                }
+                if ("/api/v4/tradfi/positions/history" == req.path)
+                {
+                    nlohmann::json list = nlohmann::json::array();
+                    if (has_history)
+                    {
+                        list.push_back(history_row);
+                    }
+                    return { 200, listBody(list) };
+                }
+                return { 404, "{}" };
+            });
+    }
+
+    trade_recorder::TradeRecord singleTradeRow() const
+    {
+        const auto trades = m_recorder->getTrades("XAUUSD");
+        EXPECT_TRUE(ok(trades));
+        const auto &rows = value(trades);
+        EXPECT_EQ(1u, rows.size());
+        return rows.empty() ? trade_recorder::TradeRecord{} : rows.front();
+    }
+
+    /// Persist an engine-style CFD entry row (fee booked on the entry leg).
+    void recordEntryRow(const std::string &ticket = kTicket,
+                        double entry_price = 3675.01, double qty = 0.01,
+                        const std::string &client_order_id = kShortEntry)
+    {
+        execution::ExecutionReport entry;
+        entry.order_id = ticket;
+        entry.client_order_id = client_order_id;
+        entry.symbol = "XAUUSD";
+        entry.side = Side::Sell;
+        entry.type = OrderType::Market;
+        entry.requested_qty = qty;
+        entry.filled_qty = qty;
+        entry.avg_fill_price = entry_price;
+        entry.fees = 0.06;
+        entry.submit_time = execution::cfdTimestampFromMs(1797296527000LL);
+        entry.fill_time = entry.submit_time;
+        entry.final_status = OrderStatus::Filled;
+        entry.exchange_position_id = ticket;
+        const auto recorded = m_recorder->recordTrade(
+            entry, 0.0, "xau_team:xau_supertrend_1m:000002", MarketType::Cfd,
+            1000.0, 100.0);
+        ASSERT_TRUE(ok(recorded));
+    }
+
+    /// Return all persisted rows for XAUUSD (newest first).
+    std::vector<trade_recorder::TradeRecord> allTradeRows() const
+    {
+        const auto trades = m_recorder->getTrades("XAUUSD");
+        EXPECT_TRUE(ok(trades));
+        return ok(trades) ? value(trades)
+                          : std::vector<trade_recorder::TradeRecord>{};
+    }
+
+    pulse::test::HttpMockServer m_server;
+    ExchangeConfig m_exchangeCfg;
+    PulseConfig m_cfg;
+    RiskConfig m_riskCfg;
+    StrategyConfig m_strategyCfg;
+    StrategyManager m_strategyMgr;
+    std::chrono::steady_clock::time_point m_start =
+        std::chrono::steady_clock::now();
+    std::mutex m_restMutex;
+
+    std::unique_ptr<GateRestClient> m_restClient;
+    std::unique_ptr<PositionManager> m_positionMgr;
+    std::unique_ptr<DrawdownGuard> m_drawdownGuard;
+    std::unique_ptr<OrderRateLimiter> m_rateLimiter;
+    std::unique_ptr<RiskManager> m_riskMgr;
+    std::unique_ptr<SignalBoard> m_board;
+    std::unique_ptr<execution::OrderTracker> m_cfdTracker;
+    std::unique_ptr<trade_recorder::TradeRecorder> m_recorder;
+    std::unique_ptr<OrderFlowExecutor> m_flow;
+    std::unique_ptr<EngineServices> m_services;
+    std::string m_dbPath;
+};
+
+TEST_F(CfdCloseReconcileTest, ClosePositionRecordsVenueFillPrice)
+{
+    installCloseMock(closedHistoryRow());
+    const std::string pos_id = openShort(3675.01, 3672.39);
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+    EXPECT_FALSE(m_positionMgr->getPosition(pos_id).has_value());
+
+    const auto &row = singleTradeRow();
+    EXPECT_EQ(std::string("close_") + kTicket, row.order_id);
+    EXPECT_EQ("buy", row.side);
+    // Venue close_price 3671.87, NOT the last mark 3672.39.
+    EXPECT_DOUBLE_EQ(3671.87, row.avg_fill_price);
+    EXPECT_NEAR(3.14, row.pnl, 1e-6);
+    // No entry row exists in this fixture (manual/synced position), so the
+    // exit row carries the venue's one-time commission.
+    EXPECT_DOUBLE_EQ(0.06, row.fees);
+    EXPECT_EQ(1797296642000000000LL, row.timestamp_ns);
+    EXPECT_EQ(std::string(kTicket), row.exchange_position_id);
+    EXPECT_EQ("filled", row.final_status);
+    EXPECT_EQ("cfd", row.market_type);
+
+    const auto reports = m_cfdTracker->recentReports(1);
+    ASSERT_EQ(1u, reports.size());
+    EXPECT_DOUBLE_EQ(3671.87, reports[0].avg_fill_price);
+    EXPECT_EQ(1797296642000000000LL,
+              std::chrono::duration_cast<std::chrono::nanoseconds>(
+                  reports[0].fill_time.time_since_epoch()).count());
+}
+
+TEST_F(CfdCloseReconcileTest, ClosePositionRetriesUntilHistoryShowsTheFill)
+{
+    // The history endpoint can lag the close call: first reply empty, second
+    // reply carries the row. The retry loop must pick up the venue fill.
+    auto history_calls = std::make_shared<std::atomic<int>>(0);
+    m_server.setHandler(
+        [history_calls](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if (endsWith(req.path, "/close") && "POST" == req.method)
+            {
+                return { 200, R"({"data":{}})" };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                nlohmann::json list = nlohmann::json::array();
+                if (++(*history_calls) >= 2)
+                {
+                    list.push_back(closedHistoryRow());
+                }
+                return { 200, listBody(list) };
+            }
+            return { 404, "{}" };
+        });
+    const std::string pos_id = openShort(3675.01, 3672.39);
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+    EXPECT_GE(history_calls->load(), 2);
+    EXPECT_DOUBLE_EQ(3671.87, singleTradeRow().avg_fill_price);
+    EXPECT_NEAR(3.14, singleTradeRow().pnl, 1e-6);
+    EXPECT_DOUBLE_EQ(0.06, singleTradeRow().fees);
+}
+
+TEST_F(CfdCloseReconcileTest, ClosePositionFallsBackToMarkWhenHistoryMissing)
+{
+    installCloseMock(nlohmann::json{}, /*has_history=*/false);
+    const std::string pos_id = openShort(3675.01, 3672.39);
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+
+    const auto &row = singleTradeRow();
+    EXPECT_DOUBLE_EQ(3672.39, row.avg_fill_price);
+    EXPECT_NEAR(2.62, row.pnl, 1e-9);
+
+    int history_calls = 0;
+    for (const auto &req : m_server.requests())
+    {
+        if ("/api/v4/tradfi/positions/history" == req.path)
+        {
+            ++history_calls;
+        }
+    }
+    EXPECT_EQ(3, history_calls); // bounded retries before the mark fallback
+}
+
+TEST_F(CfdCloseReconcileTest, GhostPruneRecordsVenueFillPrice)
+{
+    installGhostMock(closedHistoryRow());
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.01, 3675.01, 3672.39, MarketType::Cfd,
+        1000.0, MarginMode::Cross, 100.0, 0.0, 0.0,
+        now() - std::chrono::seconds(120), 0.0, 0.0, kTicket);
+
+    const auto summary = m_services->syncPositions();
+    EXPECT_EQ(1, summary.value("pruned", 0));
+    EXPECT_TRUE(m_positionMgr->getAllPositions().empty());
+
+    const auto &row = singleTradeRow();
+    EXPECT_EQ(std::string("ext_close_") + kTicket, row.order_id);
+    EXPECT_EQ("buy", row.side);
+    // Venue close_price 3671.87, NOT the last mark 3672.39.
+    EXPECT_DOUBLE_EQ(3671.87, row.avg_fill_price);
+    EXPECT_NEAR(3.14, row.pnl, 1e-6);
+    // Exit-only row (no entry in trades.db): carries the venue commission.
+    EXPECT_DOUBLE_EQ(0.06, row.fees);
+    EXPECT_EQ(1797296642000000000LL, row.timestamp_ns);
+    EXPECT_EQ(std::string(kTicket), row.exchange_position_id);
+}
+
+TEST_F(CfdCloseReconcileTest, GhostPruneFallsBackToMarkWhenHistoryMissing)
+{
+    installGhostMock(nlohmann::json{}, /*has_history=*/false);
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.01, 3675.01, 3672.39, MarketType::Cfd,
+        1000.0, MarginMode::Cross, 100.0, 0.0, 0.0,
+        now() - std::chrono::seconds(120), 0.0, 0.0, kTicket);
+
+    const auto summary = m_services->syncPositions();
+    EXPECT_EQ(1, summary.value("pruned", 0));
+
+    const auto &row = singleTradeRow();
+    EXPECT_EQ(std::string("ext_close_") + kTicket, row.order_id);
+    EXPECT_DOUBLE_EQ(3672.39, row.avg_fill_price);
+    EXPECT_NEAR(2.62, row.pnl, 1e-9);
+}
+
+TEST_F(CfdCloseReconcileTest, OfflineClosedEntryIsReconciledOnStartupSync)
+{
+    // The original incident (2026-12-15 08:36 XAUUSD_Sell_28): the entry row
+    // was persisted, the machine rebooted, and the exchange closed the
+    // position while the engine was down. The first live sync must repair the
+    // missing exit from the venue's positions/history — actual fill + time,
+    // not a mark estimate.
+    const std::string offline_ticket = "72057594058108094";
+    nlohmann::json row = closedHistoryRow(
+        offline_ticket, /*close_price=*/3676.49, /*closed_pnl=*/0.71,
+        /*time_close=*/1797295615);
+    row["price_open"] = 3677.2;
+    installGhostMock(row);
+
+    execution::ExecutionReport entry;
+    entry.order_id = offline_ticket;
+    entry.client_order_id = "sim_mirror:pp-952";
+    entry.symbol = "XAUUSD";
+    entry.side = Side::Sell;
+    entry.type = OrderType::Market;
+    entry.requested_qty = 0.01;
+    entry.filled_qty = 0.01;
+    entry.avg_fill_price = 3677.2;
+    entry.fees = 0.06;
+    entry.submit_time = execution::cfdTimestampFromMs(1797294966216LL);
+    entry.fill_time = entry.submit_time;
+    entry.final_status = OrderStatus::Filled;
+    entry.exchange_position_id = offline_ticket;
+    const auto recorded = m_recorder->recordTrade(
+        entry, 0.0, "xau_team:xau_supertrend_1m:000056", MarketType::Cfd,
+        1000.0, 100.0);
+    ASSERT_TRUE(ok(recorded));
+
+    (void)m_services->syncPositions();
+
+    auto trades = m_recorder->getTrades("XAUUSD");
+    ASSERT_TRUE(ok(trades));
+    ASSERT_EQ(2u, value(trades).size());
+    const auto &rows = value(trades);
+
+    // The venue close row was added with the true fill and close time.
+    const auto exit_it = std::find_if(
+        rows.begin(), rows.end(),
+        [&offline_ticket](const trade_recorder::TradeRecord &r)
+        { return r.order_id == "ext_close_" + offline_ticket; });
+    ASSERT_NE(rows.end(), exit_it);
+    EXPECT_EQ("buy", exit_it->side);
+    EXPECT_DOUBLE_EQ(3676.49, exit_it->avg_fill_price);
+    EXPECT_DOUBLE_EQ(0.71, exit_it->pnl);
+    EXPECT_DOUBLE_EQ(0.0, exit_it->fees);
+    EXPECT_EQ(1797295615000000000LL, exit_it->timestamp_ns);
+    EXPECT_EQ(offline_ticket, exit_it->exchange_position_id);
+    EXPECT_EQ("filled", exit_it->final_status);
+
+    // The original entry row is untouched.
+    const auto entry_it = std::find_if(
+        rows.begin(), rows.end(),
+        [&offline_ticket](const trade_recorder::TradeRecord &r)
+        { return r.order_id == offline_ticket; });
+    ASSERT_NE(rows.end(), entry_it);
+    EXPECT_DOUBLE_EQ(0.0, entry_it->pnl);
+    EXPECT_NEAR(0.06, entry_it->fees, 1e-12);
+
+    // A later sync is a no-op: the exit row already exists.
+    (void)m_services->syncPositions();
+    trades = m_recorder->getTrades("XAUUSD");
+    ASSERT_TRUE(ok(trades));
+    EXPECT_EQ(2u, value(trades).size());
+}
+
+TEST_F(CfdCloseReconcileTest, ClosePositionWithBookedEntryLeavesExitFeeZero)
+{
+    installCloseMock(closedHistoryRow());
+    recordEntryRow(kTicket, 3675.01);
+    const std::string pos_id = openShort(3675.01, 3672.39);
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+
+    const auto rows = allTradeRows();
+    ASSERT_EQ(2u, rows.size());
+    const auto exit_it = std::find_if(
+        rows.begin(), rows.end(),
+        [](const trade_recorder::TradeRecord &r)
+        { return r.order_id == std::string("close_") + kTicket; });
+    ASSERT_NE(rows.end(), exit_it);
+    EXPECT_NEAR(3.14, exit_it->pnl, 1e-6);
+    // The entry row already booked the one-time commission; the exit must not
+    // book it again.
+    EXPECT_DOUBLE_EQ(0.0, exit_it->fees);
+    const auto entry_it = std::find_if(
+        rows.begin(), rows.end(),
+        [](const trade_recorder::TradeRecord &r)
+        { return r.order_id == kTicket; });
+    ASSERT_NE(rows.end(), entry_it);
+    EXPECT_NEAR(0.06, entry_it->fees, 1e-12);
+}
+
+TEST_F(CfdCloseReconcileTest, GhostPruneWithBookedEntryLeavesExitFeeZero)
+{
+    installGhostMock(closedHistoryRow());
+    recordEntryRow(kTicket, 3675.01);
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.01, 3675.01, 3672.39, MarketType::Cfd,
+        1000.0, MarginMode::Cross, 100.0, 0.0, 0.0,
+        now() - std::chrono::seconds(120), 0.0, 0.0, kTicket);
+
+    const auto summary = m_services->syncPositions();
+    EXPECT_EQ(1, summary.value("pruned", 0));
+
+    const auto rows = allTradeRows();
+    ASSERT_EQ(2u, rows.size());
+    const auto exit_it = std::find_if(
+        rows.begin(), rows.end(),
+        [](const trade_recorder::TradeRecord &r)
+        { return r.order_id == std::string("ext_close_") + kTicket; });
+    ASSERT_NE(rows.end(), exit_it);
+    EXPECT_NEAR(3.14, exit_it->pnl, 1e-6);
+    EXPECT_DOUBLE_EQ(0.0, exit_it->fees);
+}
+
+TEST_F(CfdCloseReconcileTest, OfflineReconcileRetriesAfterTransientFailure)
+{
+    auto allow_history = std::make_shared<std::atomic<bool>>(false);
+    m_server.setHandler(
+        [allow_history](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                if (!allow_history->load())
+                {
+                    return { 500, R"({"label":"Service is busy"})" };
+                }
+                return { 200, listBody(nlohmann::json::array(
+                                      { closedHistoryRow() })) };
+            }
+            return { 404, "{}" };
+        });
+    recordEntryRow(kTicket, 3675.01);
+
+    // First sync: the history endpoint fails, so the pass is incomplete and
+    // must not be marked done. The entry row stays alone.
+    (void)m_services->syncPositions();
+    EXPECT_EQ(1u, allTradeRows().size());
+
+    // Second sync: the history endpoint recovers; the one-shot pass retries
+    // and records the venue close.
+    allow_history->store(true);
+    (void)m_services->syncPositions();
+    const auto rows = allTradeRows();
+    ASSERT_EQ(2u, rows.size());
+    const auto exit_it = std::find_if(
+        rows.begin(), rows.end(),
+        [](const trade_recorder::TradeRecord &r)
+        { return r.order_id == std::string("ext_close_") + kTicket; });
+    ASSERT_NE(rows.end(), exit_it);
+    EXPECT_DOUBLE_EQ(3671.87, exit_it->avg_fill_price);
+    EXPECT_NEAR(3.14, exit_it->pnl, 1e-6);
+}
+
+TEST_F(CfdCloseReconcileTest, OfflinePartialRemainderIsReconciled)
+{
+    // A prior online partial close booked 0.01 of a 0.02 entry; the remaining
+    // 0.01 then closed while the engine was down. The remainder must be
+    // recorded with its own PnL (3.0 loss here), not skipped or double-booked.
+    recordEntryRow(kTicket, 3650.0, /*qty=*/0.02);
+
+    execution::ExecutionReport partial;
+    partial.order_id = std::string("close_") + kTicket;
+    partial.client_order_id = partial.order_id;
+    partial.symbol = "XAUUSD";
+    partial.side = Side::Buy;
+    partial.type = OrderType::Market;
+    partial.requested_qty = 0.01;
+    partial.filled_qty = 0.01;
+    partial.avg_fill_price = 3652.0;
+    partial.fees = 0.0;
+    partial.submit_time = execution::cfdTimestampFromMs(1797296000000LL);
+    partial.fill_time = partial.submit_time;
+    partial.final_status = OrderStatus::Filled;
+    partial.exchange_position_id = kTicket;
+    const auto partial_rec = m_recorder->recordTrade(
+        partial, -2.0, partial.order_id, MarketType::Cfd, 1000.0, 100.0);
+    ASSERT_TRUE(ok(partial_rec));
+
+    nlohmann::json row = closedHistoryRow(
+        kTicket, /*close_price=*/3653.0, /*closed_pnl=*/-5.0,
+        /*time_close=*/1797296642);
+    row["price_open"] = 3650.0;
+    row["volume"] = 0.02;
+    installGhostMock(row);
+
+    (void)m_services->syncPositions();
+
+    const auto rows = allTradeRows();
+    ASSERT_EQ(3u, rows.size()); // entry + partial exit + remainder exit
+    const auto rem_it = std::find_if(
+        rows.begin(), rows.end(),
+        [](const trade_recorder::TradeRecord &r)
+        { return r.order_id == std::string("ext_close_") + kTicket; });
+    ASSERT_NE(rows.end(), rem_it);
+    EXPECT_DOUBLE_EQ(0.01, rem_it->filled_qty);
+    EXPECT_DOUBLE_EQ(3653.0, rem_it->avg_fill_price);
+    EXPECT_NEAR(-3.0, rem_it->pnl, 1e-6);
+    EXPECT_DOUBLE_EQ(0.0, rem_it->fees);
+    EXPECT_EQ(1797296642000000000LL, rem_it->timestamp_ns);
+}
+
+TEST_F(CfdCloseReconcileTest, OfflineReconcileSkipsExistingExitUnderDivergentId)
+{
+    // An exit row already exists under a different (position-record) id, with
+    // the same venue close price/PnL/time. Startup reconciliation must not add
+    // a second exit (double-counting the PnL).
+    recordEntryRow(kTicket, 3675.01);
+
+    execution::ExecutionReport existing;
+    existing.order_id = "close_999999";
+    existing.client_order_id = existing.order_id;
+    existing.symbol = "XAUUSD";
+    existing.side = Side::Buy;
+    existing.type = OrderType::Market;
+    existing.requested_qty = 0.01;
+    existing.filled_qty = 0.01;
+    existing.avg_fill_price = 3671.87;
+    existing.fees = 0.0;
+    existing.submit_time = execution::cfdTimestampFromMs(1797296642000LL);
+    existing.fill_time = existing.submit_time;
+    existing.final_status = OrderStatus::Filled;
+    existing.exchange_position_id = "999999";
+    const auto existing_rec = m_recorder->recordTrade(
+        existing, 3.14, existing.order_id, MarketType::Cfd, 1000.0, 100.0);
+    ASSERT_TRUE(ok(existing_rec));
+
+    installGhostMock(closedHistoryRow());
+    (void)m_services->syncPositions();
+
+    const auto rows = allTradeRows();
+    ASSERT_EQ(2u, rows.size()); // entry + the pre-existing exit only
+    const auto ext_it = std::find_if(
+        rows.begin(), rows.end(),
+        [](const trade_recorder::TradeRecord &r)
+        { return r.order_id.starts_with("ext_close_"); });
+    EXPECT_EQ(rows.end(), ext_it);
+}

@@ -605,6 +605,20 @@ class EngineServices
     cfdBalanceForPreflight() const;
     core::ParamChangeLog *m_paramChangeLog{ nullptr }; ///< Audit (nullable).
     trade_recorder::TradeRecorder *m_tradeRecorder{ nullptr }; ///< Stats (nullable).
+    /// Startup offline-close reconciliation state: claim the one-shot only
+    /// once a pass completes without REST errors; retry on later syncs after
+    /// a transient failure. Busy prevents concurrent duplicate passes.
+    std::atomic<bool> m_cfdOfflineReconcileDone{ false };
+    std::atomic<bool> m_cfdOfflineReconcileBusy{ false };
+    /// Local CFD positions with a close_position call in flight. The periodic
+    /// sync must not ghost-prune them while the close POST/history lookup is
+    /// recording the exit (that would double-book the PnL).
+    mutable std::mutex m_closingPositionsMutex;
+    std::set<std::string> m_closingPositions;
+    [[nodiscard]] bool isPositionCloseInFlight(
+        const std::string &position_id) const;
+    void setPositionCloseInFlight(const std::string &position_id,
+                                  bool in_flight);
     /// In-process simulated exchange (nullable). Null = live Gate path.
     execution::PaperVenue *m_paperVenue{ nullptr };
     /// Operator-recorded manual hedge registry (nullable; live CFD only).
@@ -690,9 +704,9 @@ class EngineServices
     /// Close a position that vanished from the exchange with no local close
     /// record (manual app close, exchange-side stop/liquidation) and
     /// synthesize the external-close report so the audit trail (recent
-    /// reports / trades.db / drawdown guard) stays complete. The exit price
-    /// is a best-effort estimate from the last known mark. Returns 1 when
-    /// the ghost was pruned.
+    /// reports / trades.db / drawdown guard) stays complete. The live exit
+    /// price comes from the venue's positions/history row when available; the
+    /// last known mark is only a fallback. Returns 1 when the ghost was pruned.
     [[nodiscard]] int traceExternalGhostClose(const risk::Position &pos);
 
     /// Prune futures positions on contracts the exchange no longer holds.
@@ -704,6 +718,25 @@ class EngineServices
     /// Same grace window as pruneGhostPositions.
     [[nodiscard]] int pruneGhostFuturesByContract(
         const std::set<std::string> &live_contracts);
+
+    /// Startup reconciliation for live CFD entries left without an exit row
+    /// because the position was closed while the engine was down (exchange
+    /// SL/TP or a manual app close). Looks up the venue's positions/history
+    /// and records the true external close. Returns true when the pass
+    /// completed (even if nothing matched); false after a REST/DB error so the
+    /// caller retries on a later sync. No-op (true) without a TradeRecorder or
+    /// outside the live CFD path.
+    [[nodiscard]] bool reconcileOfflineCfdCloses();
+
+    /// Whether trades.db already holds an entry row for this CFD position.
+    /// Engine-opened fills book the one-time commission on the entry leg, so
+    /// their exit rows must keep fees = 0; synced/manual positions have no
+    /// entry row and must carry the venue fee on the exit row.
+    [[nodiscard]] bool hasBookedCfdEntry(const std::string &symbol,
+                                         const std::string &ref,
+                                         const std::string &ticket,
+                                         const std::string &client_order_id)
+        const;
 };
 
 } // namespace pulse::control

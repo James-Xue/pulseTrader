@@ -237,10 +237,13 @@ class OrderFlowExecutor
     /// pruning, so the audit trail (recentReports / trades.db / drawdown
     /// guard / execution.log) would otherwise miss the close side entirely.
     /// market_type picks the tracker; leverage/quanto come from the position.
+    /// price_estimated marks avg_fill_price as a last-mark fallback rather
+    /// than a venue-confirmed fill (positions/history or the paper venue).
     void recordExternalClose(const execution::ExecutionReport &report,
                              double pnl, MarketType market_type,
                              double leverage,
-                             double quanto_multiplier = 0.0);
+                             double quanto_multiplier = 0.0,
+                             bool price_estimated = true);
 
     /// Cancel an open order; probes cfd tracker first, then futures, then spot.
     /// Must be called with the shared rest_mutex held.
