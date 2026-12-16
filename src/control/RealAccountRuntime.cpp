@@ -265,14 +265,34 @@ bool RealAccountRuntime::start(std::string &error)
     //    breaker instead of re-arming on the first snapshot.
     if (const auto state = m_drawdownStore->load(); state.has_value())
     {
-        m_drawdown->seedEquity(state->peak_equity, state->daily_start_equity,
-                               state->utc_day);
-        m_flowAppliedThroughS = state->flow_applied_through_s;
-        m_flowInitialized = true;
-        log->info("[real:{}] restored drawdown baselines (UTC day {}, peak "
-                  "{:.2f}, daily start {:.2f})",
-                  m_account.id, state->utc_day, state->peak_equity,
-                  state->daily_start_equity);
+        // Follower stacks are CFD-only (docs/multi-account-mirror.md): only a
+        // baseline written for this same leg set may seed their guard. A
+        // legacy file without a leg key came from this same CFD-only runtime,
+        // so it stays acceptable here (unlike the primary's legacy two-leg
+        // state).
+        if (!state->legs.empty()
+            && !pulse::risk::drawdownLegsMatch(state->legs,
+                                               /*futures_enabled=*/false,
+                                               /*cfd_enabled=*/true))
+        {
+            log->warn("[real:{}] ignoring persisted drawdown baselines: "
+                      "written for legs '{}', follower stack is CFD-only — "
+                      "re-arming on the next refresh",
+                      m_account.id, state->legs);
+        }
+        else
+        {
+            m_drawdown->seedEquity(state->peak_equity,
+                                   state->daily_start_equity, state->utc_day);
+            m_flowAppliedThroughS = state->flow_applied_through_s;
+            // Zero checkpoint = no transfer read ever succeeded for this
+            // baseline; the next successful read anchors the window.
+            m_flowInitialized = 0 < state->flow_applied_through_s;
+            log->info("[real:{}] restored drawdown baselines (UTC day {}, peak "
+                      "{:.2f}, daily start {:.2f})",
+                      m_account.id, state->utc_day, state->peak_equity,
+                      state->daily_start_equity);
+        }
     }
 
     // 2. Control socket. A bind failure must not take the primary engine (or
@@ -469,7 +489,9 @@ void RealAccountRuntime::refreshDrawdown()
     {
         (void)m_drawdownStore->save(pulse::risk::DrawdownState{
             m_drawdown->dayKey(), m_drawdown->peakEquity(),
-            m_drawdown->dailyStartEquity(), m_flowAppliedThroughS });
+            m_drawdown->dailyStartEquity(), m_flowAppliedThroughS,
+            pulse::risk::drawdownLegsKey(/*futures_enabled=*/false,
+                                         /*cfd_enabled=*/true) });
     }
 }
 

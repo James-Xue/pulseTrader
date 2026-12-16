@@ -568,6 +568,144 @@ TEST(DrawdownEquity, NonFiniteLegMakesTheSnapshotIncomplete)
     EXPECT_FALSE(out.complete);
 }
 
+TEST(DrawdownEquity, NonFiniteCfdLegMakesTheSnapshotIncomplete)
+{
+    DrawdownEquityInputs in;
+    in.futures_enabled = false;
+    in.cfd_enabled = true;
+    in.futures_total = 19.45; // disabled leg, must not rescue the snapshot
+    in.cfd_equity = std::numeric_limits<double>::quiet_NaN();
+
+    const auto out = computeDrawdownEquity(in);
+
+    EXPECT_FALSE(out.complete);
+}
+
+TEST(DrawdownEquity, AggregateInitialisationKeepsBothLegsEnabled)
+{
+    // The bool flags sit AFTER the optional leg values so positional
+    // initialisation written before the flags existed still means
+    // futures + CFD.
+    DrawdownEquityInputs in{ 19.45, 100.0 };
+
+    const auto out = computeDrawdownEquity(in);
+
+    EXPECT_TRUE(in.futures_enabled);
+    EXPECT_TRUE(in.cfd_enabled);
+    EXPECT_TRUE(out.complete);
+    EXPECT_DOUBLE_EQ(119.45, out.total);
+}
+
+TEST(DrawdownEquity, EnabledCfdZeroIsCompleteUnlikeMissingCfd)
+{
+    DrawdownEquityInputs in;
+    in.futures_enabled = false;
+    in.cfd_enabled = true;
+    in.cfd_equity = 0.0;
+
+    const auto zero = computeDrawdownEquity(in);
+    EXPECT_TRUE(zero.complete); // A wiped account is a valid (halting) reading.
+    EXPECT_DOUBLE_EQ(0.0, zero.total);
+
+    in.cfd_equity.reset();
+    const auto missing = computeDrawdownEquity(in);
+    EXPECT_FALSE(missing.complete);
+}
+
+TEST(DrawdownEquity, CfdOnlyProfileRequiresOnlyTheCfdLeg)
+{
+    // 2026-12-16: the generated live profile is CFD-only ([execution] markets
+    // = ["cfd"]) on a CFD-only API key. The futures endpoint 403s; requiring
+    // that unreadable leg left the primary drawdown guard without a single
+    // equity update, silently disabling the breaker.
+    DrawdownEquityInputs in;
+    in.futures_enabled = false;
+    in.cfd_enabled = true;
+    in.cfd_equity = 60.268;
+
+    const auto out = computeDrawdownEquity(in);
+
+    EXPECT_TRUE(out.complete);
+    EXPECT_DOUBLE_EQ(60.268, out.total);
+}
+
+TEST(DrawdownEquity, DisabledLegIsIgnoredEvenWhenAValueIsSupplied)
+{
+    // A futures wallet can be readable through the same key while the stack
+    // trades CFD only: it is not part of the trading equity and must neither
+    // dilute the percentage base nor make a bad value poison the snapshot.
+    DrawdownEquityInputs in;
+    in.futures_enabled = false;
+    in.cfd_enabled = true;
+    in.futures_total = 500.0;
+    in.cfd_equity = 60.0;
+
+    const auto out = computeDrawdownEquity(in);
+
+    EXPECT_TRUE(out.complete);
+    EXPECT_DOUBLE_EQ(60.0, out.total);
+
+    in.futures_total = std::numeric_limits<double>::quiet_NaN();
+    const auto nan_leg = computeDrawdownEquity(in);
+    EXPECT_TRUE(nan_leg.complete);
+    EXPECT_DOUBLE_EQ(60.0, nan_leg.total);
+}
+
+TEST(DrawdownEquity, FuturesOnlyProfileRequiresOnlyTheFuturesLeg)
+{
+    DrawdownEquityInputs in;
+    in.futures_enabled = true;
+    in.cfd_enabled = false;
+    in.futures_total = 19.45;
+    // cfd_equity absent: a futures-only key may not have CFD permission.
+
+    const auto ok_snapshot = computeDrawdownEquity(in);
+    EXPECT_TRUE(ok_snapshot.complete);
+    EXPECT_DOUBLE_EQ(19.45, ok_snapshot.total);
+
+    // An ENABLED futures leg that is missing still makes the snapshot
+    // incomplete, even when the disabled CFD leg carries a value.
+    in.futures_total.reset();
+    in.cfd_equity = 100.0;
+    EXPECT_FALSE(computeDrawdownEquity(in).complete);
+}
+
+TEST(DrawdownEquity, NoEnabledLegsIsIncompleteRatherThanZero)
+{
+    DrawdownEquityInputs in;
+    in.futures_enabled = false;
+    in.cfd_enabled = false;
+    in.futures_total = 19.45;
+    in.cfd_equity = 100.0;
+
+    const auto out = computeDrawdownEquity(in);
+
+    // No trading leg to measure: never feed a fabricated zero snapshot (with
+    // a baseline armed, zero reads as a depleted account and halts).
+    EXPECT_FALSE(out.complete);
+    EXPECT_DOUBLE_EQ(0.0, out.total);
+}
+
+TEST(DrawdownEquity, CfdOnlySnapshotDrivesTheGuard)
+{
+    DrawdownEquityInputs in;
+    in.futures_enabled = false;
+    in.cfd_equity = 60.0;
+
+    DrawdownGuard guard(make_config(/*max_daily=*/0.20, /*max_dd=*/0.40));
+    const auto first = computeDrawdownEquity(in);
+    ASSERT_TRUE(first.complete);
+    guard.updateEquity(first.total);
+    EXPECT_DOUBLE_EQ(60.0, guard.peakEquity());
+
+    in.cfd_equity = 52.8; // -12% from the peak.
+    const auto second = computeDrawdownEquity(in);
+    ASSERT_TRUE(second.complete);
+    guard.updateEquity(second.total);
+    EXPECT_NEAR(0.12, guard.maxDrawdown(), 1e-9);
+    EXPECT_FALSE(guard.isHalted());
+}
+
 
 // ---------------------------------------------------------------------------
 // External cash flows (2026-12-10: a withdrawal must not halt trading)

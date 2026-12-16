@@ -30,7 +30,13 @@ namespace pulse::risk
 //
 // The breaker answers one question: how much *trading* equity can the engine
 // still lose? Only accounts that are marked to market in the same snapshot may
-// answer it.
+// answer it, and only the markets this stack actually trades are required.
+//
+// A leg that is not wired for execution (futures_enabled / cfd_enabled false)
+// is neither fetched nor required. The generated CFD-only live profile runs on
+// a CFD-only API key whose futures balance endpoint returns 403; requiring that
+// unreadable leg marked every heartbeat incomplete and left the breaker with no
+// equity updates at all (2026-12-16 — the guard was silently dead).
 //
 // The spot USDT cash balance is deliberately NOT an input. A spot purchase
 // converts USDT into a token: the cash leg collapses by the full position size
@@ -44,6 +50,14 @@ struct DrawdownEquityInputs
 {
     std::optional<double> futures_total; ///< Futures wallet total (USDT).
     std::optional<double> cfd_equity;    ///< CFD account equity (USD ≈ USDT).
+
+    /// Whether the stack trades this mark-to-market leg. A disabled leg is
+    /// ignored entirely (even if a value is supplied); defaults preserve the
+    /// historical two-market contract for direct callers. Kept AFTER the
+    /// optional leg values so positional aggregate initialisers such as
+    /// `{19.45, 100.0}` keep meaning futures + CFD.
+    bool futures_enabled = true; ///< Futures wallet feeds the breaker.
+    bool cfd_enabled = true;     ///< CFD account feeds the breaker.
 };
 
 /// UTC day number (days since 1970-01-01). The trading day is UTC.
@@ -51,16 +65,20 @@ struct DrawdownEquityInputs
 
 struct DrawdownEquity
 {
-    double total = 0.0;    ///< Sum of every leg that was fetched.
-    bool complete = false; ///< True only when EVERY leg fetched successfully.
+    double total = 0.0;    ///< Sum of every enabled leg that was fetched.
+    bool complete = false; ///< True only when at least one leg is enabled and
+                           ///< EVERY enabled leg fetched successfully.
 };
 
 /// Aggregate the mark-to-market account legs for the drawdown breaker.
 ///
-/// A leg that failed to fetch is absent (std::nullopt) and makes the result
-/// incomplete. Callers must skip the guard update in that case: feeding a
-/// partial sum after a transient REST failure fakes a huge drawdown and halts
-/// trading for no reason.
+/// Every ENABLED leg must be present: one that failed to fetch is absent
+/// (std::nullopt) and makes the result incomplete. Callers must skip the guard
+/// update in that case: feeding a partial sum after a transient REST failure
+/// fakes a huge drawdown and halts trading for no reason. A DISABLED leg is
+/// ignored — not fetched, not summed, not required — so a CFD-only profile on
+/// a CFD-only key still feeds its CFD equity. With no enabled leg there is no
+/// equity base and the snapshot stays incomplete (never a fabricated zero).
 ///
 /// Thread safety: pure function, no shared state.
 [[nodiscard]] DrawdownEquity computeDrawdownEquity(const DrawdownEquityInputs &inputs);

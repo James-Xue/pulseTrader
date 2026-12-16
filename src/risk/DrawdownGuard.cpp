@@ -19,40 +19,65 @@ using namespace pulse::logging;
 
 DrawdownEquity computeDrawdownEquity(const DrawdownEquityInputs &inputs)
 {
-    // Sum every mark-to-market leg that was fetched:
-    // 1. A leg that failed to fetch is std::nullopt — the whole snapshot is
-    //    incomplete, because a partial sum reads as an instant loss
-    // 2. A leg that parsed to a non-finite value is treated as a failed fetch:
-    //    std::from_chars accepts "nan"/"inf", and letting one through would
-    //    poison every later drawdown ratio (see acceptSnapshotLocked)
-    // 3. Every present leg contributes; USD and USDT are treated 1:1
+    // Sum only the mark-to-market legs this stack actually trades:
+    // 1. A leg that is disabled is ignored even if a value was supplied: an
+    //    untraded wallet is not part of the trading equity, and a market the
+    //    key cannot read (e.g. futures on a CFD-only key, which 403s) must not
+    //    block the snapshot of the leg the stack does trade
+    // 2. An ENABLED leg that failed to fetch is std::nullopt — the whole
+    //    snapshot is incomplete, because a partial sum reads as an instant loss
+    // 3. An enabled leg that parsed to a non-finite value is treated as a
+    //    failed fetch: std::from_chars accepts "nan"/"inf", and letting one
+    //    through would poison every later drawdown ratio (see
+    //    acceptSnapshotLocked)
+    // 4. Every present enabled leg contributes; USD and USDT are treated 1:1
+    // 5. With no enabled leg there is no equity base — stay incomplete rather
+    //    than feed a fabricated zero (which would read as a depleted account
+    //    once a baseline exists)
     //
     // Spot cash is intentionally absent from DrawdownEquityInputs — see the
     // header for the 2026-11-17 incident that made that exclusion necessary.
     DrawdownEquity out;
     out.complete = true;
+    bool any_enabled = false;
 
-    if (!inputs.futures_total.has_value() || !std::isfinite(*inputs.futures_total))
+    if (inputs.futures_enabled)
+    {
+        any_enabled = true;
+
+        if (!inputs.futures_total.has_value()
+            || !std::isfinite(*inputs.futures_total))
+        {
+            out.complete = false;
+        }
+        else
+        {
+            out.total += *inputs.futures_total;
+        }
+    }
+
+    if (inputs.cfd_enabled)
+    {
+        any_enabled = true;
+
+        if (!inputs.cfd_equity.has_value() || !std::isfinite(*inputs.cfd_equity))
+        {
+            out.complete = false;
+        }
+        else
+        {
+            // Raw equity. External transfers are NOT subtracted here: doing so
+            // would make the series day-scoped (the flow window resets at UTC
+            // midnight while the peak does not) and restart-scoped. The caller
+            // instead reports each new transfer to applyExternalFlow(), which
+            // shifts the baselines and leaves the equity series continuous.
+            out.total += *inputs.cfd_equity;
+        }
+    }
+
+    if (!any_enabled)
     {
         out.complete = false;
-    }
-    else
-    {
-        out.total += *inputs.futures_total;
-    }
-
-    if (!inputs.cfd_equity.has_value() || !std::isfinite(*inputs.cfd_equity))
-    {
-        out.complete = false;
-    }
-    else
-    {
-        // Raw equity. External transfers are NOT subtracted here: doing so
-        // would make the series day-scoped (the flow window resets at UTC
-        // midnight while the peak does not) and restart-scoped. The caller
-        // instead reports each new transfer to applyExternalFlow(), which
-        // shifts the baselines and leaves the equity series continuous.
-        out.total += *inputs.cfd_equity;
     }
 
     return out;

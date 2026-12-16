@@ -454,9 +454,12 @@ static void logSystemHeartbeat(
     const pulse::exchange::GateWsClient* futures_ws,
     const pulse::strategy::StrategyManager& strategy_mgr,
     const pulse::risk::PositionManager& position_mgr,
-    pulse::exchange::GateRestClient* rest_client,
     pulse::exchange::GateRestClient* spot_rest_client,
+    pulse::exchange::GateRestClient* futures_rest_client,
     pulse::exchange::GateRestClient* cfd_rest_client,
+    bool spot_enabled,
+    bool futures_enabled,
+    bool cfd_enabled,
     const pulse::execution::PaperAccount* paper_account,
     pulse::risk::DrawdownGuard* drawdown_guard,
     LiveDrawdownState* drawdown_state,
@@ -590,11 +593,17 @@ static void logSystemHeartbeat(
 
     // Drawdown-guard equity aggregation.
     //
-    // Only MARK-TO-MARKET accounts feed the circuit breaker — see
-    // computeDrawdownEquity(). They are summed in USDT-equivalent (USD≈USDT)
-    // so a transfer between them does not read as a drawdown, and the guard is
-    // updated only when EVERY fetch succeeds: feeding a partial sum after a
-    // transient REST failure would fake a huge drawdown and halt trading.
+    // Only MARK-TO-MARKET accounts the stack actually trades feed the circuit
+    // breaker — see computeDrawdownEquity(). They are summed in USDT-equivalent
+    // (USD≈USDT) so a transfer between them does not read as a drawdown, and
+    // the guard is updated only when EVERY enabled leg is fetched: feeding a
+    // partial sum after a transient REST failure would fake a huge drawdown and
+    // halt trading.
+    //
+    // A market the stack does not trade is neither fetched nor required. The
+    // generated CFD-only live profile runs on a CFD-only API key whose futures
+    // and spot endpoints return 403; requiring an unreadable leg skipped every
+    // update and left the breaker silently dead (2026-12-16).
     //
     // The spot USDT cash balance is logged but deliberately NOT summed: buying
     // a token spends the cash leg by the full position size while the token's
@@ -604,10 +613,19 @@ static void logSystemHeartbeat(
     // that latched a halt for 20 hours (PT strategies and the GT external
     // runner alike).
     pulse::risk::DrawdownEquityInputs dd_inputs;
+    dd_inputs.futures_enabled = futures_enabled;
+    dd_inputs.cfd_enabled = cfd_enabled;
 
-    if (nullptr != rest_client)
+    // First-baseline transfer anchoring (applied after updateEquity below):
+    // whether the guard already had a baseline before this heartbeat, and the
+    // snapshot timestamp that bounds this heartbeat's transfer window.
+    const bool had_drawdown_baseline =
+        (nullptr != drawdown_guard && 0.0 < drawdown_guard->peakEquity());
+    std::int64_t flow_anchor_through_s = 0;
+
+    if (futures_enabled && nullptr != futures_rest_client)
     {
-        auto bal_result = rest_client->getFuturesAccountBalance();
+        auto bal_result = futures_rest_client->getFuturesAccountBalance();
         if (ok(bal_result))
         {
             const auto &bal = value(bal_result);
@@ -624,7 +642,7 @@ static void logSystemHeartbeat(
     }
 
     // Spot account balance — display only, never part of drawdown equity.
-    if (nullptr != spot_rest_client)
+    if (spot_enabled && nullptr != spot_rest_client)
     {
         auto spot_result = spot_rest_client->getSpotAccounts();
         if (ok(spot_result))
@@ -649,7 +667,7 @@ static void logSystemHeartbeat(
     }
 
     // CFD account balance (USD, MT5 account).
-    if (nullptr != cfd_rest_client)
+    if (cfd_enabled && nullptr != cfd_rest_client)
     {
         auto cfd_result = cfd_rest_client->getCfdAssets();
         if (ok(cfd_result))
@@ -685,9 +703,13 @@ static void logSystemHeartbeat(
                 // A failed/malformed history keeps the breaker alive on RAW
                 // equity. A transfer missed during the outage may read as a
                 // loss (the safe direction); the next successful read applies
-                // it to the baselines. Silently skipping the guard update
-                // instead would disable both drawdown limits while trading
-                // continues.
+                // it to the baselines. When the failure coincides with the
+                // FIRST baseline being armed, the window is anchored at this
+                // snapshot timestamp instead (see below): the snapshot
+                // already includes every transfer up to its own timestamp, so
+                // a later withdrawal is neither skipped nor mistaken for PnL.
+                // Silently skipping the guard update instead would disable
+                // both drawdown limits while trading continues.
                 if (nullptr == paper_account && nullptr != drawdown_guard
                     && nullptr != drawdown_state)
                 {
@@ -714,6 +736,7 @@ static void logSystemHeartbeat(
                         // a transfer in that second may or may not be in the
                         // snapshot, so the next heartbeat decides.
                         const std::int64_t through_s = asset_ts_ms / 1000 - 1;
+                        flow_anchor_through_s = through_s;
 
                         auto transfers = cfd_rest_client->getCfdTransfers();
                         if (!ok(transfers))
@@ -767,9 +790,10 @@ static void logSystemHeartbeat(
     }
 
     // Feed the circuit breaker once per heartbeat. In paper mode the
-    // simulated ledger is the only account — the REST clients are absent —
-    // so its equity (including the venue's open-position marks) is fed
-    // directly. Live mode keeps the all-or-nothing REST aggregation below.
+    // simulated ledger is the only account, so its equity (including the
+    // venue's open-position marks) is fed directly; the REST balance reads
+    // above are not fed to the guard. Live mode keeps the all-or-nothing REST
+    // aggregation below.
     if (nullptr != drawdown_guard)
     {
         if (nullptr != paper_account)
@@ -781,15 +805,51 @@ static void logSystemHeartbeat(
         else
         {
             const auto dd_equity = pulse::risk::computeDrawdownEquity(dd_inputs);
+
             if (dd_equity.complete)
             {
                 drawdown_guard->updateEquity(dd_equity.total);
+
+                // First-baseline anchoring: if the transfer history could not
+                // be read on the heartbeat that armed the first baseline, the
+                // baseline already reflects the snapshot equity. Anchor the
+                // window at the snapshot timestamp so the next successful
+                // history read applies only later transfers — otherwise a
+                // withdrawal during the outage would be skipped permanently.
+                if (cfd_enabled && !had_drawdown_baseline
+                    && 0.0 < drawdown_guard->peakEquity()
+                    && nullptr != drawdown_state
+                    && !drawdown_state->flow_initialized
+                    && 0 < flow_anchor_through_s)
+                {
+                    drawdown_state->flow_initialized = true;
+                    drawdown_state->flow_applied_through_s = std::max(
+                        drawdown_state->flow_applied_through_s,
+                        flow_anchor_through_s);
+                    PULSE_LOG_WARN("risk",
+                        "CFD transfer history unavailable when the first "
+                        "drawdown baseline was armed — anchoring the flow "
+                        "window at {}",
+                        flow_anchor_through_s);
+                }
+            }
+            else if (futures_enabled || cfd_enabled)
+            {
+                // An enabled leg could not be read (REST failure / non-finite
+                // value). Surface this: a skipped snapshot means the breaker
+                // is not measuring anything, so silent degradation is unsafe.
+                PULSE_LOG_WARN("risk",
+                    "Skipping drawdown equity update — a required account leg "
+                    "is unavailable (futures enabled={} present={}, "
+                    "cfd enabled={} present={})",
+                    futures_enabled, dd_inputs.futures_total.has_value(),
+                    cfd_enabled, dd_inputs.cfd_equity.has_value());
             }
             else
             {
                 PULSE_LOG_DEBUG("system",
-                    "Skipping drawdown equity update — an account balance or "
-                    "transfer-history fetch failed");
+                    "Skipping drawdown equity update — no mark-to-market "
+                    "market is wired for execution");
             }
         }
 
@@ -805,7 +865,8 @@ static void logSystemHeartbeat(
                 drawdown_guard->dayKey(),
                 drawdown_guard->peakEquity(),
                 drawdown_guard->dailyStartEquity(),
-                drawdown_state->flow_applied_through_s});
+                drawdown_state->flow_applied_through_s,
+                pulse::risk::drawdownLegsKey(futures_enabled, cfd_enabled)});
         }
     }
 
@@ -1488,18 +1549,44 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         if (const auto state = drawdown_state_store->load();
             state.has_value())
         {
-            drawdownGuard.seedEquity(state->peak_equity,
-                                     state->daily_start_equity,
-                                     state->utc_day);
-            drawdown_state.flow_applied_through_s =
-                state->flow_applied_through_s;
-            drawdown_state.flow_initialized = true;
-            log->info("[L7] Restored live drawdown baselines "
-                      "(UTC day {}, peak {:.2f}, daily start {:.2f}, "
-                      "flow applied through {})",
-                      state->utc_day, state->peak_equity,
-                      state->daily_start_equity,
-                      state->flow_applied_through_s);
+            const std::string current_legs =
+                pulse::risk::drawdownLegsKey(has_futures, has_cfd);
+
+            if (!pulse::risk::drawdownLegsMatch(state->legs, has_futures,
+                                                has_cfd))
+            {
+                // The baselines were summed from a different leg set (e.g.
+                // the profile's market changed under the same API key).
+                // Seeding them would compare one leg set's peak against
+                // another leg set's equity and could read as a >50% drop;
+                // re-arm from the next heartbeat and re-anchor the transfer
+                // window instead of switching baselines or replaying flows.
+                log->warn("[L7] Ignoring persisted drawdown baselines: "
+                          "written for legs '{}', current wiring is '{}' — "
+                          "re-arming on the next heartbeat",
+                          state->legs.empty() ? "futures+cfd (legacy)"
+                                              : state->legs,
+                          current_legs.empty() ? "none" : current_legs);
+            }
+            else
+            {
+                drawdownGuard.seedEquity(state->peak_equity,
+                                         state->daily_start_equity,
+                                         state->utc_day);
+                drawdown_state.flow_applied_through_s =
+                    state->flow_applied_through_s;
+                // A zero checkpoint means no transfer read ever succeeded for
+                // this baseline; leave the window uninitialized so the next
+                // successful read anchors it instead of replaying all history.
+                drawdown_state.flow_initialized =
+                    0 < state->flow_applied_through_s;
+                log->info("[L7] Restored live drawdown baselines "
+                          "(UTC day {}, peak {:.2f}, daily start {:.2f}, "
+                          "flow applied through {})",
+                          state->utc_day, state->peak_equity,
+                          state->daily_start_equity,
+                          state->flow_applied_through_s);
+            }
         }
     }
     pulse::risk::OrderRateLimiter  rateLimiter(cfg.risk.maxOrdersPerSec);
@@ -3471,9 +3558,12 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                 futures_ws.get(),
                 strategy_mgr,
                 position_mgr,
-                futures_rest ? futures_rest.get() : spot_rest.get(),
                 spot_rest ? spot_rest.get() : nullptr,
+                futures_rest ? futures_rest.get() : nullptr,
                 cfd_rest ? cfd_rest.get() : nullptr,
+                has_spot,
+                has_futures,
+                has_cfd,
                 paper_account.get(),
                 &drawdownGuard,
                 &drawdown_state,

@@ -79,6 +79,44 @@ std::optional<std::int64_t> dayField(const nlohmann::json &object,
 
 } // namespace
 
+std::string drawdownLegsKey(bool futures_enabled, bool cfd_enabled)
+{
+    if (futures_enabled && cfd_enabled)
+    {
+        return "futures+cfd";
+    }
+    if (futures_enabled)
+    {
+        return "futures";
+    }
+    if (cfd_enabled)
+    {
+        return "cfd";
+    }
+    return {};
+}
+
+bool drawdownLegsMatch(const std::string &stored_legs, bool futures_enabled,
+                       bool cfd_enabled)
+{
+    const std::string current = drawdownLegsKey(futures_enabled, cfd_enabled);
+
+    // No mark-to-market leg to measure: never seed baselines.
+    if (current.empty())
+    {
+        return false;
+    }
+
+    // A legacy file (no legs field) predates the wired-leg selection and was
+    // produced by the two-leg implementation, so it matches only that basis.
+    if (stored_legs.empty())
+    {
+        return "futures+cfd" == current;
+    }
+
+    return stored_legs == current;
+}
+
 DrawdownStateStore::DrawdownStateStore(std::filesystem::path path)
     : m_path(std::move(path))
 {
@@ -129,7 +167,32 @@ std::optional<DrawdownState> DrawdownStateStore::load() const
         return std::nullopt;
     }
 
-    return DrawdownState{ *day, *peak, *daily, through };
+    // The leg key is optional for backward compatibility with state files
+    // written before it existed. When present it must be a known token: an
+    // unknown basis cannot be compared safely, so refuse the whole state.
+    std::string legs;
+    if (const auto it = json.find("legs"); it != json.end())
+    {
+        if (!it->is_string())
+        {
+            PULSE_LOG_WARN("risk",
+                           "Drawdown state {} has a non-string legs field — "
+                           "ignoring it",
+                           m_path.string());
+            return std::nullopt;
+        }
+        legs = it->get<std::string>();
+        if ("futures+cfd" != legs && "futures" != legs && "cfd" != legs)
+        {
+            PULSE_LOG_WARN("risk",
+                           "Drawdown state {} has an unknown legs value '{}' "
+                           "— ignoring it",
+                           m_path.string(), legs);
+            return std::nullopt;
+        }
+    }
+
+    return DrawdownState{ *day, *peak, *daily, through, legs };
 }
 
 bool DrawdownStateStore::save(const DrawdownState &state) const
@@ -145,6 +208,18 @@ bool DrawdownStateStore::save(const DrawdownState &state) const
                        "(day={}, peak={}, daily={}, flow_through={})",
                        state.utc_day, state.peak_equity,
                        state.daily_start_equity, state.flow_applied_through_s);
+        return false;
+    }
+
+    // Every new state file must name the leg basis it was summed from so a
+    // later wiring change can never compare two different equity bases.
+    if ("futures+cfd" != state.legs && "futures" != state.legs
+        && "cfd" != state.legs)
+    {
+        PULSE_LOG_WARN("risk",
+                       "Refusing to persist drawdown baselines with invalid "
+                       "legs key '{}'",
+                       state.legs);
         return false;
     }
 
@@ -181,6 +256,7 @@ bool DrawdownStateStore::save(const DrawdownState &state) const
             { "peak_equity", state.peak_equity },
             { "daily_start_equity", state.daily_start_equity },
             { "flow_applied_through_s", state.flow_applied_through_s },
+            { "legs", state.legs },
         };
         out << json.dump(2) << '\n';
         out.flush();

@@ -10,20 +10,26 @@
 //
 // The file is intentionally tiny and self-describing:
 //
-//   {"utc_day":20797,"peak_equity":82.18,"daily_start_equity":59.88}
+//   {"utc_day":20797,"peak_equity":82.18,"daily_start_equity":59.88,
+//    "flow_applied_through_s":1796910488,"legs":"cfd"}
 //
-// Values are CASH-FLOW ADJUSTED (see exchange/CfdTransfers.hpp): the day's
-// net transfer flow is subtracted from the raw account equity before the
-// guard sees it, so both baselines are comparable across deposits and
-// withdrawals.
+// The baselines are RAW account equity, cash-flow adjusted by shifting the
+// baselines through DrawdownGuard::applyExternalFlow() (see CfdTransfers.hpp)
+// rather than by subtracting a day-scoped flow from the equity.
 //
-// Restore rule (enforced by the caller): seed only when the persisted
-// utc_day equals the current UTC day. A state from an earlier day is stale
-// and must be ignored so the guard rolls a fresh baseline.
+// Restore rule (enforced by the caller): seed the peak continuously across
+// days and stamp the persisted utc_day so the first update rolls the daily
+// baseline when the day changed. `legs` records the enabled mark-to-market
+// set the baselines were summed from ("cfd", "futures", "futures+cfd"): a
+// wiring change must not compare one leg set's peak against another leg set's
+// equity. A legacy file written before the field existed has no `legs` key;
+// the pre-2026-12-16 implementation always summed both legs when both reads
+// succeeded, so callers treat a missing key as the two-leg basis.
 
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <string>
 
 namespace pulse::risk
 {
@@ -31,13 +37,33 @@ namespace pulse::risk
 struct DrawdownState
 {
     std::int64_t utc_day = 0;          ///< UTC day the baselines belong to.
-    double peak_equity = 0.0;          ///< High-water mark (baseline-adjusted).
-    double daily_start_equity = 0.0;   ///< Day-start equity (baseline-adjusted).
+    double peak_equity = 0.0;          ///< High-water mark (raw equity).
+    double daily_start_equity = 0.0;   ///< Day-start equity (raw equity).
     /// Newest transfer time already folded into the baselines (epoch seconds).
     /// The next heartbeat applies only transfers after it, so an external
     /// flow is counted exactly once across restarts.
     std::int64_t flow_applied_through_s = 0;
+    /// Enabled mark-to-market legs the baselines were summed from, produced
+    /// by drawdownLegsKey(). Empty = legacy file with unknown leg basis.
+    std::string legs;
 };
+
+/// Stable identifier of the enabled mark-to-market leg set, persisted with the
+/// drawdown baselines ("futures+cfd", "futures" or "cfd"; empty when no
+/// mark-to-market leg is wired).
+[[nodiscard]] std::string drawdownLegsKey(bool futures_enabled, bool cfd_enabled);
+
+/// Whether persisted baselines may seed the current wiring.
+///
+/// A stored key must match the current enabled legs exactly: a peak summed
+/// from futures + CFD must never be compared against CFD-only equity
+/// (switching a profile's market would otherwise read as a sudden >50% drop
+/// and halt on the next heartbeat). An empty stored key is a legacy file
+/// written before the field existed — the old implementation summed both legs
+/// — so it matches only a two-leg wiring. A wiring with no mark-to-market leg
+/// never seeds.
+[[nodiscard]] bool drawdownLegsMatch(const std::string &stored_legs,
+                                     bool futures_enabled, bool cfd_enabled);
 
 /// Read/write one JSON state file with atomic replacement.
 ///
