@@ -42,6 +42,8 @@ Item {
           label: qsTr("Go to Gold Traders"), sequence: "Ctrl+6" },
         { id: "nav.team", category: qsTr("Navigation"),
           label: qsTr("Go to Team"), sequence: "Ctrl+7" },
+        { id: "nav.accounts", category: qsTr("Navigation"),
+          label: qsTr("Go to Accounts"), sequence: "Ctrl+9" },
         { id: "nav.settings", category: qsTr("Navigation"),
           label: qsTr("Go to Settings"), sequence: "Ctrl+8" },
         { id: "app.toggleSidebar", category: qsTr("Window"),

@@ -242,3 +242,30 @@ if(PULSE_ENABLE_SQLITE)
     include(GoogleTest)
     gtest_discover_tests(test_control_cfd_close)
 endif()
+
+# Co-hosted follower stack ([[real_accounts]]): start → status → stop, using
+# an unreachable loopback REST endpoint so no Gate traffic leaves the test.
+add_executable(test_control_real_account_runtime
+    test_real_account_runtime.cpp
+)
+target_link_libraries(test_control_real_account_runtime
+    PRIVATE
+        pulse::control
+        pulse::risk
+        pulse::execution
+        pulse::exchange
+        pulse::market
+        pulse::core
+        pulse::logging
+        GTest::gtest_main
+)
+if(PULSE_ENABLE_SQLITE)
+    target_compile_definitions(test_control_real_account_runtime
+        PRIVATE PULSE_ENABLE_SQLITE=1
+    )
+    target_link_libraries(test_control_real_account_runtime
+        PRIVATE pulse::trade_recorder
+    )
+endif()
+include(GoogleTest)
+gtest_discover_tests(test_control_real_account_runtime)

@@ -39,6 +39,10 @@ struct EmbeddedStack
     /// observers (the embedded GT runtime). Appended last so existing
     /// positional aggregate initializers keep their meaning.
     control::JsonRpcServer *server{ nullptr };
+    /// True for the primary live stack only. Follower stacks from
+    /// [[real_accounts]] publish simulated=false too, but must not replace
+    /// the primary "live" slot in EmbeddedEngine/MCP routing.
+    bool primary{ true };
 };
 
 /// Invoked on the engine thread as soon as a stack is ready: the live stack

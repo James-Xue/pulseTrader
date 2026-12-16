@@ -8,9 +8,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTextStream>
+#include <QVariantMap>
 
 #ifdef Q_OS_LINUX
 #include <csignal>
@@ -276,7 +278,8 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
                                     const QString& symbols,
                                     int port,
                                     const QString& runtimeDir,
-                                    const QString& simRepoRoot)
+                                    const QString& simRepoRoot,
+                                    const QVariantList& followAccounts)
 {
     // 1. Gate.io testnet is futures-only; the config validator rejects spot
     //    and cfd instances in that mode, so the strategy market follows the
@@ -435,6 +438,10 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
     out << "\n[sqlite]\n"
         << "enabled = true\n"
         << "dbPath = \"" << tomlString(liveDb) << "\"\n"
+        // Every distinct Gate API key/secret gets its own trade DB and
+        // drawdown/manual-hedge state; dbPath stays the shared market/kline
+        // DB. The engine records the legacy DB's owner scope on first compare.
+        << "trade_db_by_account = true\n"
         << "record_signals = true\n"
         // Persist closed bars in real time and pull a 500-bar CFD slice once
         // per UTC day. The startup warm-up reads this DB to give the GT 15m
@@ -484,6 +491,83 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
             << "XAUUSD = 100.0\n"
             << "\n[sim_account.price_tick]\n"
             << "XAUUSD = 0.01\n";
+    }
+
+    // 7b. Additional bound Gate accounts ([[real_accounts]]). Each entry is
+    //     a co-hosted live CFD stack with its own credentials, control port
+    //     and trade-directory root; the engine nests the effective trade DB
+    //     under a fingerprint of api_key so different keys never share trade
+    //     records. Only emitted for mainnet CFD profiles with a known repo
+    //     root — every other profile either cannot host CFD followers or has
+    //     no data directory to anchor their absolute paths.
+    if (!testnet && cfdMarket && !simRepoRoot.isEmpty()
+        && !followAccounts.isEmpty())
+    {
+        const QString accountDataRoot =
+            simRepoRoot + QStringLiteral("/data/accounts");
+        QSet<QString> usedIds;
+        QSet<int> usedPorts;
+
+        for (const QVariant& rawEntry : followAccounts)
+        {
+            const QVariantMap entry = rawEntry.toMap();
+            const QString id = entry.value(QStringLiteral("id")).toString().trimmed();
+            QString name = entry.value(QStringLiteral("name")).toString().trimmed();
+            const QString accountKey =
+                entry.value(QStringLiteral("apiKey")).toString().trimmed();
+            const QString accountSecret =
+                entry.value(QStringLiteral("apiSecret")).toString().trimmed();
+            const int accountPort = entry.value(QStringLiteral("port")).toInt(0);
+
+            // Defensive validation: the vault is normally written by
+            // AccountService, but a hand-edited payload must not inject a path
+            // component or collide with another stack's port.
+            bool safeId = !id.isEmpty() && id.size() <= 40;
+
+            for (const QChar character : id)
+            {
+                const ushort code = character.unicode();
+                const bool ok = (code >= 'a' && code <= 'z')
+                    || (code >= 'A' && code <= 'Z')
+                    || (code >= '0' && code <= '9') || '_' == code
+                    || '-' == code;
+
+                if (!ok)
+                {
+                    safeId = false;
+                    break;
+                }
+            }
+
+            if (!safeId || accountKey.isEmpty() || accountSecret.isEmpty()
+                || accountPort < 1 || accountPort > 65535
+                || accountPort == port || accountPort == 8082
+                || usedIds.contains(id) || usedPorts.contains(accountPort))
+            {
+                continue;
+            }
+
+            usedIds.insert(id);
+            usedPorts.insert(accountPort);
+
+            if (name.isEmpty())
+            {
+                name = id;
+            }
+
+            const QString dbPath =
+                accountDataRoot + QStringLiteral("/") + id + QStringLiteral("/trades.db");
+
+            out << "\n[[real_accounts]]\n"
+                << "id = \"" << tomlString(id) << "\"\n"
+                << "name = \"" << tomlString(name) << "\"\n"
+                << "enabled = true\n"
+                << "api_key = \"" << tomlString(accountKey) << "\"\n"
+                << "api_secret = \"" << tomlString(accountSecret) << "\"\n"
+                << "bind_address = \"127.0.0.1\"\n"
+                << "control_port = " << accountPort << "\n"
+                << "db_path = \"" << tomlString(dbPath) << "\"\n";
+        }
     }
 
 #ifdef PULSE_EMBEDDED_GT
@@ -901,6 +985,9 @@ QString EngineLauncher::buildMonitorConfig(const QString& apiKey,
             << tomlString(QDir(repoRoot).filePath(
                    QStringLiteral("data/trades.db")))
             << "\"\n"
+            // Per-API-key trade history: the ETH monitor's account gets its
+            // own TradeRecorder DB when its key differs from the gold account.
+            << "trade_db_by_account = true\n"
             << "record_signals = true\n";
     }
 
@@ -1032,7 +1119,7 @@ bool EngineLauncher::startEthMonitor(const QString& apiKey,
 bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
                            const QString& network, const QString& market,
                            const QString& proxy, const QString& symbols,
-                           int port)
+                           int port, const QVariantList& followAccounts)
 {
     // 1. One engine per client: never spawn a second process on top of a
     //    running one, because two engines would trade independently.
@@ -1106,7 +1193,7 @@ bool EngineLauncher::start(const QString& apiKey, const QString& apiSecret,
 
     const QByteArray config =
         buildConfig(apiKey, apiSecret, network, market, proxy, symbols, port,
-                    runtimeDir, repoRoot)
+                    runtimeDir, repoRoot, followAccounts)
             .toUtf8();
     configFile.write(config);
     configFile.close();

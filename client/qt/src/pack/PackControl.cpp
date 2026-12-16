@@ -15,6 +15,8 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 
+#include <cmath>
+
 namespace pulse::client
 {
 
@@ -96,6 +98,79 @@ QJsonObject membersEnabledObject(const QVariantMap &enabled)
         members.insert(it.key(), it.value().toBool());
     }
     return members;
+}
+
+/// Valid per-account entries from a control payload (schema 5): id -> {enabled,
+/// lot_multiplier}. Malformed entries are dropped as a whole so the account
+/// falls back to the executor's fail-safe default (primary enabled, follower
+/// disabled), never to a guessed state.
+QVariantMap parseAccounts(const QJsonObject &object)
+{
+    QVariantMap accounts;
+    const QJsonObject raw =
+        object.value(QStringLiteral("accounts")).toObject();
+
+    for (auto it = raw.begin(); it != raw.end(); ++it)
+    {
+        if (it.key().isEmpty() || !it.value().isObject())
+        {
+            continue;
+        }
+
+        const QJsonObject entry = it.value().toObject();
+        const QJsonValue enabled = entry.value(QStringLiteral("enabled"));
+
+        if (!enabled.isBool())
+        {
+            continue;
+        }
+
+        double multiplier = 1.0;
+
+        if (entry.contains(QStringLiteral("lot_multiplier")))
+        {
+            const QJsonValue value =
+                entry.value(QStringLiteral("lot_multiplier"));
+
+            if (!value.isDouble() || !std::isfinite(value.toDouble()))
+            {
+                continue;
+            }
+
+            multiplier = value.toDouble();
+
+            if (multiplier <= 0.0 || multiplier > 1000.0)
+            {
+                continue;
+            }
+        }
+
+        QVariantMap normalized;
+        normalized.insert(QStringLiteral("enabled"), enabled.toBool());
+        normalized.insert(QStringLiteral("lot_multiplier"), multiplier);
+        accounts.insert(it.key(), normalized);
+    }
+
+    return accounts;
+}
+
+/// Serialise the account map back into the payload shape the executor reads.
+QJsonObject accountsObject(const QVariantMap &accounts)
+{
+    QJsonObject out;
+
+    for (auto it = accounts.begin(); it != accounts.end(); ++it)
+    {
+        const QVariantMap entry = it.value().toMap();
+        QJsonObject object;
+        object.insert(QStringLiteral("enabled"),
+                      entry.value(QStringLiteral("enabled"), false).toBool());
+        object.insert(QStringLiteral("lot_multiplier"),
+                      entry.value(QStringLiteral("lot_multiplier"), 1.0).toDouble());
+        out.insert(it.key(), object);
+    }
+
+    return out;
 }
 
 } // namespace
@@ -229,6 +304,120 @@ void PackControl::setMemberEnabled(const QString &member, bool enabled)
     });
 }
 
+bool PackControl::accountEnabled(const QString &id) const
+{
+    const QString trimmed = id.trimmed();
+
+    if (m_accounts.contains(trimmed))
+    {
+        return m_accounts.value(trimmed).toMap()
+            .value(QStringLiteral("enabled"), false).toBool();
+    }
+
+    // Same default as the Python executor: legacy files leave the primary
+    // "live" account following; followers stay off until explicitly enabled.
+    return QStringLiteral("live") == trimmed;
+}
+
+double PackControl::accountLotMultiplier(const QString &id) const
+{
+    const QString trimmed = id.trimmed();
+
+    if (!m_accounts.contains(trimmed))
+    {
+        return 1.0;
+    }
+
+    return m_accounts.value(trimmed).toMap()
+        .value(QStringLiteral("lot_multiplier"), 1.0).toDouble();
+}
+
+void PackControl::setAccountEnabled(const QString &id, bool enabled)
+{
+    const QString trimmed = id.trimmed();
+
+    if (trimmed.isEmpty())
+    {
+        setError(tr("Cannot toggle follow for an empty account id"));
+        return;
+    }
+
+    // No cache-based no-op: a stale 2 s cache must never swallow the write.
+    (void)commit([trimmed, enabled](QJsonObject &object)
+    {
+        QJsonObject accounts =
+            object.value(QStringLiteral("accounts")).toObject();
+        QJsonObject entry = accounts.value(trimmed).toObject();
+
+        if (!entry.contains(QStringLiteral("lot_multiplier")))
+        {
+            entry.insert(QStringLiteral("lot_multiplier"), 1.0);
+        }
+
+        entry.insert(QStringLiteral("enabled"), enabled);
+        accounts.insert(trimmed, entry);
+        object[QStringLiteral("accounts")] = accounts;
+    });
+}
+
+void PackControl::setAccountLotMultiplier(const QString &id, double multiplier)
+{
+    const QString trimmed = id.trimmed();
+
+    if (trimmed.isEmpty())
+    {
+        setError(tr("Cannot set the lot multiplier for an empty account id"));
+        return;
+    }
+
+    if (!std::isfinite(multiplier) || multiplier <= 0.0 || multiplier > 1000.0)
+    {
+        setError(tr("Lot multiplier must be between 0 and 1000"));
+        return;
+    }
+
+    // A new entry inherits the account's current default follow state: the
+    // primary "live" account defaults ON, followers default OFF. Creating the
+    // entry must not silently flip the primary off just because its multiplier
+    // was edited first.
+    const bool defaultEnabled = accountEnabled(trimmed);
+
+    // No cache-based no-op: a stale cache must never swallow the write.
+    (void)commit([trimmed, multiplier, defaultEnabled](QJsonObject &object)
+    {
+        QJsonObject accounts =
+            object.value(QStringLiteral("accounts")).toObject();
+        QJsonObject entry = accounts.value(trimmed).toObject();
+
+        if (!entry.contains(QStringLiteral("enabled")))
+        {
+            entry.insert(QStringLiteral("enabled"), defaultEnabled);
+        }
+
+        entry.insert(QStringLiteral("lot_multiplier"), multiplier);
+        accounts.insert(trimmed, entry);
+        object[QStringLiteral("accounts")] = accounts;
+    });
+}
+
+void PackControl::removeAccount(const QString &id)
+{
+    const QString trimmed = id.trimmed();
+
+    if (trimmed.isEmpty())
+    {
+        return;
+    }
+
+    (void)commit([trimmed](QJsonObject &object)
+    {
+        QJsonObject accounts =
+            object.value(QStringLiteral("accounts")).toObject();
+        accounts.remove(trimmed);
+        object[QStringLiteral("accounts")] = accounts;
+    });
+}
+
 void PackControl::setError(const QString &message)
 {
     if (message == m_lastError)
@@ -279,9 +468,10 @@ void PackControl::load()
     // Version 2 introduced the mutually-exclusive pair; version 3 adds the
     // per-member directions; version 4 adds the per-member master switches.
     // All three carry the same global semantics.
+    const bool v5 = (schema == QStringLiteral("gt.xau_pack.control/5"));
     const bool v4 = (schema == QStringLiteral("gt.xau_pack.control/4"));
     const bool currentSchema =
-        v4
+        v5 || v4
         || (schema == QStringLiteral("gt.xau_pack.control/3"))
         || (schema == QStringLiteral("gt.xau_pack.control/2"));
 
@@ -313,9 +503,10 @@ void PackControl::load()
         rewrite = true;
     }
 
-    // Schema 2/3 predates the master switches; a rewrite migrates the file to
-    // version 4 with an empty (all enabled) map.
-    if (currentSchema && !v4)
+    // Schema 2/3/4 predate the per-account map; a rewrite migrates the file
+    // to version 5 (an older file carries no accounts, which leaves the
+    // primary following and followers off).
+    if (currentSchema && !v5)
     {
         rewrite = true;
     }
@@ -334,14 +525,20 @@ void PackControl::load()
     const QVariantMap membersEnabled =
         currentSchema ? parseMembersEnabled(object) : QVariantMap{};
 
+    // Per-account follow switches + lot multipliers exist from version 5 on.
+    const QVariantMap accounts =
+        currentSchema ? parseAccounts(object) : QVariantMap{};
+
     if (reverse != m_reverse || syncReal != m_syncReal
         || memberModes != m_memberModes
-        || membersEnabled != m_membersEnabled)
+        || membersEnabled != m_membersEnabled
+        || accounts != m_accounts)
     {
         m_reverse = reverse;
         m_syncReal = syncReal;
         m_memberModes = memberModes;
         m_membersEnabled = membersEnabled;
+        m_accounts = accounts;
         emit changed();
     }
 
@@ -362,12 +559,13 @@ bool PackControl::save()
     // which re-reads first.
     QJsonObject object;
     object[QStringLiteral("schema")] =
-        QStringLiteral("gt.xau_pack.control/4");
+        QStringLiteral("gt.xau_pack.control/5");
     object[QStringLiteral("reverse")] = m_reverse;
     object[QStringLiteral("sync_real")] = m_syncReal;
     object[QStringLiteral("members")] = memberModesObject(m_memberModes);
     object[QStringLiteral("members_enabled")] =
         membersEnabledObject(m_membersEnabled);
+    object[QStringLiteral("accounts")] = accountsObject(m_accounts);
     object[QStringLiteral("updated_at")] =
         QDateTime::currentDateTime().toString(Qt::ISODate);
     return writeObject(object);
@@ -403,10 +601,11 @@ bool PackControl::commit(const std::function<void(QJsonObject &)> &mutate)
         mutate(object);
     }
 
-    // 3. Normalise the contract every reader assumes: schema 4, one global
+    // 3. Normalise the contract every reader assumes: schema 5, one global
     //    direction (reverse wins, matching the executor's migration), and
-    //    sanitised member maps. Unknown members survive in BOTH maps; invalid
-    //    modes and non-boolean switches do not.
+    //    sanitised member/account maps. Unknown members/accounts survive;
+    //    invalid modes, non-boolean switches and malformed account entries do
+    //    not.
     bool reverse = object.value(QStringLiteral("reverse")).toBool(m_reverse);
     bool syncReal = object.value(QStringLiteral("sync_real")).toBool(m_syncReal);
 
@@ -417,13 +616,15 @@ bool PackControl::commit(const std::function<void(QJsonObject &)> &mutate)
 
     const QVariantMap memberModes = parseMemberModes(object);
     const QVariantMap membersEnabled = parseMembersEnabled(object);
+    const QVariantMap accounts = parseAccounts(object);
 
-    object[QStringLiteral("schema")] = QStringLiteral("gt.xau_pack.control/4");
+    object[QStringLiteral("schema")] = QStringLiteral("gt.xau_pack.control/5");
     object[QStringLiteral("reverse")] = reverse;
     object[QStringLiteral("sync_real")] = syncReal;
     object[QStringLiteral("members")] = memberModesObject(memberModes);
     object[QStringLiteral("members_enabled")] =
         membersEnabledObject(membersEnabled);
+    object[QStringLiteral("accounts")] = accountsObject(accounts);
     object[QStringLiteral("updated_at")] =
         QDateTime::currentDateTime().toString(Qt::ISODate);
 
@@ -435,11 +636,13 @@ bool PackControl::commit(const std::function<void(QJsonObject &)> &mutate)
     // 4. Adopt exactly what was committed so every surface converges on it.
     const bool didChange = (reverse != m_reverse || syncReal != m_syncReal
                             || memberModes != m_memberModes
-                            || membersEnabled != m_membersEnabled);
+                            || membersEnabled != m_membersEnabled
+                            || accounts != m_accounts);
     m_reverse = reverse;
     m_syncReal = syncReal;
     m_memberModes = memberModes;
     m_membersEnabled = membersEnabled;
+    m_accounts = accounts;
 
     if (didChange)
     {

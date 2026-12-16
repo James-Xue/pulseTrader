@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.xau_pack.executor import (  # noqa: E402
+    CONTROL_SCHEMA,
     PackConfig,
     XauPackExecutor,
     _exclusive_toggles,
@@ -270,7 +271,7 @@ class ExecutorToggleTest(unittest.TestCase):
         self.assertFalse(executor.sync_real)
         written = json.loads(
             (self.root / "control.json").read_text(encoding="utf-8"))
-        self.assertEqual("gt.xau_pack.control/3", written["schema"])
+        self.assertEqual(CONTROL_SCHEMA, written["schema"])
         self.assertFalse(written["reverse"])
         self.assertFalse(written["sync_real"])
 
@@ -290,7 +291,7 @@ class ExecutorToggleTest(unittest.TestCase):
         self.assertEqual({"xau_bouncy_1m": "off"}, executor.member_modes)
         written = json.loads(
             (self.root / "control.json").read_text(encoding="utf-8"))
-        self.assertEqual("gt.xau_pack.control/3", written["schema"])
+        self.assertEqual(CONTROL_SCHEMA, written["schema"])
         self.assertEqual({"xau_bouncy_1m": "off"}, written["members"])
 
     def test_version2_schema_is_upgraded_without_disarming(self) -> None:
@@ -308,7 +309,7 @@ class ExecutorToggleTest(unittest.TestCase):
         self.assertFalse(executor.sync_real)
         written = json.loads(
             (self.root / "control.json").read_text(encoding="utf-8"))
-        self.assertEqual("gt.xau_pack.control/3", written["schema"])
+        self.assertEqual(CONTROL_SCHEMA, written["schema"])
         self.assertEqual({}, written["members"])
 
     def test_failed_real_close_is_retained_and_retried(self) -> None:

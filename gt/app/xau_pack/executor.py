@@ -47,10 +47,12 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -63,16 +65,28 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 STATE_SCHEMA = "gt.xau_pack.state/1"
 EXTERNAL_STATE_SCHEMA = "pulsetrader.external_state/1"
 ACK_SCHEMA = "gold.exec/1/ack"
-CONTROL_SCHEMA = "gt.xau_pack.control/4"
+CONTROL_SCHEMA = "gt.xau_pack.control/5"
 # Older generations that share the current semantics; refresh_control()
-# rewrites them to CONTROL_SCHEMA. /3 added the ``members`` map and /4 the
-# ``members_enabled`` master map on top of the same reverse/sync_real pair.
+# rewrites them to CONTROL_SCHEMA. /3 added the ``members`` map, /4 the
+# ``members_enabled`` master map, and /5 the per-account ``accounts`` map
+# (enabled + lot_multiplier) used by the multi-account mirror.
 COMPATIBLE_CONTROL_SCHEMAS = (
     CONTROL_SCHEMA,
+    "gt.xau_pack.control/4",
     "gt.xau_pack.control/3",
     "gt.xau_pack.control/2",
 )
 LEGACY_CONTROL_SCHEMA = "gt.xau_pack.control/1"
+# Primary real account id: the [exchange] account on the main control socket.
+# [[real_accounts]] entries carry their own generated ids.
+PRIMARY_ACCOUNT_ID = "live"
+# Gate TradFi XAUUSD order size rules (public symbol detail): min 0.01 lots,
+# step 0.01 lots, max 10 lots. The mirror computes each account's real size as
+# sim_lots * lot_multiplier and rounds to the 0.01 step; anything below the
+# minimum is skipped (never silently upsized).
+MIN_REAL_LOTS = 0.01
+LOT_STEP = Decimal("0.01")
+MAX_LOT_MULTIPLIER = 1000.0
 # Per-member real-mirror modes. "sync" and "reverse" place real orders;
 # "off" disables that member's mirror even while a global switch is on. A
 # member missing from the map inherits the globals (see _member_mode).
@@ -209,6 +223,51 @@ def _parse_member_enabled(data: dict[str, Any]) -> dict[str, bool]:
     return enabled
 
 
+def _parse_accounts(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Read the per-account follow switches and lot multipliers (schema 5).
+
+    ``accounts`` maps account id -> ``{"enabled": bool, "lot_multiplier": n}``.
+    Invalid entries are dropped as a whole (the account then falls back to the
+    fail-safe default: the primary "live" account stays enabled on a legacy
+    file, every follower stays off until explicitly enabled). ``enabled`` must
+    be a real JSON boolean; the multiplier, when present, must be a finite
+    positive number within the documented cap.
+    """
+    raw = data.get("accounts")
+    if not isinstance(raw, dict):
+        return {}
+    accounts: dict[str, dict[str, Any]] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key or not isinstance(value, dict):
+            continue
+        enabled = value.get("enabled")
+        if not isinstance(enabled, bool):
+            continue
+        multiplier = value.get("lot_multiplier", 1.0)
+        if isinstance(multiplier, bool) or not isinstance(multiplier, (int, float)):
+            continue
+        multiplier = float(multiplier)
+        if (not math.isfinite(multiplier) or multiplier <= 0.0
+                or multiplier > MAX_LOT_MULTIPLIER):
+            continue
+        accounts[key] = {
+            "enabled": enabled,
+            "lot_multiplier": multiplier,
+        }
+    return accounts
+
+
+def _accounts_payload(accounts: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Canonical serialization of the per-account map for the control file."""
+    return {
+        str(key): {
+            "enabled": bool(value.get("enabled", False)),
+            "lot_multiplier": float(value.get("lot_multiplier", 1.0)),
+        }
+        for key, value in sorted(accounts.items())
+    }
+
+
 def _exclusive_toggles(reverse: bool,
                        sync_real: bool) -> tuple[bool, bool, bool]:
     """Enforce the one-real-mode rule on a pair of switch values.
@@ -279,6 +338,13 @@ class PackConfig:
     sim_data_dir: Path = REPO_ROOT / "data/xau_pack/sim_data"
     poll_interval_ms: int = 500
     max_mark_age_ms: int = 5000
+    # Multi-account target identity (set by gt_runtime.py, one executor
+    # instance per real account). The primary instance keeps the historical
+    # behaviour: it handles signal files and writes external_state.json.
+    account_id: str = PRIMARY_ACCOUNT_ID
+    is_primary: bool = True
+    handle_signals: bool = True
+    write_external_state: bool = True
     raw: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -333,6 +399,14 @@ class XauPackExecutor:
         # Per-member master switches (control file ``members_enabled`` map).
         # Missing name means enabled; only an explicit false disables.
         self.member_enabled: dict[str, bool] = {}
+        # Multi-account identity: one executor instance runs per real account.
+        # The primary instance keeps the historical "live" id and signal duties.
+        self.account_id = str(getattr(config, "account_id", "")
+                              or PRIMARY_ACCOUNT_ID)
+        self.is_primary = bool(getattr(config, "is_primary", True))
+        # Per-account follow switches and lot multipliers (control file
+        # ``accounts`` map). Empty until refresh_control() reads the file.
+        self.accounts: dict[str, dict[str, Any]] = {}
         self.state: dict[str, Any] = _load_json(config.state_file, {})
         self.state.setdefault("schema", STATE_SCHEMA)
         self.state.setdefault("processed", [])
@@ -444,20 +518,25 @@ class XauPackExecutor:
                 # the globals instead of arming on a malformed value.
                 self.member_modes = _parse_member_modes(data)
                 self.member_enabled = _parse_member_enabled(data)
+                # Per-account follow switches + lot multipliers (schema 5).
+                # Missing map = legacy behaviour (primary follows, followers
+                # stay off until bound and enabled).
+                self.accounts = _parse_accounts(data)
                 if str(data.get("schema") or "") != CONTROL_SCHEMA:
                     rewrite = True
                     reason = reason or "upgrading the control-file schema"
-            if rewrite:
+            if rewrite and self.is_primary:
                 # Rewrite so every reader (the dashboards poll the file)
                 # sees the mode the executor actually runs. set_control()
-                # also refreshes _control_mtime.
+                # also refreshes _control_mtime. Follower instances only read:
+                # one writer keeps the shared file's mtime stable.
                 log.warning("control file normalized (%s); rewriting the "
                             "file", reason)
                 self.set_control(reverse=self.reverse,
                                  sync_real=self.sync_real)
             else:
                 self._control_mtime = mtime
-        if not path.exists():
+        if not path.exists() and self.is_primary:
             _atomic_write(path, {
                 "schema": CONTROL_SCHEMA,
                 "reverse": self.reverse,
@@ -465,13 +544,15 @@ class XauPackExecutor:
                 "members": dict(sorted(self.member_modes.items())),
                 "members_enabled": dict(
                     sorted(self.member_enabled.items())),
+                "accounts": _accounts_payload(self.accounts),
                 "updated_at": mapping.now_tz().isoformat(timespec="seconds"),
             })
 
     def set_control(self, *, reverse: bool | None = None,
                     sync_real: bool | None = None,
                     members: dict[str, str] | None = None,
-                    members_enabled: dict[str, bool] | None = None
+                    members_enabled: dict[str, bool] | None = None,
+                    accounts: dict[str, dict[str, Any]] | None = None
                     ) -> dict[str, Any]:
         # Turning one switch on explicitly turns the other off: both place
         # real orders (same direction vs opposite) and may never run
@@ -505,12 +586,24 @@ class XauPackExecutor:
                 for key, value in members_enabled.items()
                 if isinstance(key, str) and key and isinstance(value, bool)
             }
+        if accounts is not None:
+            # Replace rule (same as the maps above): the caller supplies the
+            # complete per-account map; malformed entries are dropped.
+            self.accounts = _parse_accounts({"accounts": accounts})
+        else:
+            # Preserve account switches other writers may have set since this
+            # instance's last poll; never erase them with a stale cache.
+            current = _load_json(self.config.control_file, {})
+            parsed_accounts = _parse_accounts(current)
+            if parsed_accounts:
+                self.accounts = parsed_accounts
         payload = {
             "schema": CONTROL_SCHEMA,
             "reverse": self.reverse,
             "sync_real": self.sync_real,
             "members": dict(sorted(self.member_modes.items())),
             "members_enabled": dict(sorted(self.member_enabled.items())),
+            "accounts": _accounts_payload(self.accounts),
             "updated_at": mapping.now_tz().isoformat(timespec="seconds"),
         }
         _atomic_write(self.config.control_file, payload)
@@ -856,7 +949,8 @@ class XauPackExecutor:
         #    opens the same side untouched. The two are mutually exclusive
         #    (see _exclusive_toggles); an orientation is latched on the
         #    position so later switch flips cannot re-orient it.
-        mirror_real = self.reverse or self.sync_real
+        mirror_real = self._account_enabled() and (
+            self.reverse or self.sync_real)
         real_side, real_stop, real_target = PositionView.mirror_levels(
             price, self.reverse, stance, stop, target)
 
@@ -1057,12 +1151,22 @@ class XauPackExecutor:
         client = self.connect_real()
         if client is None:
             return "failed"
+        real_lots = self._real_lots(view.lots)
+        if real_lots is None:
+            log.warning("%s pack mirror %s skipped: lot_multiplier leaves "
+                        "%.4f lots below the 0.01 minimum",
+                        self.account_id, view.strategy_id, view.lots)
+            return "failed"
         side, stop, target = view.real_levels()
-        client_id = f"xau_pack:{view.strategy_id}:real:{seq}"
+        client_id = (
+            f"xau_pack:{view.strategy_id}:real:{seq}"
+            if self.is_primary
+            else f"xau_pack:{view.strategy_id}:real:{self.account_id}:{seq}")
         # Persist the id BEFORE sending: if the response is lost, the lookup
         # in reconcile() can still recover the real position instead of
         # leaving it untracked.
         view.extra["real_client_order_id"] = client_id
+        view.extra["real_lots"] = real_lots
         # Same late-fill window as the account mirror: a lost reply does not
         # prove the pack's real order failed.
         sent_ms = int(time.time() * 1000)
@@ -1073,7 +1177,7 @@ class XauPackExecutor:
             client.open_order(
                 self.config.symbol,
                 side,
-                view.lots,
+                real_lots,
                 market_type="cfd",
                 order_type="market",
                 leverage=REAL_CFD_LEVERAGE,
@@ -1097,7 +1201,7 @@ class XauPackExecutor:
                 return "failed"
             return "unconfirmed"
         log.warning("REAL mirror open %s %s lots=%s sl=%s tp=%s id=%s",
-                    view.strategy_id, side, view.lots, stop, target,
+                    view.strategy_id, side, real_lots, stop, target,
                     client_id)
         return "ok" if self._resolve_real_position(view) == "resolved" \
             else "unconfirmed"
@@ -1333,12 +1437,68 @@ class XauPackExecutor:
     # order flow — so an operator switch means "the real account follows the
     # simulated account", not "the pack mirrors itself".
 
+    def _account_enabled(self) -> bool:
+        """True when this account's follow switch is on.
+
+        ``accounts[id].enabled`` is authoritative; a missing entry falls back
+        to the legacy rule: the primary "live" account follows (matching
+        pre-schema-5 files), every follower account stays off until explicitly
+        enabled in the control file.
+        """
+        entry = self.accounts.get(self.account_id)
+        if entry is not None:
+            return bool(entry.get("enabled", False))
+        return self.is_primary and PRIMARY_ACCOUNT_ID == self.account_id
+
+    def _lot_multiplier(self) -> float:
+        """Per-account quantity multiplier; 1.0 when unset or malformed."""
+        entry = self.accounts.get(self.account_id)
+        if entry is None:
+            return 1.0
+        try:
+            value = float(entry.get("lot_multiplier", 1.0))
+        except (TypeError, ValueError):
+            return 1.0
+        if not math.isfinite(value) or value <= 0.0:
+            return 1.0
+        return value
+
+    def _real_lots(self, sim_lots: float) -> float | None:
+        """Real order quantity for this account, or None when below minimum.
+
+        Gate's TradFi XAUUSD contract accepts 0.01-lot steps with a 0.01-lot
+        minimum: the simulated quantity is multiplied by the account's
+        lot_multiplier and rounded half-up to the step. A size that still
+        rounds below 0.01 is refused instead of silently upsized.
+        """
+        try:
+            raw = float(sim_lots) * self._lot_multiplier()
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(raw) or raw <= 0.0:
+            return None
+        raw_decimal = Decimal(str(raw))
+        # Below the venue minimum is refused rather than rounded up: a 0.5x
+        # multiplier on a 0.01-lot sim position would otherwise double the
+        # operator's intended size to the 0.01 minimum.
+        if raw_decimal < LOT_STEP:
+            return None
+        rounded = raw_decimal.quantize(LOT_STEP, rounding=ROUND_HALF_UP)
+        if rounded < Decimal(str(MIN_REAL_LOTS)):
+            return None
+        return float(rounded)
+
     def _account_active(self) -> bool:
-        """True while any operator switch asks the real account to follow.
+        """True while this account's switch and any operator switch ask the
+        real account to follow.
 
         A member whose master switch is off never counts, even when its
-        ``members`` entry names a real mode: the master switch wins.
+        ``members`` entry names a real mode: the master switch wins. A disabled
+        account never counts either: it behaves like every switch being off
+        (existing mirrors still follow to the close; re-enabling re-seeds).
         """
+        if not self._account_enabled():
+            return False
         return (self.reverse or self.sync_real
                 or any("off" != self._member_effective_mode(member)
                        for member in self.member_modes))
@@ -1367,10 +1527,13 @@ class XauPackExecutor:
         """Effective real-mirror mode for one member name.
 
         Resolution order:
+        0. A disabled account forces "off" for every member.
         1. An explicit ``members_enabled: false`` forces "off" (master wins).
         2. An explicit ``members`` mode wins.
         3. Otherwise the global pair applies (reverse beats sync).
         """
+        if not self._account_enabled():
+            return "off"
         if not self._member_is_enabled(member):
             return "off"
         explicit = self.member_modes.get(member) if member else None
@@ -1566,7 +1729,8 @@ class XauPackExecutor:
             want_side = str(rec.get("side") or "")
             if reversed_:
                 want_side = "sell" if want_side == "buy" else "buy"
-            want_lots = float(rec.get("lots") or 0.0)
+            want_lots = float(rec.get("real_lots")
+                              or rec.get("lots") or 0.0)
             claimed = self._unclaimed_real_ids(rec) | hedge_ids
             candidates = [
                 row for row in rows
@@ -1661,11 +1825,22 @@ class XauPackExecutor:
                         sim_id)
             rec["ignored"] = True
             return rec
+        real_lots = self._real_lots(rec["lots"])
+        if real_lots is None:
+            reason = (f"lot_multiplier leaves {rec['lots']} lots below the "
+                      "0.01 lot minimum")
+            log.warning("account mirror %s (%s) skipped: %s", sim_id,
+                        self.account_id, reason)
+            rec["ignored"] = True
+            rec["ignore_reason"] = reason
+            return rec
+        rec["real_lots"] = real_lots
         client = self.connect_real(force=True)
         if client is None:
             self._account_defer(rec)
             return rec
-        client_id = f"sim_mirror:{sim_id}"
+        client_id = (f"sim_mirror:{sim_id}" if self.is_primary
+                     else f"sim_mirror:{self.account_id}:{sim_id}")
         # Persist the id BEFORE sending: a lost response is recovered by
         # reconcile from the real position book, keyed on this id.
         rec["client_order_id"] = client_id
@@ -1682,7 +1857,7 @@ class XauPackExecutor:
             client.open_order(
                 self.config.symbol,
                 side,
-                rec["lots"],
+                real_lots,
                 market_type="cfd",
                 order_type="market",
                 leverage=REAL_CFD_LEVERAGE,
@@ -1715,9 +1890,10 @@ class XauPackExecutor:
                 return rec
             self._account_defer(rec)
             return rec
-        log.warning("account REAL mirror open %s %s lots=%s sl=%s tp=%s id=%s",
-                    rec.get("strategy_id"), side, rec["lots"], sl, tp,
-                    client_id)
+        log.warning("account REAL mirror open %s %s lots=%s (sim %s) "
+                    "sl=%s tp=%s id=%s",
+                    rec.get("strategy_id"), side, real_lots, rec["lots"],
+                    sl, tp, client_id)
         rec["applied_sl"] = sl
         rec["applied_tp"] = tp
         if "resolved" != self._account_resolve(rec):
@@ -1885,7 +2061,8 @@ class XauPackExecutor:
                 want_side = str(rec.get("side") or "")
                 if reversed_:
                     want_side = "sell" if want_side == "buy" else "buy"
-                want_lots = float(rec.get("lots") or 0.0)
+                want_lots = float(rec.get("real_lots")
+                              or rec.get("lots") or 0.0)
                 claimed = self._unclaimed_real_ids(rec) | hedge_ids
                 candidates = [
                     row for row in rows
@@ -1982,7 +2159,7 @@ class XauPackExecutor:
         # a global switch never retro-opens. This only tracks the GLOBAL pair;
         # an explicit member mode must not consume the global edge, or a later
         # global-on would back-fill instead of seeding.
-        global_on = self.reverse or self.sync_real
+        global_on = self._account_enabled() and (self.reverse or self.sync_real)
         if global_on and not self.state.get("account_mirror_armed"):
             for key, row in by_key.items():
                 member = _member_of_strategy(str(row.get("strategy_id") or ""))
@@ -2235,10 +2412,12 @@ class XauPackExecutor:
     def run_once(self) -> list[dict[str, Any]]:
         self.refresh_control()
         self.connect()
-        acks = self.process_pending()
-        self.reconcile()
+        acks = self.process_pending() if self.config.handle_signals else []
+        if self.config.handle_signals:
+            self.reconcile()
         self.reconcile_account()
-        self.write_external_state()
+        if self.config.write_external_state:
+            self.write_external_state()
         return acks
 
     def run_forever(self, stop_event: Any | None = None) -> None:
@@ -2247,10 +2426,12 @@ class XauPackExecutor:
         while not (stop_event and stop_event.is_set()):
             try:
                 self.refresh_control()
-                self.process_pending()
-                self.reconcile()
+                if self.config.handle_signals:
+                    self.process_pending()
+                    self.reconcile()
                 self.reconcile_account()
-                self.write_external_state()
+                if self.config.write_external_state:
+                    self.write_external_state()
             except Exception:  # noqa: BLE001 - keep the executor alive
                 log.exception("executor loop iteration failed")
             # Wake immediately on a sim order event; the timeout keeps the

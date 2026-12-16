@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QVariantList>
 #include <QtQml/qqmlregistration.h>
 
 class QProcess;
@@ -45,7 +46,8 @@ public:
     Q_INVOKABLE bool start(const QString& apiKey, const QString& apiSecret,
                            const QString& network, const QString& market,
                            const QString& proxy, const QString& symbols,
-                           int port);
+                           int port,
+                           const QVariantList& followAccounts = {});
 
     /// Start the SIMULATED engine. In a standalone build it spawns
     /// `pulsetrader paper --config trading.paper.toml`; in an embedded build
@@ -85,7 +87,8 @@ public:
                                              const QString& symbols,
                                              int port,
                                              const QString& runtimeDir,
-                                             const QString& simRepoRoot = QString());
+                                             const QString& simRepoRoot = QString(),
+                                             const QVariantList& followAccounts = {});
 
     /// Build a credential-free paper profile for the in-process engine:
     /// [paper] enabled, control port 8082, repo-root data paths, no [gt].

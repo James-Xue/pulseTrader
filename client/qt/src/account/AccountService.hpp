@@ -2,8 +2,10 @@
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QList>
 #include <QObject>
 #include <QString>
+#include <QVariantList>
 #include <QtQml/qqmlregistration.h>
 
 namespace pulse::client
@@ -31,6 +33,9 @@ class AccountService : public QObject
 
     // Profile fields, populated after unlock and after every save. QML uses
     // them only to prefill the profile form.
+    /// Operator-facing label of the primary (live) Gate account. Empty for
+    /// vaults created before multi-account support; the UI supplies a default.
+    Q_PROPERTY(QString profileName READ profileName NOTIFY profileChanged)
     Q_PROPERTY(QString profileNetwork READ profileNetwork NOTIFY profileChanged)
     Q_PROPERTY(QString profileMarket READ profileMarket NOTIFY profileChanged)
     Q_PROPERTY(QString profileApiKey READ profileApiKey NOTIFY profileChanged)
@@ -39,6 +44,10 @@ class AccountService : public QObject
     /// Active-market watchlist as a comma-separated string, e.g.
     /// "BTC_USDT, ETH_USDT, XAU_USDT".
     Q_PROPERTY(QString profileSymbols READ profileSymbols NOTIFY profileChanged)
+    /// Additional bound Gate accounts (each with its own API key/secret).
+    /// One QVariantMap per entry: {id, name, apiKey, apiSecret, port}. Empty
+    /// while the vault is locked.
+    Q_PROPERTY(QVariantList followAccounts READ followAccounts NOTIFY profileChanged)
 
 public:
     explicit AccountService(QObject* parent = nullptr);
@@ -73,16 +82,43 @@ public:
                                  const QString& proxy,
                                  const QString& symbols);
 
+    /// Update the primary account's display name and API credentials without
+    /// touching the network/market/watchlist settings. Rejects an API key
+    /// already bound to a follower account.
+    Q_INVOKABLE bool savePrimaryAccount(const QString& name,
+                                        const QString& apiKey,
+                                        const QString& apiSecret);
+
+    /// Bind another Gate account. Returns the generated stable id
+    /// ("acct-<8 hex>"), or an empty string with lastError() on failure.
+    /// The control port is assigned from the first free slot in 8083..8099.
+    Q_INVOKABLE QString addFollowAccount(const QString& name,
+                                         const QString& apiKey,
+                                         const QString& apiSecret);
+
+    /// Edit one bound follower account (name and/or credentials). Rejects a
+    /// duplicate API key; the port stays unchanged.
+    Q_INVOKABLE bool updateFollowAccount(const QString& id,
+                                         const QString& name,
+                                         const QString& apiKey,
+                                         const QString& apiSecret);
+
+    /// Remove one bound follower account from the vault. Open positions on
+    /// the exchange are untouched.
+    Q_INVOKABLE bool removeFollowAccount(const QString& id);
+
     [[nodiscard]] bool hasAccount() const { return m_hasAccount; }
     [[nodiscard]] bool unlocked() const { return m_unlocked; }
     [[nodiscard]] QString username() const { return m_username; }
     [[nodiscard]] QString lastError() const { return m_lastError; }
+    [[nodiscard]] QString profileName() const;
     [[nodiscard]] QString profileNetwork() const;
     [[nodiscard]] QString profileMarket() const;
     [[nodiscard]] QString profileApiKey() const;
     [[nodiscard]] QString profileApiSecret() const;
     [[nodiscard]] QString profileProxy() const;
     [[nodiscard]] QString profileSymbols() const;
+    [[nodiscard]] QVariantList followAccounts() const;
 
 signals:
     void stateChanged();
@@ -96,6 +132,15 @@ private:
     void setError(const QString& message);
     void clearError();
     void refreshProfile();
+    /// Raw follower-account objects from the decrypted payload (invalid
+    /// entries dropped). Empty when locked.
+    [[nodiscard]] QList<QJsonObject> followAccountObjects() const;
+    [[nodiscard]] bool isDuplicateKey(const QString& apiKey,
+                                      const QString& exceptId,
+                                      bool includePrimary = true) const;
+    [[nodiscard]] int nextFreeFollowerPort(
+        const QList<QJsonObject>& accounts) const;
+    [[nodiscard]] bool persistPayload();
 
     QByteArray m_key;                 ///< Derived key, valid only when unlocked.
     QJsonObject m_payload;            ///< Decrypted vault contents.

@@ -32,6 +32,16 @@ target_link_libraries(test_config_validator
         GTest::gtest_main
 )
 
+add_executable(test_config_real_accounts
+    test_real_accounts.cpp
+)
+
+target_link_libraries(test_config_real_accounts
+    PRIVATE
+        pulse::core
+        GTest::gtest_main
+)
+
 add_executable(test_param_change_log
     test_param_change_log.cpp
 )
@@ -58,5 +68,6 @@ include(GoogleTest)
 gtest_discover_tests(test_core)
 gtest_discover_tests(test_config_loader)
 gtest_discover_tests(test_config_validator)
+gtest_discover_tests(test_config_real_accounts)
 gtest_discover_tests(test_param_change_log)
 gtest_discover_tests(test_fill_math)

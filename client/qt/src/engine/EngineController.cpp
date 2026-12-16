@@ -73,6 +73,9 @@ constexpr int kSetExternalOrdersTimeoutMs = 5000;
 /// so it shares the close-position budget; list/remove are in-memory and fast
 /// but ride the same socket.
 constexpr int kHedgeTimeoutMs = 30000;
+/// test_account performs one synchronous Gate account query (with the
+/// engine's REST timeout/retries), so allow a generous budget.
+constexpr int kTestAccountTimeoutMs = 45000;
 constexpr int kSignalsTimeoutMs = 10000;
 constexpr int kAccountTimeoutMs = 120000;
 constexpr int kMarketTimeoutMs = 15000;
@@ -368,6 +371,7 @@ void EngineController::disconnectFromEngine()
     // forever while the controller believes a request is still outstanding.
     const bool closing = isInFlight(PollKind::ClosePosition);
     const bool gateWrite = isInFlight(PollKind::SetExternalOrders);
+    const bool testing = isInFlight(PollKind::TestAccount);
     m_inFlight.clear();
     m_paramsRequests.clear();
     if (closing)
@@ -381,6 +385,13 @@ void EngineController::disconnectFromEngine()
     {
         m_externalOrdersInFlight = false;
         emit externalOrdersInFlightChanged();
+    }
+    if (testing)
+    {
+        m_accountTestInFlight = false;
+        emit accountTestInFlightChanged();
+        emit accountTestFinished(
+            false, QStringLiteral("Disconnected before the test finished."));
     }
 }
 
@@ -666,6 +677,81 @@ void EngineController::setExternalOrdersEnabled(bool enabled)
     m_inFlight.insert(id, PollKind::SetExternalOrders);
     m_externalOrdersInFlight = true;
     emit externalOrdersInFlightChanged();
+}
+
+void EngineController::setAccountId(const QString& id)
+{
+    if (id == m_accountId)
+    {
+        return;
+    }
+
+    m_accountId = id;
+    emit accountMetaChanged();
+}
+
+void EngineController::setAccountName(const QString& name)
+{
+    if (name == m_accountName)
+    {
+        return;
+    }
+
+    m_accountName = name;
+    emit accountMetaChanged();
+}
+
+void EngineController::setAccountPort(int port)
+{
+    if (port == m_accountPort)
+    {
+        return;
+    }
+
+    m_accountPort = port;
+    emit accountMetaChanged();
+}
+
+void EngineController::testAccount(const QString& apiKey,
+                                   const QString& apiSecret,
+                                   const QString& market)
+{
+    const QString key = apiKey.trimmed();
+    const QString secret = apiSecret.trimmed();
+    const QString target = market.trimmed();
+
+    // 1. Local validation: fail fast with a specific message instead of a
+    //    round trip for empty fields.
+    if (key.isEmpty() || secret.isEmpty())
+    {
+        emit accountTestFinished(
+            false, tr("Enter the API key and secret first."));
+        return;
+    }
+
+    if (RpcClient::State::Ready != m_rest->state())
+    {
+        emit accountTestFinished(
+            false, tr("The control socket is not connected."));
+        return;
+    }
+
+    if (isInFlight(PollKind::TestAccount))
+    {
+        return;
+    }
+
+    // 2. One read-only probe at a time; the reply is routed by request id.
+    QJsonObject params;
+    params[QStringLiteral("apiKey")] = key;
+    params[QStringLiteral("apiSecret")] = secret;
+    params[QStringLiteral("market")] =
+        target.isEmpty() ? QStringLiteral("cfd") : target;
+    const qint64 id =
+        m_rest->call(methods::kTestAccount, params, kTestAccountTimeoutMs);
+    m_inFlight.insert(id, PollKind::TestAccount);
+    m_accountTestInFlight = true;
+    emit accountTestInFlightChanged();
 }
 
 void EngineController::addHedgeOrder(const QString& id, double volume,
@@ -1865,6 +1951,38 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         emit statusChanged();
         break;
     }
+    case PollKind::TestAccount:
+    {
+        m_accountTestInFlight = false;
+        emit accountTestInFlightChanged();
+
+        if (!result.value(QStringLiteral("ok")).toBool(false))
+        {
+            QString error = result.value(QStringLiteral("error")).toString();
+
+            if (error.isEmpty())
+            {
+                error = tr("Account test failed.");
+            }
+
+            emit accountTestFinished(false, error);
+            break;
+        }
+
+        const QString market =
+            result.value(QStringLiteral("market")).toString().toUpper();
+        const QString currency =
+            result.value(QStringLiteral("currency")).toString(
+                QStringLiteral("USD"));
+        const double equity =
+            result.value(QStringLiteral("equity")).toDouble();
+        emit accountTestFinished(
+            true, tr("%1 OK · equity %2 %3")
+                      .arg(market)
+                      .arg(equity, 0, 'f', 2)
+                      .arg(currency));
+        break;
+    }
     case PollKind::ListHedgeOrders:
     case PollKind::AddHedgeOrder:
     case PollKind::RemoveHedgeOrder:
@@ -2742,6 +2860,13 @@ void EngineController::handleFailure(PollKind kind, const RpcError& error)
         emit externalOrdersInFlightChanged();
         emit statusChanged();
     }
+
+    if (PollKind::TestAccount == kind)
+    {
+        m_accountTestInFlight = false;
+        emit accountTestInFlightChanged();
+        emit accountTestFinished(false, error.toString());
+    }
 }
 
 void EngineController::markFresh(PollKind kind)
@@ -2905,6 +3030,7 @@ void EngineController::onConnectionStateChanged()
         // without it the Close buttons would never leave their disabled state.
         const bool closing = isInFlight(PollKind::ClosePosition);
         const bool gateWrite = isInFlight(PollKind::SetExternalOrders);
+        const bool testing = isInFlight(PollKind::TestAccount);
         m_inFlight.clear();
         m_paramsRequests.clear();
         if (closing)
@@ -2919,6 +3045,15 @@ void EngineController::onConnectionStateChanged()
         {
             m_externalOrdersInFlight = false;
             emit externalOrdersInFlightChanged();
+        }
+        if (testing)
+        {
+            m_accountTestInFlight = false;
+            emit accountTestInFlightChanged();
+            emit accountTestFinished(
+                false,
+                QStringLiteral(
+                    "The control socket disconnected before the test finished."));
         }
     }
 }

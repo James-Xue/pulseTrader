@@ -1,4 +1,6 @@
 #include <QtTest>
+#include <QVariantList>
+#include <QVariantMap>
 
 #include <QFile>
 #include <QJsonObject>
@@ -22,6 +24,7 @@ private slots:
     void corruptVaultFails();
     void fileIsOwnerOnly();
     void configMainnet();
+    void configEmitsFollowAccounts();
     void configTestnetForcesFutures();
     void configEscapesSecret();
     void configEmbedsGtRuntime();
@@ -199,6 +202,57 @@ void TestSecretStore::configMainnet()
     QVERIFY(rooted.contains(
         QStringLiteral("dbPath = \"/repo/data/trades.db\"")));
     QVERIFY(rooted.contains(QStringLiteral("markets = [\"cfd\"]")));
+}
+
+void TestSecretStore::configEmitsFollowAccounts()
+{
+    QVariantMap good;
+    good[QStringLiteral("id")] = QStringLiteral("acct-abc12345");
+    good[QStringLiteral("name")] = QStringLiteral("Gold Two");
+    good[QStringLiteral("apiKey")] = QStringLiteral("k2");
+    good[QStringLiteral("apiSecret")] = QStringLiteral("s\"2");
+    good[QStringLiteral("port")] = 8083;
+
+    // Unsafe ids and colliding ports are skipped defensively.
+    QVariantMap traversal;
+    traversal[QStringLiteral("id")] = QStringLiteral("../evil");
+    traversal[QStringLiteral("apiKey")] = QStringLiteral("k3");
+    traversal[QStringLiteral("apiSecret")] = QStringLiteral("s3");
+    traversal[QStringLiteral("port")] = 8084;
+
+    QVariantMap duplicatePort;
+    duplicatePort[QStringLiteral("id")] = QStringLiteral("acct-dup00000");
+    duplicatePort[QStringLiteral("apiKey")] = QStringLiteral("k4");
+    duplicatePort[QStringLiteral("apiSecret")] = QStringLiteral("s4");
+    duplicatePort[QStringLiteral("port")] = 8083;
+
+    const QVariantList followers{ good, traversal, duplicatePort };
+    const QString config = EngineLauncher::buildConfig(
+        QStringLiteral("KEY"), QStringLiteral("SECRET"),
+        QStringLiteral("mainnet"), QStringLiteral("cfd"), QString(),
+        QStringLiteral("XAUUSD"), 8081, QStringLiteral("/tmp/rt"),
+        QStringLiteral("/repo"), followers);
+
+    QVERIFY(config.contains(QStringLiteral("trade_db_by_account = true")));
+    QVERIFY(config.contains(QStringLiteral("[[real_accounts]]")));
+    QCOMPARE(config.count(QStringLiteral("[[real_accounts]]")), 1);
+    QVERIFY(config.contains(QStringLiteral("id = \"acct-abc12345\"")));
+    QVERIFY(config.contains(QStringLiteral("name = \"Gold Two\"")));
+    QVERIFY(config.contains(QStringLiteral("api_key = \"k2\"")));
+    QVERIFY(config.contains(QStringLiteral("api_secret = \"s\\\"2\"")));
+    QVERIFY(config.contains(QStringLiteral("control_port = 8083")));
+    QVERIFY(config.contains(QStringLiteral(
+        "db_path = \"/repo/data/accounts/acct-abc12345/trades.db\"")));
+    QVERIFY(!config.contains(QStringLiteral("../evil")));
+    QVERIFY(!config.contains(QStringLiteral("acct-dup00000")));
+
+    // A profile without followers emits no array-of-tables block.
+    const QString plain = EngineLauncher::buildConfig(
+        QStringLiteral("KEY"), QStringLiteral("SECRET"),
+        QStringLiteral("mainnet"), QStringLiteral("cfd"), QString(),
+        QStringLiteral("XAUUSD"), 8081, QStringLiteral("/tmp/rt"),
+        QStringLiteral("/repo"));
+    QVERIFY(!plain.contains(QStringLiteral("[[real_accounts]]")));
 }
 
 void TestSecretStore::configTestnetForcesFutures()

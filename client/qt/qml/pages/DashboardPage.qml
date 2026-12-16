@@ -20,10 +20,16 @@ Flickable {
     /// dashboard never switches between them, it renders both.
     property var liveController
     property var paperController
+    /// Follower account controllers ([[real_accounts]]): one per extra bound
+    /// Gate account. The primary account remains liveController.
+    property var accountControllers
+    readonly property var followerControllers:
+        root.accountControllers ? root.accountControllers.controllers : []
     /// Pending close request while the confirmation dialog is open. Stored as
     /// a plain object so the dialog still describes the row if the positions
     /// model refreshes underneath it.
     property var pendingClose: null
+    /// Pending follow-switch confirmation ({id, title}).
     /// One-line outcome of the most recent close (engine error or order id).
     property string closeStatus: ""
     property bool closeStatusOk: false
@@ -188,6 +194,57 @@ Flickable {
             // The popup window exists only after the open has been processed.
             Qt.callLater(function () { historyDialog.bringToFront() })
         }
+    }
+
+    /// Endpoint string for a follower card while its controller is detached.
+    function followerEndpoint(controller) {
+        if (!controller) {
+            return ""
+        }
+        if (controller.endpoint.length > 0) {
+            return controller.endpoint
+        }
+        return "127.0.0.1:" + controller.accountPort
+    }
+
+    /// PackControl-backed follow lookups. Reading `pack.accounts` inside the
+    /// binding makes QML re-evaluate when the control file changes.
+    function followEnabledFor(id) {
+        const accounts = pack.accounts
+        return accounts ? pack.accountEnabled(id) : false
+    }
+
+    function followMultiplierFor(id) {
+        const accounts = pack.accounts
+        return accounts ? pack.accountLotMultiplier(id) : 1.0
+    }
+
+    /// Enable requires confirmation because real orders will be placed;
+    /// disabling is immediate and always allowed.
+    function requestFollow(id, title, enabled) {
+        if (enabled) {
+            root.pendingFollow = { id: id, title: title }
+            followConfirm.open()
+        } else {
+            pack.setAccountEnabled(id, false)
+        }
+    }
+
+    /// Per-account cards for the positions grid: LIVE, SIM, then followers.
+    function positionCards() {
+        const cards = [
+            { controller: root.liveController, title: qsTr("LIVE"), tone: "live" },
+            { controller: root.paperController, title: qsTr("SIM"), tone: "paper" }
+        ]
+        if (!root.ethPaperActive) {
+            const followers = root.followerControllers
+            for (let i = 0; i < followers.length; ++i) {
+                cards.push({ controller: followers[i],
+                             title: followers[i].accountName,
+                             tone: "live" })
+            }
+        }
+        return cards
     }
 
     /// Stage a full close and ask first. The engine treats a missing quantity
@@ -397,6 +454,12 @@ Flickable {
                          ? root.monitorError
                          : qsTr("Read-only real futures account (ETH monitor)."))
                       : qsTr("Start the live engine from the connection profile.")
+                showFollow: !root.ethPaperActive
+                followEnabled: root.followEnabledFor("live")
+                lotMultiplier: root.followMultiplierFor("live")
+                onFollowToggled: function(enabled) {
+                    root.requestFollow("live", qsTr("LIVE"), enabled)
+                }
                 onHistoryRequested: root.openHistory(root.liveController,
                                                      qsTr("LIVE"), "live",
                                                      "127.0.0.1:8081")
@@ -415,6 +478,31 @@ Flickable {
                 onHistoryRequested: root.openHistory(root.paperController,
                                                      qsTr("SIM"), "paper",
                                                      "127.0.0.1:8082")
+            }
+
+            Repeater {
+                model: root.ethPaperActive ? [] : root.followerControllers
+
+                delegate: AccountSnapshotCard {
+                    Layout.fillWidth: true
+                    controller: modelData
+                    market: "cfd"
+                    title: modelData.accountName
+                    preferTitle: true
+                    tone: "live"
+                    endpoint: root.followerEndpoint(modelData)
+                    hint: qsTr("Follower stack is not running. Restart the client after adding or editing accounts.")
+                    showFollow: true
+                    followEnabled: root.followEnabledFor(modelData.accountId)
+                    lotMultiplier: root.followMultiplierFor(modelData.accountId)
+                    onFollowToggled: function(enabled) {
+                        root.requestFollow(modelData.accountId,
+                                           modelData.accountName, enabled)
+                    }
+                    onHistoryRequested: root.openHistory(
+                        modelData, modelData.accountName, "live",
+                        root.followerEndpoint(modelData))
+                }
             }
         }
 
@@ -518,12 +606,7 @@ Flickable {
             rowSpacing: Style.gap
 
             Repeater {
-                model: [
-                    { controller: root.liveController,
-                      title: qsTr("LIVE"), tone: "live" },
-                    { controller: root.paperController,
-                      title: qsTr("SIM"), tone: "paper" }
-                ]
+                model: root.positionCards()
 
                 delegate: Rectangle {
                     id: positionsCard
@@ -810,8 +893,9 @@ Flickable {
             const qty = Format.qty(p.quantity)
             const pnl = Format.signed(p.unrealized_pnl)
             if ("live" === root.pendingClose.accountTone) {
-                return qsTr("Send a market close for %1 %2 (qty %3, uPnL %4) on the LIVE account. Real money: the position closes immediately and cannot be restored.")
+                return qsTr("Send a market close for %1 %2 (qty %3, uPnL %4) on the %5 account. Real money: the position closes immediately and cannot be restored.")
                         .arg(side).arg(symbol).arg(qty).arg(pnl)
+                        .arg(String(root.pendingClose.accountTitle || "LIVE"))
             }
             return qsTr("Close %1 %2 (qty %3, uPnL %4) on the SIM account? Only the simulated ledger is affected.")
                     .arg(side).arg(symbol).arg(qty).arg(pnl)
@@ -849,6 +933,18 @@ Flickable {
         target: root.paperController
 
         function onClosePositionFinished(ok, message) {
+            root.closeStatusOk = ok
+            root.closeStatus = message
+            closeStatusTimer.restart()
+        }
+    }
+
+    /// Follower controllers report through AccountControllers, which forwards
+    /// every controller's closePositionFinished to one signal.
+    Connections {
+        target: root.accountControllers
+
+        function onCloseFinished(ok, message) {
             root.closeStatusOk = ok
             root.closeStatus = message
             closeStatusTimer.restart()
@@ -935,6 +1031,25 @@ Flickable {
         if (root.visible) {
             root.ensureQuoteStream()
         }
+    }
+
+    ConfirmDialog {
+        id: followConfirm
+        title: qsTr("Enable following?")
+        message: root.pendingFollow
+                 ? qsTr("Let %1 follow the simulated account's opens, SL/TP changes and closes. Real money will be used on that Gate account. The global Sync real / Reverse direction and member switches also apply.")
+                       .arg(root.pendingFollow.title)
+                 : ""
+        confirmText: qsTr("Follow")
+        destructive: true
+
+        onConfirmed: {
+            if (root.pendingFollow) {
+                pack.setAccountEnabled(root.pendingFollow.id, true)
+                root.pendingFollow = null
+            }
+        }
+        onRejected: root.pendingFollow = null
     }
 
     ConfirmDialog {

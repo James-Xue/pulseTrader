@@ -50,6 +50,11 @@ class PackControl : public QObject
     /// Per-member master switches: member name -> bool. Members not present
     /// are enabled (the contract's default for a missing entry).
     Q_PROPERTY(QVariantMap membersEnabled READ membersEnabled NOTIFY changed)
+    /// Per-account follow switches and lot multipliers (control schema 5):
+    /// account id -> {"enabled": bool, "lot_multiplier": number}. A missing
+    /// entry means the primary "live" account is enabled and every follower
+    /// stays off (the executor's fail-safe default).
+    Q_PROPERTY(QVariantMap accounts READ accounts NOTIFY changed)
     /// Absolute path of the control file (shown as a tooltip).
     Q_PROPERTY(QString path READ path CONSTANT)
     /// Last read/write error, empty when healthy.
@@ -79,6 +84,22 @@ class PackControl : public QObject
     /// and re-enabling restores the direction that was already chosen.
     Q_INVOKABLE void setMemberEnabled(const QString &member, bool enabled);
 
+    /// True unless the account carries an explicit `accounts` entry with
+    /// enabled=false. A missing entry resolves to the executor's default: the
+    /// primary "live" account follows, followers stay off.
+    Q_INVOKABLE bool accountEnabled(const QString &id) const;
+    /// Per-account quantity multiplier; 1.0 when unset.
+    Q_INVOKABLE double accountLotMultiplier(const QString &id) const;
+    /// Create/update one account's follow switch (creates the entry with a
+    /// 1.0 multiplier when absent).
+    Q_INVOKABLE void setAccountEnabled(const QString &id, bool enabled);
+    /// Set one account's lot multiplier (0 < value <= 1000; creates a
+    /// disabled entry when absent).
+    Q_INVOKABLE void setAccountLotMultiplier(const QString &id, double multiplier);
+    /// Remove one account's entry (when an account is deleted from the vault).
+    Q_INVOKABLE void removeAccount(const QString &id);
+
+    [[nodiscard]] QVariantMap accounts() const { return m_accounts; }
     [[nodiscard]] QString path() const { return m_path; }
     [[nodiscard]] QString lastError() const { return m_lastError; }
 
@@ -109,6 +130,7 @@ class PackControl : public QObject
     bool m_syncReal{false};
     QVariantMap m_memberModes;
     QVariantMap m_membersEnabled;
+    QVariantMap m_accounts;
     QString m_lastError;
     QTimer m_pollTimer;
 };

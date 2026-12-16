@@ -1,4 +1,6 @@
 #include <QtTest>
+#include <QVariantList>
+#include <QVariantMap>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -24,6 +26,7 @@ private slots:
     void initTestCase();
     void symbolNormalisationIsMarketAware();
     void cfdRejectsGarbageAndEmpty();
+    void followAccountsCrud();
     void changePasswordReencryptsVault();
 
 private:
@@ -93,6 +96,104 @@ void TestAccountService::cfdRejectsGarbageAndEmpty()
                                  QStringLiteral("bad-name, ***")));
     QVERIFY2(service.lastError().contains(QStringLiteral("XAUUSD")),
              qPrintable(service.lastError()));
+}
+
+void TestAccountService::followAccountsCrud()
+{
+    AccountService service;
+    service.unlock(QStringLiteral("tester"), QStringLiteral("password123"));
+    QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+    QVERIFY2(service.saveProfile(QStringLiteral("mainnet"),
+                                 QStringLiteral("cfd"),
+                                 QStringLiteral("primary-key"),
+                                 QStringLiteral("primary-secret"), QString(),
+                                 QStringLiteral("XAUUSD")),
+             qPrintable(service.lastError()));
+
+    // 1. A fresh vault has no followers; a newly added account gets a stable
+    //    id and the first free control port.
+    QVERIFY(service.followAccounts().isEmpty());
+    const QString firstId =
+        service.addFollowAccount(QStringLiteral("Gold Two"), QStringLiteral("k2"),
+                                 QStringLiteral("s2"));
+    QVERIFY2(!firstId.isEmpty(), qPrintable(service.lastError()));
+    QVERIFY(firstId.startsWith(QStringLiteral("acct-")));
+    QVERIFY(!service.addFollowAccount(QStringLiteral("Dup key"),
+                                      QStringLiteral("primary-key"),
+                                      QStringLiteral("x"))
+                 .size());
+    QVERIFY(service.lastError().contains(QStringLiteral("already bound")));
+    QVERIFY(!service.addFollowAccount(QStringLiteral("Dup secret"),
+                                      QStringLiteral("k2"), QStringLiteral("x"))
+                 .size());
+
+    QVariantList followers = service.followAccounts();
+    QCOMPARE(followers.size(), 1);
+    QVariantMap entry = followers.at(0).toMap();
+    QCOMPARE(entry.value(QStringLiteral("id")).toString(), firstId);
+    QCOMPARE(entry.value(QStringLiteral("name")).toString(),
+             QStringLiteral("Gold Two"));
+    QCOMPARE(entry.value(QStringLiteral("port")).toInt(), 8083);
+    QCOMPARE(entry.value(QStringLiteral("apiKey")).toString(),
+             QStringLiteral("k2"));
+
+    const QString secondId =
+        service.addFollowAccount(QStringLiteral("Gold Three"),
+                                 QStringLiteral("k3"), QStringLiteral("s3"));
+    QVERIFY2(!secondId.isEmpty(), qPrintable(service.lastError()));
+    QCOMPARE(service.followAccounts().size(), 2);
+    QCOMPARE(service.followAccounts().at(1).toMap()
+                 .value(QStringLiteral("port")).toInt(),
+             8084);
+
+    // 2. The vault persists the follower list across unlock.
+    {
+        AccountService reader;
+        reader.unlock(QStringLiteral("tester"), QStringLiteral("password123"));
+        QVERIFY2(reader.unlocked(), qPrintable(reader.lastError()));
+        QCOMPARE(reader.followAccounts().size(), 2);
+        QCOMPARE(reader.followAccounts().at(0).toMap()
+                     .value(QStringLiteral("apiKey")).toString(),
+                 QStringLiteral("k2"));
+    }
+
+    // 3. Editing keeps the id/port and enforces API-key uniqueness against
+    //    both the primary account and the other follower.
+    QVERIFY(service.updateFollowAccount(firstId, QStringLiteral("Renamed"),
+                                        QStringLiteral("k2b"),
+                                        QStringLiteral("s2b")));
+    entry = service.followAccounts().at(0).toMap();
+    QCOMPARE(entry.value(QStringLiteral("name")).toString(),
+             QStringLiteral("Renamed"));
+    QCOMPARE(entry.value(QStringLiteral("apiKey")).toString(),
+             QStringLiteral("k2b"));
+    QCOMPARE(entry.value(QStringLiteral("port")).toInt(), 8083);
+    QVERIFY(!service.updateFollowAccount(firstId, QStringLiteral("Renamed"),
+                                         QStringLiteral("k3"),
+                                         QStringLiteral("s2b")));
+    QVERIFY(service.lastError().contains(QStringLiteral("already bound")));
+
+    // 4. The primary account can be renamed/re-keyed without touching the
+    //    network/market/watchlist settings; duplicate keys are rejected.
+    QVERIFY2(service.savePrimaryAccount(QStringLiteral("Main"),
+                                        QStringLiteral("primary-key-2"),
+                                        QStringLiteral("primary-secret-2")),
+             qPrintable(service.lastError()));
+    QCOMPARE(service.profileName(), QStringLiteral("Main"));
+    QCOMPARE(service.profileApiKey(), QStringLiteral("primary-key-2"));
+    QCOMPARE(service.profileMarket(), QStringLiteral("cfd"));
+    QVERIFY(!service.savePrimaryAccount(QStringLiteral("Main"),
+                                        QStringLiteral("k2b"),
+                                        QStringLiteral("x")));
+
+    // 5. Removal drops only the selected account.
+    QVERIFY(service.removeFollowAccount(firstId));
+    QCOMPARE(service.followAccounts().size(), 1);
+    QCOMPARE(service.followAccounts().at(0).toMap()
+                 .value(QStringLiteral("id")).toString(),
+             secondId);
+    QVERIFY(!service.removeFollowAccount(firstId));
+    QVERIFY(!service.removeFollowAccount(QStringLiteral("unknown")));
 }
 
 void TestAccountService::changePasswordReencryptsVault()

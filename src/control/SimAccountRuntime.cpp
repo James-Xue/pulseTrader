@@ -125,10 +125,15 @@ SimAccountRuntime::SimAccountRuntime(const PulseConfig &live_cfg,
     m_cfg.control.externalOrdersEnabled = true;
     m_cfg.sqlite.enabled = true;
     m_cfg.sqlite.dbPath = m_sim.db_path;
+    // The simulated ledger is its own database; never let the live profile's
+    // per-API-key trade scoping rewrite it.
+    m_cfg.sqlite.tradeDbByAccount = false;
     m_cfg.sqlite.recordMarketData = false;
     m_cfg.sqlite.recordSignals = false;
     m_cfg.strategy.strategies.clear();
     m_cfg.strategy.signal_only = true;
+    // Runtime identity reported by get_status.account_id.
+    m_cfg.account_id = m_sim.account_id;
 
     // 2. The simulated ledger must not inherit the LIVE risk brakes. The paper
     //    wallet sits below its 11-27 peak, so the live 2%/5% drawdown gates

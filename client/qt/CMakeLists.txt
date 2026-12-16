@@ -49,6 +49,7 @@ qt_add_qml_module(pulseTraderQt
         qml/pages/MarketPage.qml
         qml/pages/GoldTradersPage.qml
         qml/pages/TeamPage.qml
+        qml/pages/AccountsPage.qml
         qml/pages/SettingsPage.qml
         qml/components/TradeDetailDialog.qml
         qml/components/TradeHistoryDialog.qml
@@ -94,6 +95,7 @@ qt_add_qml_module(pulseTraderQt
         src/security/SecretStore.cpp   src/security/SecretStore.hpp
         src/account/AccountService.cpp src/account/AccountService.hpp
         src/engine/EngineController.cpp src/engine/EngineController.hpp
+        src/engine/AccountControllers.cpp src/engine/AccountControllers.hpp
         src/engine/EngineLauncher.cpp  src/engine/EngineLauncher.hpp
         src/engine/EmbeddedEngine.cpp  src/engine/EmbeddedEngine.hpp
         src/mcp/McpHttpServer.cpp      src/mcp/McpHttpServer.hpp

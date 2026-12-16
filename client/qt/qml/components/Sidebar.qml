@@ -41,9 +41,11 @@ Rectangle {
           shortcut: "Ctrl+6", index: 5 },
         { kind: "item", label: qsTr("Team"), icon: "team",
           shortcut: "Ctrl+7", index: 6 },
+        { kind: "item", label: qsTr("Accounts"), icon: "accounts",
+          shortcut: "Ctrl+9", index: 7 },
         { kind: "section", label: "" },
         { kind: "item", label: qsTr("Settings"), icon: "settings",
-          shortcut: "Ctrl+8", index: 7 }
+          shortcut: "Ctrl+8", index: 8 }
     ]
 
     color: Style.sidebarBackground

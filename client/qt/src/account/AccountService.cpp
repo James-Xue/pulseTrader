@@ -2,8 +2,13 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QUuid>
+
+#include <algorithm>
 
 #include "security/SecretStore.hpp"
 
@@ -19,6 +24,15 @@ constexpr int kMinUsernameLength = 2;
 /// Sections of the profile JSON. Kept as constants so a typo cannot silently
 /// read an empty value.
 constexpr char kProfileKey[] = "profile";
+constexpr char kFollowAccountsKey[] = "follow_accounts";
+
+/// Control-port pool for follower accounts. 8081 is the primary stack, 8082
+/// the co-hosted sim stack, 8090 the data server and 8095 the embedded MCP
+/// server; followers start at 8083 and stop before 8100 to stay clear of all
+/// fixed ports.
+constexpr int kFirstFollowerPort = 8083;
+constexpr int kLastFollowerPort = 8099;
+constexpr int kMaxFollowAccounts = 17;
 
 QString profileString(const QJsonObject& payload, const char* key)
 {
@@ -96,6 +110,68 @@ QString normalizeWatchSymbols(const QString& input, const QString& market)
     return symbols.join(QStringLiteral(", "));
 }
 
+/// Strictly validated follower-account entries from the decrypted payload.
+/// Malformed records are dropped rather than handed to the engine (a missing
+/// credential would start a stack that can never sign a request).
+QList<QJsonObject> parseFollowAccounts(const QJsonObject& payload)
+{
+    QList<QJsonObject> list;
+    const QJsonArray raw =
+        payload.value(QString::fromLatin1(kFollowAccountsKey)).toArray();
+    QSet<QString> seenIds;
+
+    for (const QJsonValue& value : raw)
+    {
+        if (!value.isObject())
+        {
+            continue;
+        }
+
+        const QJsonObject object = value.toObject();
+        const QString id = object.value(QStringLiteral("id")).toString().trimmed();
+        const QString apiKey =
+            object.value(QStringLiteral("apiKey")).toString().trimmed();
+        const QString apiSecret =
+            object.value(QStringLiteral("apiSecret")).toString().trimmed();
+        const int port = object.value(QStringLiteral("port")).toInt(0);
+        QString name = object.value(QStringLiteral("name")).toString().trimmed();
+
+        if (id.isEmpty() || apiKey.isEmpty() || apiSecret.isEmpty()
+            || port < 1 || port > 65535 || seenIds.contains(id))
+        {
+            continue;
+        }
+
+        if (name.isEmpty())
+        {
+            name = id;
+        }
+
+        seenIds.insert(id);
+        QJsonObject normalized;
+        normalized[QStringLiteral("id")] = id;
+        normalized[QStringLiteral("name")] = name;
+        normalized[QStringLiteral("apiKey")] = apiKey;
+        normalized[QStringLiteral("apiSecret")] = apiSecret;
+        normalized[QStringLiteral("port")] = port;
+        list.append(normalized);
+    }
+
+    return list;
+}
+
+QJsonArray followAccountsToArray(const QList<QJsonObject>& list)
+{
+    QJsonArray array;
+
+    for (const QJsonObject& entry : list)
+    {
+        array.append(entry);
+    }
+
+    return array;
+}
+
 } // namespace
 
 AccountService::AccountService(QObject* parent)
@@ -168,6 +244,7 @@ void AccountService::createAccount(const QString& username,
     // 3. Start with a mainnet, spot profile and empty credentials; the profile
     //    screen fills them in before the first engine start.
     QJsonObject profile;
+    profile[QStringLiteral("name")] = QString();
     profile[QStringLiteral("network")] = QStringLiteral("mainnet");
     profile[QStringLiteral("market")] = QStringLiteral("spot");
     profile[QStringLiteral("apiKey")] = QString();
@@ -178,6 +255,7 @@ void AccountService::createAccount(const QString& username,
     QJsonObject payload;
     payload[QStringLiteral("username")] = accountName;
     payload[QStringLiteral("profile")] = profile;
+    payload[QString::fromLatin1(kFollowAccountsKey)] = QJsonArray();
 
     QString error;
 
@@ -353,7 +431,19 @@ bool AccountService::saveProfile(const QString& network,
     }
 
     // 2. Update the decrypted payload and re-encrypt it with a fresh IV.
+    //    The same API key may not be bound twice: two stacks signing with one
+    //    account would trade independently against the same funds.
+    if (isDuplicateKey(apiKey.trimmed(), QString(), false))
+    {
+        setError(tr("This API key is already bound to another account."));
+        return false;
+    }
+
+    const QJsonObject previous =
+        m_payload.value(QString::fromLatin1(kProfileKey)).toObject();
     QJsonObject profile;
+    profile[QStringLiteral("name")] =
+        previous.value(QStringLiteral("name")).toString();
     profile[QStringLiteral("network")] = network;
     profile[QStringLiteral("market")] = market;
     profile[QStringLiteral("apiKey")] = apiKey.trimmed();
@@ -372,6 +462,351 @@ bool AccountService::saveProfile(const QString& network,
     }
 
     refreshProfile();
+    return true;
+}
+
+bool AccountService::savePrimaryAccount(const QString& name,
+                                          const QString& apiKey,
+                                          const QString& apiSecret)
+{
+    clearError();
+
+    if (!m_unlocked)
+    {
+        setError(tr("Unlock the local account first."));
+        return false;
+    }
+
+    const QString trimmedKey = apiKey.trimmed();
+    const QString trimmedSecret = apiSecret.trimmed();
+
+    if (trimmedKey.isEmpty() || trimmedSecret.isEmpty())
+    {
+        setError(tr("API key and secret are required."));
+        return false;
+    }
+
+    if (isDuplicateKey(trimmedKey, QString(), false))
+    {
+        setError(tr("This API key is already bound to another account."));
+        return false;
+    }
+
+    QJsonObject profile =
+        m_payload.value(QString::fromLatin1(kProfileKey)).toObject();
+    profile[QStringLiteral("name")] = name.trimmed();
+    profile[QStringLiteral("apiKey")] = trimmedKey;
+    profile[QStringLiteral("apiSecret")] = trimmedSecret;
+    m_payload[QStringLiteral("profile")] = profile;
+
+    if (!persistPayload())
+    {
+        return false;
+    }
+
+    refreshProfile();
+    return true;
+}
+
+QString AccountService::addFollowAccount(const QString& name,
+                                         const QString& apiKey,
+                                         const QString& apiSecret)
+{
+    clearError();
+
+    if (!m_unlocked)
+    {
+        setError(tr("Unlock the local account first."));
+        return {};
+    }
+
+    const QString trimmedKey = apiKey.trimmed();
+    const QString trimmedSecret = apiSecret.trimmed();
+
+    if (trimmedKey.isEmpty() || trimmedSecret.isEmpty())
+    {
+        setError(tr("API key and secret are required."));
+        return {};
+    }
+
+    if (isDuplicateKey(trimmedKey, QString()))
+    {
+        setError(tr("This API key is already bound to another account."));
+        return {};
+    }
+
+    QList<QJsonObject> list = followAccountObjects();
+
+    if (list.size() >= kMaxFollowAccounts)
+    {
+        setError(tr("At most %1 follower accounts can be bound.")
+                     .arg(kMaxFollowAccounts));
+        return {};
+    }
+
+    const int port = nextFreeFollowerPort(list);
+
+    if (0 == port)
+    {
+        setError(tr("No free control port for another account (%1-%2).")
+                     .arg(kFirstFollowerPort)
+                     .arg(kLastFollowerPort));
+        return {};
+    }
+
+    // Stable, never-reused account id: it names the mirror state file and the
+    // per-account data directory, so a deleted account's history/state can
+    // never be inherited by a new one.
+    QString id;
+
+    do
+    {
+        id = QStringLiteral("acct-")
+            + QUuid::createUuid()
+                  .toString(QUuid::WithoutBraces)
+                  .remove(QLatin1Char('-'))
+                  .left(8);
+    } while (std::any_of(list.cbegin(), list.cend(),
+                         [&id](const QJsonObject& entry)
+                         { return entry.value(QStringLiteral("id")).toString() == id; }));
+
+    QString trimmedName = name.trimmed();
+
+    if (trimmedName.isEmpty())
+    {
+        trimmedName = tr("Account %1").arg(list.size() + 2);
+    }
+
+    QJsonObject entry;
+    entry[QStringLiteral("id")] = id;
+    entry[QStringLiteral("name")] = trimmedName;
+    entry[QStringLiteral("apiKey")] = trimmedKey;
+    entry[QStringLiteral("apiSecret")] = trimmedSecret;
+    entry[QStringLiteral("port")] = port;
+    list.append(entry);
+
+    m_payload[QString::fromLatin1(kFollowAccountsKey)] =
+        followAccountsToArray(list);
+
+    if (!persistPayload())
+    {
+        return {};
+    }
+
+    refreshProfile();
+    return id;
+}
+
+bool AccountService::updateFollowAccount(const QString& id,
+                                         const QString& name,
+                                         const QString& apiKey,
+                                         const QString& apiSecret)
+{
+    clearError();
+
+    if (!m_unlocked)
+    {
+        setError(tr("Unlock the local account first."));
+        return false;
+    }
+
+    const QString trimmedId = id.trimmed();
+    const QString trimmedKey = apiKey.trimmed();
+    const QString trimmedSecret = apiSecret.trimmed();
+
+    if (trimmedId.isEmpty())
+    {
+        setError(tr("Unknown account id."));
+        return false;
+    }
+
+    if (trimmedKey.isEmpty() || trimmedSecret.isEmpty())
+    {
+        setError(tr("API key and secret are required."));
+        return false;
+    }
+
+    if (isDuplicateKey(trimmedKey, trimmedId))
+    {
+        setError(tr("This API key is already bound to another account."));
+        return false;
+    }
+
+    QList<QJsonObject> list = followAccountObjects();
+    bool found = false;
+
+    for (QJsonObject& entry : list)
+    {
+        if (entry.value(QStringLiteral("id")).toString() != trimmedId)
+        {
+            continue;
+        }
+
+        QString trimmedName = name.trimmed();
+
+        if (trimmedName.isEmpty())
+        {
+            trimmedName = trimmedId;
+        }
+
+        entry[QStringLiteral("name")] = trimmedName;
+        entry[QStringLiteral("apiKey")] = trimmedKey;
+        entry[QStringLiteral("apiSecret")] = trimmedSecret;
+        found = true;
+        break;
+    }
+
+    if (!found)
+    {
+        setError(tr("Unknown account id."));
+        return false;
+    }
+
+    m_payload[QString::fromLatin1(kFollowAccountsKey)] =
+        followAccountsToArray(list);
+
+    if (!persistPayload())
+    {
+        return false;
+    }
+
+    refreshProfile();
+    return true;
+}
+
+bool AccountService::removeFollowAccount(const QString& id)
+{
+    clearError();
+
+    if (!m_unlocked)
+    {
+        setError(tr("Unlock the local account first."));
+        return false;
+    }
+
+    const QString trimmedId = id.trimmed();
+    QList<QJsonObject> list = followAccountObjects();
+    const auto before = list.size();
+
+    list.erase(std::remove_if(list.begin(), list.end(),
+                              [&trimmedId](const QJsonObject& entry)
+                              {
+                                  return entry.value(QStringLiteral("id"))
+                                             .toString()
+                                      == trimmedId;
+                              }),
+               list.end());
+
+    if (list.size() == before)
+    {
+        setError(tr("Unknown account id."));
+        return false;
+    }
+
+    m_payload[QString::fromLatin1(kFollowAccountsKey)] =
+        followAccountsToArray(list);
+
+    if (!persistPayload())
+    {
+        return false;
+    }
+
+    refreshProfile();
+    return true;
+}
+
+QString AccountService::profileName() const
+{
+    return profileString(m_payload, "name");
+}
+
+QList<QJsonObject> AccountService::followAccountObjects() const
+{
+    return parseFollowAccounts(m_payload);
+}
+
+QVariantList AccountService::followAccounts() const
+{
+    QVariantList result;
+
+    for (const QJsonObject& entry : followAccountObjects())
+    {
+        result.append(entry.toVariantMap());
+    }
+
+    return result;
+}
+
+bool AccountService::isDuplicateKey(const QString& apiKey,
+                                    const QString& exceptId,
+                                    bool includePrimary) const
+{
+    if (apiKey.isEmpty())
+    {
+        return false;
+    }
+
+    if (includePrimary)
+    {
+        const QJsonObject profile =
+            m_payload.value(QString::fromLatin1(kProfileKey)).toObject();
+
+        if (profile.value(QStringLiteral("apiKey")).toString().trimmed()
+            == apiKey)
+        {
+            return true;
+        }
+    }
+
+    for (const QJsonObject& entry : followAccountObjects())
+    {
+        if (!exceptId.isEmpty()
+            && entry.value(QStringLiteral("id")).toString() == exceptId)
+        {
+            continue;
+        }
+
+        if (entry.value(QStringLiteral("apiKey")).toString().trimmed() == apiKey)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+int AccountService::nextFreeFollowerPort(
+    const QList<QJsonObject>& accounts) const
+{
+    QSet<int> used;
+
+    for (const QJsonObject& entry : accounts)
+    {
+        used.insert(entry.value(QStringLiteral("port")).toInt(0));
+    }
+
+    for (int port = kFirstFollowerPort; port <= kLastFollowerPort; ++port)
+    {
+        if (!used.contains(port))
+        {
+            return port;
+        }
+    }
+
+    return 0;
+}
+
+bool AccountService::persistPayload()
+{
+    QString error;
+
+    if (!SecretStore::save(vaultPath(), m_payload, m_key, &error))
+    {
+        setError(error);
+        return false;
+    }
+
+    clearError();
     return true;
 }
 

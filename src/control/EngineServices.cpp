@@ -815,6 +815,13 @@ nlohmann::json EngineServices::status() const
         ? "paper"
         : (m_cfg.exchange.testnet ? "testnet" : "live");
     j["simulated"] = paper_mode;
+    if (!m_cfg.account_id.empty())
+    {
+        // Runtime identity of this stack: "live" for the primary account, the
+        // [sim_account].account_id for the simulated book, the [[real_accounts]]
+        // id for a follower stack. Optional so legacy configs stay unchanged.
+        j["account_id"] = m_cfg.account_id;
+    }
     if (paper_mode)
     {
         const auto snapshot = m_paperVenue->accountSnapshot();
@@ -3489,6 +3496,128 @@ void EngineServices::setExternalOrdersEnabled(bool enabled)
     // JSON reply already reports the new state.
     PULSE_LOG_INFO("control", "external order gate {}",
                    enabled ? "ENABLED" : "DISABLED");
+}
+
+nlohmann::json EngineServices::testAccount(const std::string &apiKey,
+                                           const std::string &apiSecret,
+                                           const std::string &market)
+{
+    auto trimCopy = [](const std::string &value)
+    {
+        const auto first = value.find_first_not_of(" \t\r\n");
+
+        if (std::string::npos == first)
+        {
+            return std::string{};
+        }
+
+        const auto last = value.find_last_not_of(" \t\r\n");
+        return value.substr(first, last - first + 1);
+    };
+
+    nlohmann::json out;
+    out["ok"] = false;
+
+    // 1. Basic shape checks. The credentials are copied into a throwaway
+    //    ExchangeConfig and never logged; the helper only reports the venue's
+    //    verdict + a balance summary.
+    const std::string key = trimCopy(apiKey);
+    const std::string secret = trimCopy(apiSecret);
+
+    if (key.empty() || secret.empty())
+    {
+        out["error"] = "API key and secret are required";
+        return out;
+    }
+
+    const std::string target = market.empty() ? std::string{ "cfd" } : market;
+
+    if ("cfd" != target && "futures" != target && "spot" != target)
+    {
+        out["error"] = "unsupported market: " + target;
+        return out;
+    }
+
+    ExchangeConfig cfg = m_cfg.exchange;
+    cfg.apiKey = key;
+    cfg.apiSecret = secret;
+    out["network"] = cfg.testnet ? "testnet" : "mainnet";
+    out["market"] = target;
+
+    // 2. Query the read-only account endpoint for the chosen market. A 401/403
+    //    from Gate is the useful answer here: it names the missing permission
+    //    without revealing anything about the key itself.
+    if ("cfd" == target)
+    {
+        exchange::GateRestClient client(cfg, MarketType::Cfd);
+        const auto reply = client.getCfdAssets();
+
+        if (!ok(reply))
+        {
+            out["error"] = error(reply).message;
+            return out;
+        }
+
+        const auto data =
+            value(reply).value("data", nlohmann::json::object());
+        out["equity"] = safeParseDouble(data.value("equity", "")).value_or(0.0);
+        out["balance"] = safeParseDouble(data.value("balance", "")).value_or(0.0);
+        out["available"] =
+            safeParseDouble(data.value("margin_free", "")).value_or(0.0);
+        out["currency"] = "USD";
+        out["ok"] = true;
+        return out;
+    }
+
+    if ("futures" == target)
+    {
+        exchange::GateRestClient client(cfg, MarketType::Futures);
+        const auto reply = client.getFuturesAccountBalance();
+
+        if (!ok(reply))
+        {
+            out["error"] = error(reply).message;
+            return out;
+        }
+
+        const auto &bal = value(reply);
+        out["equity"] = bal.total;
+        out["available"] = bal.available;
+        out["currency"] =
+            bal.currency.empty() ? std::string{ "USDT" } : bal.currency;
+        out["ok"] = true;
+        return out;
+    }
+
+    // Spot: sum USDT across the wallet entries (the follower feature is CFD,
+    // but the account page can still test a spot profile key).
+    exchange::GateRestClient client(cfg, MarketType::Spot);
+    const auto reply = client.getSpotAccounts();
+
+    if (!ok(reply))
+    {
+        out["error"] = error(reply).message;
+        return out;
+    }
+
+    double usdt = 0.0;
+    if (value(reply).is_array())
+    {
+        for (const auto &row : value(reply))
+        {
+            if ("USDT" == row.value("currency", ""))
+            {
+                usdt += safeParseDouble(row.value("available", "0")).value_or(0.0)
+                    + safeParseDouble(row.value("locked", "0")).value_or(0.0);
+                break;
+            }
+        }
+    }
+    out["equity"] = usdt;
+    out["available"] = usdt;
+    out["currency"] = "USDT";
+    out["ok"] = true;
+    return out;
 }
 
 bool EngineServices::setStrategyTrading(const std::string &id, bool enabled)

@@ -9,7 +9,7 @@ import Pulse.Client
 Item {
     id: root
 
-    /// dashboard | positions | orders | signals | market | gold | team | settings
+    /// dashboard | positions | orders | signals | market | gold | team | accounts | settings
     property string name: "dashboard"
     property color color: Style.text
 
@@ -99,6 +99,14 @@ Item {
                 ctx.beginPath()
                 ctx.arc(5, 13, 4, Math.PI, 2 * Math.PI)
                 ctx.arc(11, 13, 4, Math.PI, 2 * Math.PI)
+                ctx.stroke()
+            } else if ("accounts" === root.name) {
+                // Two overlapping account cards.
+                ctx.beginPath()
+                ctx.rect(2, 3, 10, 7)
+                ctx.stroke()
+                ctx.beginPath()
+                ctx.moveTo(4, 12); ctx.lineTo(14, 12); ctx.lineTo(14, 6)
                 ctx.stroke()
             } else if ("settings" === root.name) {
                 // A gear approximated by a hub and six spokes.

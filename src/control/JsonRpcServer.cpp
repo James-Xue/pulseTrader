@@ -1035,6 +1035,16 @@ MethodRegistry makeMethodRegistry(EngineServices &services)
         return RpcResult{ services.account(
             params.value("include_spot_balances", false)) };
     };
+    // Read-only credential probe for the account page: constructs a throwaway
+    // Gate client from the supplied key/secret and reports the venue verdict
+    // plus a balance summary. Never places an order and never echoes the key.
+    reg["test_account"] = [&services](const nlohmann::json &params)
+    {
+        return RpcResult{ services.testAccount(
+            params.value("apiKey", std::string{}),
+            params.value("apiSecret", std::string{}),
+            params.value("market", std::string{ "cfd" })) };
+    };
     reg["get_positions"] = [&services](const nlohmann::json &)
     {
         return RpcResult{ services.positions() };

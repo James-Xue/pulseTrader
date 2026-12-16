@@ -169,6 +169,7 @@ ApplicationWindow {
 
         launcher.stop()
         engine.disconnectFromEngine()
+        accountControllers.disconnectAll()
 
         engine.setPaperProfile("eth")
         engine.setPaperMode(true)
@@ -252,6 +253,26 @@ ApplicationWindow {
         function onConnectionStateChanged() {
             root.attachSecondaryEngine()
             root.maybePromptExternalOrders()
+            if (!engine.paperMode
+                && engine.connectionState === EngineController.Ready) {
+                accountControllers.connectAll()
+            } else if (engine.connectionState === EngineController.Disconnected) {
+                accountControllers.disconnectAll()
+            }
+        }
+    }
+
+    /// Keep the follower controllers in step with the vault's bound accounts:
+    /// sync on every unlock/profile/account change, attach once the primary
+    /// engine is Ready, detach on sign-out.
+    Connections {
+        target: accounts
+        function onProfileChanged() {
+            accountControllers.sync(accounts.followAccounts)
+            if (root.showShell && !engine.paperMode
+                && engine.connectionState === EngineController.Ready) {
+                accountControllers.connectAll()
+            }
         }
     }
 
@@ -291,6 +312,7 @@ ApplicationWindow {
         if (!root.showShell) {
             secondaryEngine.disconnectFromEngine()
             root.secondaryPort = 0
+            accountControllers.disconnectAll()
         }
     }
 
@@ -372,6 +394,13 @@ ApplicationWindow {
     /// executor pointed at a live account that no longer has a CFD stack.
     PackControl {
         id: packControl
+    }
+
+    /// One EngineController per bound follower Gate account ([[real_accounts]]).
+    /// Synced from the vault's follower list; connects when the primary engine
+    /// is Ready in live mode.
+    AccountControllers {
+        id: accountControllers
     }
 
     /// Local market-data server for downstream consumers (the gold-trader
@@ -456,14 +485,19 @@ ApplicationWindow {
         onActivated: pages.currentIndex = 6
     }
     Shortcut {
-        sequence: ShortcutRegistry.bindings["nav.settings"] || ""
+        sequence: ShortcutRegistry.bindings["nav.accounts"] || ""
         enabled: root.shortcutsActive && sequence.length > 0
         onActivated: pages.currentIndex = 7
     }
     Shortcut {
+        sequence: ShortcutRegistry.bindings["nav.settings"] || ""
+        enabled: root.shortcutsActive && sequence.length > 0
+        onActivated: pages.currentIndex = 8
+    }
+    Shortcut {
         sequence: ShortcutRegistry.bindings["app.openSettings"] || ""
         enabled: root.shortcutsActive && sequence.length > 0
-        onActivated: pages.currentIndex = 7
+        onActivated: pages.currentIndex = 8
     }
     Shortcut {
         sequence: ShortcutRegistry.bindings["app.toggleSidebar"] || ""
@@ -473,12 +507,12 @@ ApplicationWindow {
     Shortcut {
         sequence: ShortcutRegistry.bindings["app.nextPage"] || ""
         enabled: root.shortcutsActive && sequence.length > 0
-        onActivated: pages.currentIndex = (pages.currentIndex + 1) % 8
+        onActivated: pages.currentIndex = (pages.currentIndex + 1) % 9
     }
     Shortcut {
         sequence: ShortcutRegistry.bindings["app.previousPage"] || ""
         enabled: root.shortcutsActive && sequence.length > 0
-        onActivated: pages.currentIndex = (pages.currentIndex + 7) % 8
+        onActivated: pages.currentIndex = (pages.currentIndex + 8) % 9
     }
     Shortcut {
         sequence: ShortcutRegistry.bindings["data.refresh"] || ""
@@ -713,6 +747,7 @@ ApplicationWindow {
                             controller: engine
                             liveController: root.liveController
                             paperController: root.paperController
+                            accountControllers: accountControllers
                             ethPaperActive: engine.paperMode
                                             && engine.paperProfile === "eth"
                             monitorLauncher: monitorLauncher
@@ -728,6 +763,12 @@ ApplicationWindow {
                             dataServer: dataServer
                         }
                         TeamPage { controller: engine }
+                        AccountsPage {
+                            account: accounts
+                            pack: packControl
+                            controller: engine
+                            accountControllers: accountControllers
+                        }
                         SettingsPage {
                             controller: engine
                             account: accounts
@@ -754,6 +795,7 @@ ApplicationWindow {
         // Component.onCompleted (rather than a constructor) so a bind failure
         // is reported through the component's own signals.
         dataServer.start()
+        accountControllers.sync(accounts.followAccounts)
     }
 
     /// Transient clipboard confirmation, parented to the window overlay so it

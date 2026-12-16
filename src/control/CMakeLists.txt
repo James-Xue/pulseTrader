@@ -16,6 +16,7 @@ add_library(pulse_control STATIC
     CfdTicketResolver.cpp
     ManualHedgeRegistry.cpp
     SimAccountRuntime.cpp
+    RealAccountRuntime.cpp
     JsonRpcServer.cpp
     ControlClient.cpp
     CommandParser.cpp

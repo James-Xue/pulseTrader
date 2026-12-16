@@ -23,9 +23,20 @@ Rectangle {
     property string endpoint: "127.0.0.1:8081"
     /// One line telling the operator how to start this engine.
     property string hint: ""
+    /// Show the account's own title even after the engine reports its mode.
+    /// Follower ([[real_accounts]]) stacks report mode "live" like the primary,
+    /// so their card uses the operator-facing account name instead of "LIVE".
+    property bool preferTitle: false
+    /// Per-account follow controls (real accounts only; hidden by default).
+    property bool showFollow: false
+    property bool followEnabled: false
+    property real lotMultiplier: 1.0
     /// Emitted when the operator asks for this engine's trade history. The
-    /// dashboard owns the dialog (one dialog, two accounts).
+    /// dashboard owns the dialog (one dialog, many accounts).
     signal historyRequested()
+    /// Emitted when the operator clicks the Follow button. The page confirms
+    /// and persists the switch; the button text follows the pack control file.
+    signal followToggled(bool enabled)
 
     readonly property var account: root.controller
                                    ? root.controller.accountModel : null
@@ -137,9 +148,11 @@ Rectangle {
         && root.controller.lastStatusMs > 0
         && root.controller.mode.length > 0
     readonly property string effectiveTitle:
-        root.modeKnown ? root.controller.mode.toUpperCase() : root.title
+        root.preferTitle ? root.title
+        : (root.modeKnown ? root.controller.mode.toUpperCase() : root.title)
     readonly property string effectiveTone:
-        root.modeKnown ? root.controller.mode : root.tone
+        root.preferTitle ? root.tone
+        : (root.modeKnown ? root.controller.mode : root.tone)
     readonly property string effectiveEndpoint:
         root.controller && root.controller.endpoint.length > 0
         ? root.controller.endpoint : root.endpoint
@@ -296,6 +309,35 @@ Rectangle {
                     font.pixelSize: Style.fontSize
                     font.family: Style.monoFamily
                 }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Style.gapSmall
+            visible: root.showFollow
+
+            MacButton {
+                text: root.followEnabled ? qsTr("Following") : qsTr("Paused")
+                primary: root.followEnabled
+                onClicked: root.followToggled(!root.followEnabled)
+            }
+
+            SelectableText {
+                text: qsTr("×%1").arg(root.lotMultiplier.toFixed(2))
+                color: Style.secondaryText
+                font.pixelSize: Style.fontSizeSmall
+                font.family: Style.monoFamily
+            }
+
+            SelectableText {
+                Layout.fillWidth: true
+                text: root.followEnabled
+                      ? qsTr("Follows simulated opens (global direction applies)")
+                      : qsTr("Not following simulated opens")
+                color: root.followEnabled ? Style.success : Style.tertiaryText
+                font.pixelSize: Style.fontSizeSmall
+                elide: Text.ElideRight
             }
         }
 

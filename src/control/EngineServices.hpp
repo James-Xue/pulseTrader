@@ -304,6 +304,17 @@ class EngineServices
     [[nodiscard]] bool externalOrdersEnabled() const;
     void setExternalOrdersEnabled(bool enabled);
 
+    /// Read-only credential probe used by the client's account page.
+    ///
+    /// Builds a temporary Gate REST client from the supplied key/secret using
+    /// this stack's [exchange] network, proxy and timeout settings and queries
+    /// the chosen market's account endpoint (`cfd` | `futures` | `spot`; empty
+    /// defaults to cfd). The credentials are never logged, stored or echoed.
+    /// Never places an order; the call blocks on the REST round trip.
+    [[nodiscard]] nlohmann::json testAccount(const std::string &apiKey,
+                                             const std::string &apiSecret,
+                                             const std::string &market);
+
     [[nodiscard]] Result<execution::OrderResponse>
     closePosition(const nlohmann::json &params);
 

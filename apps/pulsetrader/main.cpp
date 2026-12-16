@@ -67,7 +67,9 @@
 #include "control/JsonRpcServer.hpp"
 #include "control/McpServer.hpp"
 #include "control/OrderFlowExecutor.hpp"
+#include "control/RealAccountRuntime.hpp"
 #include "control/SimAccountRuntime.hpp"
+#include "core/AccountScope.hpp"
 
 #ifdef PULSE_EMBEDDED
 #include "embedded_api.hpp"
@@ -372,19 +374,33 @@ static pulse::PulseConfig buildDefaultConfig()
 /// Kept next to the trade DB (normally <repo>/data/trades.db) so every profile
 /// that shares a data directory also shares one baseline file. The engine's
 /// single-instance lock guarantees there is never more than one writer.
-static std::filesystem::path drawdownStatePath(const pulse::PulseConfig &cfg)
+static std::filesystem::path accountStateDir(const pulse::PulseConfig &cfg,
+                                             const std::string &stateDir)
 {
-    std::filesystem::path dir = "data";
+    // The account-scoped resolution (core/AccountScope.hpp) supplies the exact
+    // directory; without it, keep the historical "next to [sqlite].dbPath" rule.
+    if (!stateDir.empty())
+    {
+        return std::filesystem::path(stateDir);
+    }
+
     if (!cfg.sqlite.dbPath.empty())
     {
         const auto parent =
             std::filesystem::path(cfg.sqlite.dbPath).parent_path();
         if (!parent.empty())
         {
-            dir = parent;
+            return parent;
         }
     }
-    return dir / "drawdown-state.json";
+
+    return std::filesystem::path("data");
+}
+
+static std::filesystem::path drawdownStatePath(const pulse::PulseConfig &cfg,
+                                               const std::string &stateDir = {})
+{
+    return accountStateDir(cfg, stateDir) / "drawdown-state.json";
 }
 
 /// Path of the operator's manual-hedge registry.
@@ -393,19 +409,10 @@ static std::filesystem::path drawdownStatePath(const pulse::PulseConfig &cfg)
 /// profile sharing a data directory shares one registry, and the engine's
 /// single-instance lock guarantees one writer. Loaded before the first
 /// position sync so a restart re-tags the hedge before any supervisor runs.
-static std::filesystem::path manualHedgePath(const pulse::PulseConfig &cfg)
+static std::filesystem::path manualHedgePath(const pulse::PulseConfig &cfg,
+                                             const std::string &stateDir = {})
 {
-    std::filesystem::path dir = "data";
-    if (!cfg.sqlite.dbPath.empty())
-    {
-        const auto parent =
-            std::filesystem::path(cfg.sqlite.dbPath).parent_path();
-        if (!parent.empty())
-        {
-            dir = parent;
-        }
-    }
-    return dir / "manual-hedge-orders.json";
+    return accountStateDir(cfg, stateDir) / "manual-hedge-orders.json";
 }
 
 /// Mutable LIVE cash-flow tracking, threaded through the heartbeat.
@@ -933,6 +940,9 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     }
 
     const bool paper_mode = cfg.paper.enabled;
+    // Runtime identity for get_status.account_id (the primary live account is
+    // always "live"; follower ids come from [[real_accounts]]).
+    cfg.account_id = paper_mode ? cfg.paper.account_id : std::string{ "live" };
 
     if (paper_mode)
     {
@@ -1014,6 +1024,18 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     log->info("pulseTrader v0.1.0 starting...");
     log->info("Exchange: Gate.io (REST + WS)");
     log->info("Symbols:  {}", fmt::join(cfg.symbols, ", "));
+
+    // Account-scoped trade records (core/AccountScope.hpp): every distinct
+    // Gate API key/secret gets its own TradeRecorder DB and sibling state
+    // directory, while [sqlite].dbPath stays the shared market/kline DB.
+    // Paper mode keeps the historical single-DB layout (no live credentials).
+    const pulse::AccountTradeDb primaryAccountDb = paper_mode
+        ? pulse::resolvePrimaryTradeDb(cfg.sqlite.dbPath, false, {})
+        : pulse::resolvePrimaryTradeDb(cfg.sqlite.dbPath,
+                                       cfg.sqlite.tradeDbByAccount,
+                                       cfg.exchange.apiKey);
+    log->info("[L8+] Trade records: db='{}' state_dir='{}'",
+              primaryAccountDb.dbPath, primaryAccountDb.stateDir);
 
     if (cfg.exchange.testnet)
     {
@@ -1461,7 +1483,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     {
         drawdown_state_store =
             std::make_unique<pulse::risk::DrawdownStateStore>(
-                drawdownStatePath(cfg));
+                drawdownStatePath(cfg, primaryAccountDb.stateDir));
         drawdown_state.store = drawdown_state_store.get();
         if (const auto state = drawdown_state_store->load();
             state.has_value())
@@ -1501,16 +1523,21 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
 
     if (cfg.sqlite.enabled)
     {
-        // Ensure parent directory exists.
-        std::filesystem::path db_dir =
-            std::filesystem::path(cfg.sqlite.dbPath).parent_path();
-        if (!db_dir.empty())
+        // Ensure parent directories exist: the shared market DB and the
+        // account-scoped trade DB can live in different directories.
+        for (const std::string &db_path :
+             { cfg.sqlite.dbPath, primaryAccountDb.dbPath })
         {
-            std::filesystem::create_directories(db_dir);
+            std::filesystem::path db_dir =
+                std::filesystem::path(db_path).parent_path();
+            if (!db_dir.empty())
+            {
+                std::filesystem::create_directories(db_dir);
+            }
         }
 
         auto rec_result = pulse::trade_recorder::TradeRecorder::open(
-            cfg.sqlite.dbPath);
+            primaryAccountDb.dbPath);
 
         if (pulse::ok(rec_result))
         {
@@ -1518,7 +1545,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                 pulse::trade_recorder::TradeRecorder>(
                     std::move(pulse::value(rec_result)));
             log->info("[L8+] Trade recorder opened: '{}'",
-                      cfg.sqlite.dbPath);
+                      primaryAccountDb.dbPath);
         }
         else
         {
@@ -2079,7 +2106,7 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     if (cfd_rest && nullptr == paper_venue)
     {
         manual_hedges = std::make_unique<pulse::control::ManualHedgeRegistry>(
-            manualHedgePath(cfg));
+            manualHedgePath(cfg, primaryAccountDb.stateDir));
         (void)manual_hedges->load();
     }
 
@@ -2211,6 +2238,89 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             }
 #endif
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 11a-bis. Co-hosted live follower accounts ([[real_accounts]])
+    // ------------------------------------------------------------------
+    // Each entry is its own credentialed CFD execution stack with an isolated
+    // risk book, trade DB (scoped by API-key fingerprint, core/AccountScope),
+    // manual-hedge registry, drawdown state and loopback control socket. The
+    // primary stack stays untouched; a startup failure is logged and the
+    // remaining accounts plus the primary stack keep running.
+    std::vector<std::unique_ptr<pulse::control::RealAccountRuntime>>
+        real_account_runtimes;
+    std::vector<std::unique_ptr<pulse::control::MethodRegistry>>
+        real_account_registries;
+    nlohmann::json real_mirror_targets = nlohmann::json::array();
+
+    for (const auto &account : cfg.real_accounts)
+    {
+        if (!account.enabled)
+        {
+            log->info("[real:{}] disabled in config; stack skipped",
+                      account.id);
+            continue;
+        }
+
+        if (!cfd_feed)
+        {
+            log->error("[real:{}] primary CFD feed is not available; "
+                       "skipping account '{}'",
+                       account.id, account.name);
+            continue;
+        }
+
+        // Shared read-only quote source: the follower marks positions against
+        // the same live CFD ticker as the primary and simulated stacks.
+        pulse::control::RealAccountTickerSource ticker_source =
+            [&cfd_feed](const pulse::Symbol &symbol)
+            -> std::optional<pulse::market::Ticker>
+        {
+            if (nullptr == cfd_feed)
+            {
+                return std::nullopt;
+            }
+            return cfd_feed->tickerCache().get(symbol);
+        };
+
+        auto runtime = std::make_unique<pulse::control::RealAccountRuntime>(
+            cfg, account, cfd_feed.get(), symbol_registry,
+            std::move(ticker_source));
+        std::string real_error;
+
+        if (!runtime->start(real_error))
+        {
+            log->critical("[real:{}] account '{}' failed to start: {}",
+                          account.id, account.name, real_error);
+            log->critical("[real:{}] continuing without it; the primary stack "
+                          "is unaffected",
+                          account.id);
+            continue;
+        }
+
+        auto registry = std::make_unique<pulse::control::MethodRegistry>(
+            pulse::control::makeMethodRegistry(*runtime->services()));
+#ifdef PULSE_EMBEDDED
+        if (embedded && g_embedded_stack_ready)
+        {
+            g_embedded_stack_ready(
+                { static_cast<std::uint16_t>(runtime->port()),
+                  runtime->services(), registry.get(), false,
+                  runtime->server(), false });
+        }
+#endif
+        real_mirror_targets.push_back({ { "id", account.id },
+                                        { "host", account.bind_address },
+                                        { "port", account.control_port },
+                                        { "primary", false },
+                                        { "scope", pulse::accountScopeFromApiKey(
+                                                       account.apiKey) } });
+        real_account_registries.push_back(std::move(registry));
+        real_account_runtimes.push_back(std::move(runtime));
+        log->info("[real:{}] account '{}' co-hosted on {}:{}",
+                  account.id, account.name, account.bind_address,
+                  account.control_port);
     }
 
     // L7 protective exits (audit B1): engine-side stop-loss / take-profit
@@ -2715,6 +2825,29 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                 { "state_file", cfg.gt.state_file },
                 { "sim_data_dir", cfg.gt.sim_data_dir },
             };
+
+            // Real mirror targets: the primary live stack ("live") followed by
+            // every started [[real_accounts]] stack. The Python executor runs
+            // one mirror instance per target; the primary instance also owns
+            // signal processing and the external state file.
+            nlohmann::json gt_real_targets = nlohmann::json::array();
+            gt_real_targets.push_back({
+                { "id", "live" },
+                { "host", cfg.control.bindAddress.empty()
+                              ? std::string{ "127.0.0.1" }
+                              : cfg.control.bindAddress },
+                { "port", cfg.control.port },
+                { "primary", true },
+                // API-key scope for per-credential mirror state files (never
+                // the key itself; the Python executor selects its state file
+                // from this id).
+                { "scope", pulse::accountScopeFromApiKey(cfg.exchange.apiKey) },
+            });
+            for (const auto &target : real_mirror_targets)
+            {
+                gt_real_targets.push_back(target);
+            }
+            gt_config["xau_pack"]["real_accounts"] = gt_real_targets;
 
             // The caller passes the JSON params through unchanged: the GT
             // transport is a drop-in replacement for the socket client, not a
@@ -3393,6 +3526,23 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         log->info("[GT] embedded runtime stopped");
     }
 #endif
+
+    // Follower stacks stop before the sim/primary teardown: their tick threads
+    // and control sockets join while the shared CFD feed is still alive.
+    for (auto &runtime : real_account_runtimes)
+    {
+        if (runtime)
+        {
+            runtime->stop();
+        }
+    }
+    if (!real_account_runtimes.empty())
+    {
+        log->info("[real] {} follower account stack(s) stopped",
+                  real_account_runtimes.size());
+    }
+    real_account_runtimes.clear();
+    real_account_registries.clear();
 
     // The sim stack shuts down FIRST: its tick/feed/RPC threads join and its
     // final ledger snapshot is written while the logger is still alive.

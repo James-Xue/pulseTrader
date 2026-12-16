@@ -11,6 +11,7 @@
 #include "core/TimeUtil.hpp"
 #include "core/config_validator.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -440,6 +441,218 @@ PulseError validateGtConfig(const PulseConfig &cfg)
     return {};
 }
 
+// ---------------------------------------------------------------------------
+// validateRealAccountsConfig — [[real_accounts]] extra live follower stacks
+//
+// Each entry is a real-money execution stack that mirrors the simulated book.
+// Every rule is isolation: unique ids/ports, a private data directory the
+// platform cannot share with the primary account or another follower, and
+// loopback-only control sockets (the Python mirror dials them over TCP).
+// ---------------------------------------------------------------------------
+PulseError validateRealAccountsConfig(const PulseConfig &cfg)
+{
+    const auto &accounts = cfg.real_accounts;
+
+    if (cfg.paper.enabled)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[[real_accounts]] cannot be combined with [paper] "
+                           "(a paper process must hold no live credentials)" };
+    }
+
+    if (cfg.exchange.testnet)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[[real_accounts]] requires testnet = false (the "
+                           "TradFi CFD venue has no testnet)" };
+    }
+
+    if (32 < accounts.size())
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[[real_accounts]] supports at most 32 accounts" };
+    }
+
+    // The follower stack shares the primary CFD feed for marks and contract
+    // metadata. Without a wired CFD path it would have no market data at all.
+    const bool cfd_wired = cfg.gold_trader.enabled
+        || std::find(cfg.execution.markets.begin(), cfg.execution.markets.end(),
+                     std::string{ "cfd" }) != cfg.execution.markets.end()
+        || std::any_of(cfg.strategy.strategies.begin(),
+                       cfg.strategy.strategies.end(),
+                       [](const StrategyInstanceConfig &inst)
+                       { return inst.enabled && MarketType::Cfd == inst.market_type; });
+
+    if (!cfd_wired)
+    {
+        return PulseError{ ErrorCode::ConfigValidationError,
+                           "[[real_accounts]] requires the CFD execution path "
+                           "([execution] markets = [\"cfd\"])" };
+    }
+
+    const std::filesystem::path primary_db = normalizedPath(cfg.sqlite.dbPath);
+    const std::filesystem::path primary_dir = primary_db.parent_path();
+    const std::filesystem::path sim_db = normalizedPath(cfg.sim_account.db_path);
+    const std::filesystem::path sim_dir = sim_db.parent_path();
+
+    std::set<std::string> ids;
+    std::set<std::string> api_keys;
+    std::set<int> ports;
+    std::set<std::string> db_files;
+    std::set<std::string> data_dirs;
+
+    // The primary account's key owns the legacy history and must not be bound
+    // a second time as a follower: two stacks signing with one account would
+    // trade independently against the same funds and split the trade records.
+    api_keys.insert(cfg.exchange.apiKey);
+
+    for (std::size_t index = 0; index < accounts.size(); ++index)
+    {
+        const auto &acct = accounts[index];
+        const std::string where =
+            "[[real_accounts]] entry " + std::to_string(index)
+            + (acct.id.empty() ? "" : " (" + acct.id + ")");
+
+        if (acct.id.empty())
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": id must not be empty" };
+        }
+
+        if (40 < acct.id.size())
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": id must be at most 40 characters" };
+        }
+
+        for (const char ch : acct.id)
+        {
+            const bool ok = (ch >= 'a' && ch <= 'z')
+                || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+                || '_' == ch || '-' == ch;
+
+            if (!ok)
+            {
+                return PulseError{ ErrorCode::ConfigValidationError,
+                                   where + ": id may contain only letters, "
+                                           "digits, '_' and '-'" };
+            }
+        }
+
+        if ("live" == acct.id)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": id \"live\" is reserved for the "
+                                       "primary account" };
+        }
+
+        if (!ids.insert(acct.id).second)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               "[[real_accounts]] duplicate id: " + acct.id };
+        }
+
+        if (acct.apiKey.empty() || acct.apiSecret.empty())
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": api_key and api_secret are required" };
+        }
+
+        if (!api_keys.insert(acct.apiKey).second)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": duplicate api_key (already bound)" };
+        }
+
+        if (!acct.enabled)
+        {
+            continue;
+        }
+
+        if ("127.0.0.1" != acct.bind_address
+            && "localhost" != acct.bind_address)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": bind_address must be loopback "
+                                       "(127.0.0.1 or localhost)" };
+        }
+
+        if (0 >= acct.control_port || 65535 < acct.control_port)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": control_port must be in 1..65535" };
+        }
+
+        if (acct.control_port == cfg.control.port)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": control_port must differ from the "
+                                       "primary [control].port" };
+        }
+
+        if (cfg.sim_account.enabled
+            && acct.control_port == cfg.sim_account.control_port)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": control_port must differ from "
+                                       "[sim_account].control.port" };
+        }
+
+        if (!ports.insert(acct.control_port).second)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": duplicate control_port "
+                                       + std::to_string(acct.control_port) };
+        }
+
+        if (acct.db_path.empty())
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": db_path must not be empty" };
+        }
+
+        const std::filesystem::path db = normalizedPath(acct.db_path);
+
+        if (!db_files.insert(db.string()).second)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": db_path is shared with another "
+                                       "account" };
+        }
+
+        if (db == primary_db || db == sim_db
+            || (cfg.sim_account.enabled
+                && db == normalizedPath(cfg.sim_account.paper.state_file)))
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": db_path must differ from the primary "
+                                       "and simulated account databases" };
+        }
+
+        // The manual-hedge registry and drawdown baselines are stored next to
+        // the trade DB. Two accounts sharing a directory would silently share
+        // those files, which is why the whole directory must be exclusive.
+        const auto dir = db.parent_path();
+
+        if (dir == primary_dir || (cfg.sim_account.enabled && dir == sim_dir))
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": db_path parent directory must not be "
+                                       "shared with the primary or simulated "
+                                       "account" };
+        }
+
+        if (!data_dirs.insert(dir.string()).second)
+        {
+            return PulseError{ ErrorCode::ConfigValidationError,
+                               where + ": db_path parent directory is shared "
+                                       "with another account" };
+        }
+    }
+
+    return {};
+}
+
 } // namespace
 
 PulseError validateConfig(const PulseConfig &cfg)
@@ -528,6 +741,19 @@ PulseError validateConfig(const PulseConfig &cfg)
         if (ErrorCode::Ok != gt_err.code)
         {
             return gt_err;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2d. Extra live follower accounts ([[real_accounts]])
+    // -----------------------------------------------------------------------
+    if (!cfg.real_accounts.empty())
+    {
+        const PulseError real_err = validateRealAccountsConfig(cfg);
+
+        if (ErrorCode::Ok != real_err.code)
+        {
+            return real_err;
         }
     }
 

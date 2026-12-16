@@ -24,6 +24,7 @@ import json
 import logging
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,49 @@ def _absolute(value: str | None, default: str | None = None) -> str:
     return str(Path(raw).expanduser().resolve())
 
 
+def _scoped_state_file(base: Path, account_id: str, scope: str, *,
+                       primary: bool) -> Path:
+    """Per-credential mirror state file.
+
+    Switching an account's API key must not reuse the previous key's mirror
+    records (stale venue ids / arming flags could reopen or adopt positions on
+    a different Gate account). The primary account keeps the historical
+    ``state.json`` for the key recorded in ``state.json.legacy-owner`` and uses
+    ``state.<scope>.json`` for every other key; followers use
+    ``state.<account-id>.<scope>.json``. Without a scope (standalone/older
+    host) the historical naming is preserved.
+    """
+    suffix = base.suffix or ".json"
+    if not scope:
+        if primary:
+            return base
+        return base.with_name(f"{base.stem}.{account_id}{suffix}")
+
+    if primary:
+        marker = base.with_name(base.name + ".legacy-owner")
+        owner = ""
+        try:
+            if marker.exists():
+                owner = marker.read_text(encoding="utf-8").strip()
+        except OSError:
+            owner = ""
+        if not owner:
+            try:
+                if base.exists():
+                    marker.write_text(scope + "\n", encoding="utf-8")
+                    owner = scope
+                else:
+                    marker.write_text("none\n", encoding="utf-8")
+                    owner = "none"
+            except OSError:
+                owner = "none"
+        if owner == scope:
+            return base
+        return base.with_name(f"{base.stem}.{scope}{suffix}")
+
+    return base.with_name(f"{base.stem}.{account_id}.{scope}{suffix}")
+
+
 def start(config_json: str) -> None:
     """Run the embedded GT runtime until the host asks it to stop."""
     config: dict[str, Any] = json.loads(config_json)
@@ -87,8 +131,8 @@ def start(config_json: str) -> None:
     team_state_lock = threading.Lock()
 
     runner = None
-    executor = None
-    sim_client = None
+    executors: list[Any] = []
+    pack_sim_clients: list[Any] = []
 
     # ------------------------------------------------------------------
     # 1. Team runner: TeamLeader hosted by Runner, one client per reconnect.
@@ -143,7 +187,7 @@ def start(config_json: str) -> None:
         components.append(
             ("gt-team", threading.Thread(
                 target=runner.run, name="gt-team", daemon=False
-            ))
+            ), True)
         )
         log.info("team runtime armed (stack=%s, ledger=%s)",
                  stack, runner_config.ledger_path)
@@ -163,7 +207,7 @@ def start(config_json: str) -> None:
                 "[gt] xau_pack is enabled but xau_pack_config is empty"
             )
 
-        pack_config = PackConfig.load(pack_config_path)
+        base_config = PackConfig.load(pack_config_path)
 
         # Override the executor's REPO_ROOT-derived paths: the vendored copy
         # lives under the pulseTrader tree, while the pack's producer
@@ -171,33 +215,119 @@ def start(config_json: str) -> None:
         for key in ("control_file", "state_file", "sim_data_dir"):
             value = _absolute(pack.get(key))
             if value:
-                setattr(pack_config, key, Path(value))
+                setattr(base_config, key, Path(value))
 
-        sim_client = PtControlClient(transport=EmbeddedTransport(stack))
-        # The executor treats an injected client as caller-owned and never
-        # connects or closes it, so the bootstrap owns both ends.
-        sim_client.connect()
+        # Real mirror targets: the host passes the primary live stack plus
+        # every started [[real_accounts]] stack. Without a list (standalone or
+        # older host) fall back to the single xau_pack.json real endpoint.
+        raw_targets = pack.get("real_accounts") or []
+        targets: list[dict[str, Any]] = []
+        if isinstance(raw_targets, list):
+            for item in raw_targets:
+                if isinstance(item, dict) and item.get("id"):
+                    targets.append(item)
+        if not targets:
+            targets.append({
+                "id": "live",
+                "host": base_config.real_host,
+                "port": base_config.real_port,
+                "primary": True,
+            })
 
-        executor = XauPackExecutor(
-            pack_config,
-            sim_client=sim_client,
-            dry_run=bool(pack.get("dry_run", False)),
+        # Exactly one instance is the primary: it consumes the pack signal
+        # files and owns external_state.json; every other instance mirrors the
+        # simulated book onto its own real account and keeps its own state.
+        primary_index = next(
+            (i for i, target in enumerate(targets)
+             if bool(target.get("primary"))),
+            0,
         )
-        components.append(
-            ("gt-xau-pack", threading.Thread(
-                target=executor.run_forever,
-                args=(stop_event,),
-                name="gt-xau-pack",
-                daemon=False,
-            ))
-        )
-        log.info("XAU pack executor armed (stack=%s, sim_data=%s)",
-                 stack, pack_config.sim_data_dir)
+        for index, target in enumerate(targets):
+            account_id = str(
+                target.get("id")
+                or ("live" if index == primary_index else f"acct-{index}")
+            )
+            is_primary = index == primary_index
+            scope = str(target.get("scope") or "")
+            effective_state_file = _scoped_state_file(
+                base_config.state_file, account_id, scope,
+                primary=is_primary,
+            )
+            host = str(target.get("host") or "127.0.0.1")
+            try:
+                port = int(
+                    target.get("port")
+                    or (base_config.real_port if is_primary else 0)
+                )
+            except (TypeError, ValueError):
+                port = 0
+            if port <= 0:
+                log.warning(
+                    "XAU pack target %s has no valid real port; skipped",
+                    account_id,
+                )
+                continue
+
+            if is_primary:
+                instance_config = replace(
+                    base_config,
+                    account_id=account_id,
+                    real_host=host,
+                    real_port=port,
+                    state_file=effective_state_file,
+                    is_primary=True,
+                    handle_signals=True,
+                    write_external_state=True,
+                )
+                thread_name = "gt-xau-pack"
+                fatal = True
+            else:
+                # One state file per follower account AND per API-key scope:
+                # its own arming edge, mirror records and retry deadlines,
+                # never the primary's or another key's.
+                instance_config = replace(
+                    base_config,
+                    account_id=account_id,
+                    real_host=host,
+                    real_port=port,
+                    state_file=effective_state_file,
+                    is_primary=False,
+                    handle_signals=False,
+                    write_external_state=False,
+                )
+                thread_name = f"gt-xau-pack-{account_id}"
+                fatal = False
+
+            sim_client = PtControlClient(transport=EmbeddedTransport(stack))
+            # The executor treats an injected client as caller-owned and never
+            # connects or closes it, so the bootstrap owns both ends.
+            sim_client.connect()
+            executor = XauPackExecutor(
+                instance_config,
+                sim_client=sim_client,
+                dry_run=bool(pack.get("dry_run", False)),
+            )
+            executors.append(executor)
+            pack_sim_clients.append(sim_client)
+            components.append(
+                (thread_name, threading.Thread(
+                    target=executor.run_forever,
+                    args=(stop_event,),
+                    name=thread_name,
+                    daemon=False,
+                ), fatal)
+            )
+            log.info(
+                "XAU pack executor armed for account %s (host=%s port=%s "
+                "state=%s primary=%s sim_data=%s)",
+                account_id, host, port, instance_config.state_file,
+                is_primary, base_config.sim_data_dir,
+            )
 
     # ------------------------------------------------------------------
     # 3. Start, then block until the host requests shutdown.
     # ------------------------------------------------------------------
-    for name, thread in components:
+    for name, thread, _fatal in components:
         thread.start()
         log.info("%s started", name)
 
@@ -224,8 +354,8 @@ def start(config_json: str) -> None:
             "ts_ms": int(time.time() * 1000),
             "stack": stack,
             "components": [
-                {"name": name, "alive": thread.is_alive()}
-                for name, thread in components
+                {"name": name, "alive": thread.is_alive(), "fatal": fatal}
+                for name, thread, fatal in components
             ],
         }
         with team_state_lock:
@@ -240,15 +370,22 @@ def start(config_json: str) -> None:
     publish_status()
 
     failure: str | None = None
+    warned_dead: set[str] = set()
     while not _ptbridge.should_stop():
         publish_status()
         # A component thread that returns on its own is a real failure (bad
         # config, missing symbol, an uncaught strategy exception). Surface it
         # through the host's lastError instead of idling silently.
-        for name, thread in components:
-            if not thread.is_alive():
+        for name, thread, fatal in components:
+            if thread.is_alive():
+                continue
+            if fatal:
                 failure = f"{name} exited unexpectedly"
                 break
+            if name not in warned_dead:
+                warned_dead.add(name)
+                log.error("%s exited unexpectedly; other components keep "
+                          "running", name)
         if failure is not None:
             break
         time.sleep(0.2)
@@ -258,7 +395,7 @@ def start(config_json: str) -> None:
     if runner is not None:
         runner.stop()
 
-    for name, thread in components:
+    for name, thread, _fatal in components:
         thread.join(timeout=_JOIN_TIMEOUT_SEC)
         if thread.is_alive():
             # A stuck REST call can outlive the join budget. The interpreter
@@ -266,10 +403,16 @@ def start(config_json: str) -> None:
             # lets the process exit instead of hanging the UI.
             log.error("%s did not stop within %.0f s", name, _JOIN_TIMEOUT_SEC)
 
-    if executor is not None:
-        executor.close()
-    if sim_client is not None:
-        sim_client.close()
+    for executor in executors:
+        try:
+            executor.close()
+        except Exception:  # noqa: BLE001 - shutdown is best effort
+            log.exception("executor close failed")
+    for sim_client in pack_sim_clients:
+        try:
+            sim_client.close()
+        except Exception:  # noqa: BLE001 - shutdown is best effort
+            log.exception("sim client close failed")
 
     log.info("embedded GT runtime stopped")
 

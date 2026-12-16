@@ -97,8 +97,11 @@ bool EmbeddedEngine::start(const QString& configPath, bool paper)
                 {
                     g_simPort = port;
                 }
-                else
+                else if (stack.primary)
                 {
+                    // Only the primary live stack owns the "live" slot;
+                    // follower [[real_accounts]] stacks are registered by
+                    // port but must not replace it.
                     g_livePort = port;
                 }
             }

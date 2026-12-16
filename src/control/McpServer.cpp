@@ -212,6 +212,20 @@ nlohmann::json McpServer::toolDefinitions()
             } },
         }, {});
 
+    add("test_account",
+        "Read-only Gate credential probe: queries the chosen market's account "
+        "endpoint with the supplied API key/secret and returns the venue "
+        "verdict plus a balance summary. Never places an order and never echoes "
+        "the credentials.",
+        nlohmann::json{
+            { "apiKey", { { "type", "string" } } },
+            { "apiSecret", { { "type", "string" } } },
+            { "market", {
+                { "type", "string" },
+                { "description", "cfd | futures | spot (default cfd)." },
+            } },
+        }, { "apiKey", "apiSecret" });
+
     add("get_positions",
         "Open positions with unrealized PnL + portfolio summary.",
         nlohmann::json::object(), {});

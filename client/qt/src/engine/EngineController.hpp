@@ -155,6 +155,17 @@ class EngineController : public QObject
     /// client keeps the operator in the same paper mode.
     Q_PROPERTY(QString paperProfile READ paperProfile WRITE setPaperProfile
                NOTIFY paperProfileChanged)
+    /// Operator-facing identity of the account this controller is attached to
+    /// (set by the client's account hub; not part of the engine protocol).
+    Q_PROPERTY(QString accountId READ accountId WRITE setAccountId
+               NOTIFY accountMetaChanged)
+    Q_PROPERTY(QString accountName READ accountName WRITE setAccountName
+               NOTIFY accountMetaChanged)
+    Q_PROPERTY(int accountPort READ accountPort WRITE setAccountPort
+               NOTIFY accountMetaChanged)
+    /// True while a `test_account` credential probe is outstanding.
+    Q_PROPERTY(bool accountTestInFlight READ accountTestInFlight
+               NOTIFY accountTestInFlightChanged)
     Q_PROPERTY(bool autoConnect READ autoConnect CONSTANT)
     /// Lets a second controller (the dual-engine dashboard's read-only mirror)
     /// join the object graph without also honouring PULSE_CLIENT_HOST. The
@@ -262,6 +273,13 @@ public:
     /// rejected. Engine-sized manual orders and closes are unaffected either
     /// way.
     Q_INVOKABLE void setExternalOrdersEnabled(bool enabled);
+
+    /// Probe one Gate API key/secret through the engine (test_account).
+    /// `market` is "cfd" | "futures" | "spot". The outcome arrives via
+    /// accountTestFinished(); never places an order.
+    Q_INVOKABLE void testAccount(const QString& apiKey,
+                                 const QString& apiSecret,
+                                 const QString& market);
 
     /// Record one operator-placed manual CFD hedge (add_hedge_order).
     /// `id` may be the opening-order ticket or the venue position-record id;
@@ -397,6 +415,13 @@ public:
     }
     [[nodiscard]] bool externalOrdersEnabled() const { return m_externalOrdersEnabled; }
     [[nodiscard]] bool externalOrdersInFlight() const { return m_externalOrdersInFlight; }
+    [[nodiscard]] QString accountId() const { return m_accountId; }
+    [[nodiscard]] QString accountName() const { return m_accountName; }
+    [[nodiscard]] int accountPort() const { return m_accountPort; }
+    [[nodiscard]] bool accountTestInFlight() const { return m_accountTestInFlight; }
+    void setAccountId(const QString& id);
+    void setAccountName(const QString& name);
+    void setAccountPort(int port);
     [[nodiscard]] int strategiesRunning() const { return m_strategiesRunning; }
     [[nodiscard]] int strategiesTotal() const { return m_strategiesTotal; }
     [[nodiscard]] QString lastError() const { return m_lastError; }
@@ -500,6 +525,10 @@ signals:
     /// flight. Its outcome is reflected by statusChanged (the property) plus
     /// errorOccurred on failure.
     void externalOrdersInFlightChanged();
+    /// Outcome of the most recent test_account probe (ok + human message).
+    void accountTestFinished(bool ok, const QString& message);
+    void accountTestInFlightChanged();
+    void accountMetaChanged();
     void lastErrorChanged();
     void endpointChanged();
     void signalAggregateChanged();
@@ -549,6 +578,8 @@ private:
         /// One-shot write: set_external_orders. Routed through the same table
         /// so its reply, timeout or transport failure reaches the switch.
         SetExternalOrders,
+        /// One-shot read-only credential probe (test_account).
+        TestAccount,
         /// Operator manual-hedge registry: list / add / remove. Every reply
         /// carries the refreshed hedges array.
         ListHedgeOrders,
@@ -693,6 +724,10 @@ private:
     bool m_externalOrdersEnabled = false;
     /// Outstanding set_external_orders write; also reflected by isInFlight().
     bool m_externalOrdersInFlight = false;
+    QString m_accountId;
+    QString m_accountName;
+    int m_accountPort = 0;
+    bool m_accountTestInFlight = false;
     QString m_activeMarket;
     QStringList m_symbols;
     int m_openPositions = 0;

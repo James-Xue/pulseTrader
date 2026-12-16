@@ -196,7 +196,8 @@ Rectangle {
                                  root.network, root.market,
                                  root.account.profileProxy,
                                  root.account.profileSymbols,
-                                 root.controlPort)) {
+                                 root.controlPort,
+                                 root.account.followAccounts)) {
             return
         }
 

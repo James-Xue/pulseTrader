@@ -98,6 +98,14 @@ class RuntimeBootstrapTests(unittest.TestCase):
                     "control_file": str(tmp / "control.json"),
                     "state_file": str(tmp / "state.json"),
                     "sim_data_dir": str(tmp / "sim_data"),
+                    # One primary target plus one follower: the bootstrap must
+                    # arm one executor thread per real account.
+                    "real_accounts": [
+                        {"id": "live", "host": "127.0.0.1", "port": 8081,
+                         "primary": True},
+                        {"id": "acct-test1", "host": "127.0.0.1", "port": 8083,
+                         "primary": False},
+                    ],
                 },
             }
 
@@ -120,6 +128,17 @@ class RuntimeBootstrapTests(unittest.TestCase):
             self.assertIn("get_market", fake.calls)
             self.assertIn("get_positions", fake.calls)
 
+            # Every configured real target got its own executor component;
+            # the follower component is non-fatal so one account's failure
+            # cannot stop the primary mirror / team.
+            last_components = {
+                c["name"]: c for c in fake.published[-1]["components"]
+            }
+            self.assertIn("gt-xau-pack", last_components)
+            self.assertTrue(last_components["gt-xau-pack"]["fatal"])
+            self.assertIn("gt-xau-pack-acct-test1", last_components)
+            self.assertFalse(last_components["gt-xau-pack-acct-test1"]["fatal"])
+
             # The runner publishes a bounded ledger snapshot into the same
             # gt.runtime/1 document the C++ host caches for get_gt_status.
             with_team = [
@@ -133,6 +152,63 @@ class RuntimeBootstrapTests(unittest.TestCase):
             self.assertIn("win_rate", ledger["summary"])
 
         sys.modules.pop("_ptbridge", None)
+
+
+class ScopedStateFileTests(unittest.TestCase):
+    def test_primary_legacy_is_adopted_by_the_first_key_only(self) -> None:
+        import gt_runtime
+
+        with tempfile.TemporaryDirectory(prefix="pulse_gt_state_") as temp:
+            tmp = Path(temp)
+            base = tmp / "state.json"
+            base.write_text("{}", encoding="utf-8")
+
+            first = gt_runtime._scoped_state_file(
+                base, "live", "key-aaa", primary=True)
+            self.assertEqual(base, first)
+            self.assertEqual(
+                "key-aaa",
+                (tmp / "state.json.legacy-owner").read_text().strip())
+
+            second = gt_runtime._scoped_state_file(
+                base, "live", "key-bbb", primary=True)
+            self.assertEqual(tmp / "state.key-bbb.json", second)
+
+            follower = gt_runtime._scoped_state_file(
+                base, "acct-1", "key-bbb", primary=False)
+            self.assertEqual(tmp / "state.acct-1.key-bbb.json", follower)
+
+    def test_fresh_install_never_adopts_a_later_state_file(self) -> None:
+        import gt_runtime
+
+        with tempfile.TemporaryDirectory(prefix="pulse_gt_state_") as temp:
+            tmp = Path(temp)
+            base = tmp / "state.json"
+
+            first = gt_runtime._scoped_state_file(
+                base, "live", "key-aaa", primary=True)
+            self.assertEqual(tmp / "state.key-aaa.json", first)
+            self.assertEqual(
+                "none",
+                (tmp / "state.json.legacy-owner").read_text().strip())
+
+            base.write_text("{}", encoding="utf-8")
+            second = gt_runtime._scoped_state_file(
+                base, "live", "key-aaa", primary=True)
+            self.assertEqual(first, second)
+
+    def test_no_scope_keeps_historical_naming(self) -> None:
+        import gt_runtime
+
+        with tempfile.TemporaryDirectory(prefix="pulse_gt_state_") as temp:
+            tmp = Path(temp)
+            base = tmp / "state.json"
+            self.assertEqual(base, gt_runtime._scoped_state_file(
+                base, "live", "", primary=True))
+            self.assertEqual(
+                tmp / "state.acct-1.json",
+                gt_runtime._scoped_state_file(
+                    base, "acct-1", "", primary=False))
 
 
 if __name__ == "__main__":

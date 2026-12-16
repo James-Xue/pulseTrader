@@ -537,6 +537,15 @@ struct SqliteConfig
 {
     bool enabled = false;                ///< Disabled by default.
     std::string dbPath = "trades.db";    ///< SQLite database file path.
+    /// Scope TRADE RECORDS (and the sibling drawdown/manual-hedge state) by a
+    /// fingerprint of [exchange].apiKey: each distinct Gate API key/secret
+    /// gets its own database under <dbPath parent>/accounts/<scope>/, while
+    /// dbPath itself stays the shared market-data / kline DB. A legacy DB is
+    /// adopted by the first key that runs with the flag (tracked in
+    /// <dbPath parent>/trade-db-legacy-owner) so existing history stays with
+    /// its key. Default false preserves the historical single-DB behaviour;
+    /// the Qt client and trading.toml enable it for live profiles.
+    bool tradeDbByAccount = false;
     bool recordMarketData = false;       ///< Persist ticker/kline to SQLite (M18).
 
     /// Persist every strategy signal to the `signals` table (M32 signal
@@ -805,6 +814,51 @@ struct SimAccountConfig
     PaperConfig paper;
 };
 
+// ---------------------------------------------------------------------------
+// RealAccountConfig — additional real Gate account co-hosted by the live
+// `trade` process ([[real_accounts]], 2026-12-16)
+//
+// Each entry is a second, fully isolated live execution stack: its own Gate
+// credentials, clients, risk book, trade recorder, manual-hedge registry,
+// drawdown state and loopback control socket. The primary account stays in
+// [exchange] / [control] and is always mirror target id "live".
+//
+// The stack is CFD-only. Market data (the CFD ticker feed and the contract
+// registry) is shared read-only with the primary stack; everything that can
+// hold state or place an order belongs to the account alone. Per-account
+// follow switches and lot multipliers live in the pack control file
+// (gt.xau_pack.control/5 under the "accounts" map), not here.
+// ---------------------------------------------------------------------------
+struct RealAccountConfig
+{
+    /// Stable identity used by the control file, the mirror state file and
+    /// the generated follow-target list. "live" is reserved for the primary
+    /// account; generated ids look like "acct-1a2b3c4d".
+    std::string id;
+
+    /// Operator-facing label (account page / dashboard card). Defaults to id.
+    std::string name;
+
+    /// Master switch for this stack. false skips the stack entirely while
+    /// keeping the entry (and its credentials) in the file.
+    bool enabled = true;
+
+    /// Gate API key/secret for this account. URLs, proxy, timeouts and the
+    /// network mode are inherited from the primary [exchange] section (the
+    /// same machine reaches Gate the same way for every bound account).
+    std::string apiKey;
+    std::string apiSecret;
+
+    /// Loopback control socket of this stack; must be unique across accounts.
+    std::string bind_address = "127.0.0.1";
+    int control_port = 0;
+
+    /// SQLite trade DB of this account. Its parent directory also holds the
+    /// account's drawdown-state.json and manual-hedge-orders.json, so every
+    /// account must own a distinct directory.
+    std::string db_path;
+};
+
 /// [gt] — embedded GT Python runtime (single-process client, P4).
 ///
 /// One isolated CPython 3.14 interpreter hosts the team runner and the XAU
@@ -861,7 +915,12 @@ struct PulseConfig
     ExecutionConfig execution;          ///< [execution] markets wired without a strategy.
     PaperConfig paper;                  ///< [paper] in-process simulated venue (2026-11-25).
     SimAccountConfig sim_account;       ///< [sim_account] co-hosted simulated account (2026-12-07).
+    std::vector<RealAccountConfig> real_accounts; ///< [[real_accounts]] extra live follower stacks (2026-12-16).
     GtConfig gt;                        ///< [gt] embedded GT Python runtime (2026-12-09 P4).
+    /// Runtime account identity reported by get_status. Not a TOML key:
+    /// main.cpp sets "live" for the primary stack, SimAccountRuntime sets the
+    /// sim account id, and RealAccountRuntime sets the follower id.
+    std::string account_id;
     std::vector<std::string> symbols; ///< Symbols to trade, e.g. {"BTC_USDT"}.
     /// Extra symbols to stream in the ACTIVE market only (watchlist). They are
     /// unioned into that market's feed subscriptions but create no strategy

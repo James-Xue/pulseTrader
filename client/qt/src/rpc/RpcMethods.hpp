@@ -44,6 +44,12 @@ inline const QString kGetGtStatus = QStringLiteral("get_gt_status");
 /// answers synchronously, so the row disappears on the immediate re-poll.
 inline const QString kClosePosition = QStringLiteral("close_position");
 
+/// Read-only credential probe for the Accounts page: sends a key/secret pair
+/// to the engine, which queries the chosen market's account endpoint and
+/// reports the venue verdict + balance summary. The engine never places an
+/// order and never echoes the key.
+inline const QString kTestAccount = QStringLiteral("test_account");
+
 /// Write method: arm or kill the engine's independent external-order gate
 /// (`[control] external_orders_enabled`). While false the engine refuses
 /// caller-authoritative opens — the path the GT runtime and the sim→real

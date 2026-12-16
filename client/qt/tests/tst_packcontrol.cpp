@@ -6,9 +6,9 @@
 //      matching the executor's migration of the old both-on state;
 //   3. per-member directions (schema 3) round-trip through the file and an
 //      invalid value is dropped instead of arming a real order;
-//   4. per-member master switches (schema 4) default to enabled when absent,
+//   4. per-member master switches (schema 4+) default to enabled when absent,
 //      round-trip through the file, and a disabled member keeps its direction;
-//   5. every write is schema 4 and preserves both member maps.
+//   5. every write is schema 5 and preserves both member maps + accounts.
 
 #include "pack/PackControl.hpp"
 
@@ -70,7 +70,7 @@ QString writeControlFileFull(const QTemporaryDir &dir, bool reverse,
                              bool syncReal, const QJsonObject &members,
                              const QJsonObject &membersEnabled,
                              const QString &schema =
-                                 QStringLiteral("gt.xau_pack.control/4"))
+                                 QStringLiteral("gt.xau_pack.control/5"))
 {
     const QString path = dir.filePath(QStringLiteral("control.json"));
     QJsonObject object;
@@ -128,6 +128,9 @@ class PackControlTest : public QObject
     void schema3MigratesToSchema4();
     void schema3WithMasterMapPreservesIt();
     void schema4MasterSwitchRoundTrip();
+    void accountsDefaultsAndMigration();
+    void accountsRoundTripAndPreserve();
+    void accountsIgnoreInvalidEntries();
 
   private:
     QTemporaryDir *m_dir{ nullptr };
@@ -175,7 +178,7 @@ void PackControlTest::enablingReverseClearsSyncReal()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/4"));
+             QStringLiteral("gt.xau_pack.control/5"));
     QVERIFY(stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -209,7 +212,7 @@ void PackControlTest::loadNormalizesBothOnToReverse()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/4"));
+             QStringLiteral("gt.xau_pack.control/5"));
     QVERIFY(stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -227,7 +230,7 @@ void PackControlTest::loadClearsLegacyReverseOnly()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/4"));
+             QStringLiteral("gt.xau_pack.control/5"));
     QVERIFY(!stored.value(QStringLiteral("reverse")).toBool());
     QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
 }
@@ -259,7 +262,7 @@ void PackControlTest::memberModesRoundTrip()
              QStringLiteral("reverse"));
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/4"));
+             QStringLiteral("gt.xau_pack.control/5"));
     const QJsonObject members =
         stored.value(QStringLiteral("members")).toObject();
     QCOMPARE(members.value(QStringLiteral("xau_bouncy_1m")).toString(),
@@ -347,7 +350,7 @@ void PackControlTest::schema4ParsesMasterSwitches()
 
     // Reading a current-schema file must not rewrite it.
     QCOMPARE(readControlFile(m_path).value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/4"));
+             QStringLiteral("gt.xau_pack.control/5"));
 }
 
 void PackControlTest::schema4DefaultEnabledWhenAbsent()
@@ -355,7 +358,7 @@ void PackControlTest::schema4DefaultEnabledWhenAbsent()
     // No members_enabled key at all: every member inherits the default (on),
     // which keeps an untouched schema 4 file behaving like schema 3.
     QVERIFY(!writeControlFile(*m_dir, false, false,
-                              QStringLiteral("gt.xau_pack.control/4"))
+                              QStringLiteral("gt.xau_pack.control/5"))
                  .isEmpty());
     pulse::client::PackControl pack;
 
@@ -426,7 +429,7 @@ void PackControlTest::masterSwitchTogglePersistsAndPreservesDirection()
 
     QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/4"));
+             QStringLiteral("gt.xau_pack.control/5"));
     QVERIFY(!stored.value(QStringLiteral("members_enabled"))
                  .toObject().value(QStringLiteral("m1")).toBool());
     QVERIFY(!stored.value(QStringLiteral("members_enabled"))
@@ -504,7 +507,7 @@ void PackControlTest::schema3MigratesToSchema4()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/4"));
+             QStringLiteral("gt.xau_pack.control/5"));
     QCOMPARE(stored.value(QStringLiteral("members"))
                  .toObject().value(QStringLiteral("m_old")).toString(),
              QStringLiteral("sync"));
@@ -542,7 +545,7 @@ void PackControlTest::schema3WithMasterMapPreservesIt()
 
     const QJsonObject stored = readControlFile(m_path);
     QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
-             QStringLiteral("gt.xau_pack.control/4"));
+             QStringLiteral("gt.xau_pack.control/5"));
     QVERIFY(!stored.value(QStringLiteral("members_enabled"))
                  .toObject().value(QStringLiteral("m_old")).toBool());
     QVERIFY(stored.value(QStringLiteral("members_enabled"))
@@ -552,7 +555,7 @@ void PackControlTest::schema3WithMasterMapPreservesIt()
 void PackControlTest::schema4MasterSwitchRoundTrip()
 {
     QVERIFY(!writeControlFile(*m_dir, false, false,
-                              QStringLiteral("gt.xau_pack.control/4"))
+                              QStringLiteral("gt.xau_pack.control/5"))
                  .isEmpty());
     pulse::client::PackControl writer;
 
@@ -577,6 +580,131 @@ void PackControlTest::schema4MasterSwitchRoundTrip()
                  .value(QStringLiteral("members"))
                  .toObject().value(QStringLiteral("xau_upgraded_1m")).toString(),
              QStringLiteral("sync"));
+}
+
+void PackControlTest::accountsDefaultsAndMigration()
+{
+    // A legacy schema-4 file has no accounts map: the primary "live" account
+    // keeps following (pre-multi-account behaviour), followers stay off, and
+    // the read migrates the file to schema 5 with an empty accounts map.
+    QVERIFY(!writeControlFile(*m_dir, false, true,
+                              QStringLiteral("gt.xau_pack.control/4"))
+                 .isEmpty());
+
+    pulse::client::PackControl pack;
+
+    QVERIFY(pack.accounts().isEmpty());
+    QVERIFY(pack.accountEnabled(QStringLiteral("live")));
+    QVERIFY(!pack.accountEnabled(QStringLiteral("acct-unknown")));
+    QCOMPARE(1.0, pack.accountLotMultiplier(QStringLiteral("live")));
+
+    const QJsonObject stored = readControlFile(m_path);
+    QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
+             QStringLiteral("gt.xau_pack.control/5"));
+    QVERIFY(stored.value(QStringLiteral("accounts")).toObject().isEmpty());
+
+    // Creating the primary entry by editing only its multiplier must not turn
+    // its legacy default (enabled) into disabled.
+    pack.setAccountLotMultiplier(QStringLiteral("live"), 2.0);
+    QVERIFY(pack.accountEnabled(QStringLiteral("live")));
+    QCOMPARE(2.0, pack.accountLotMultiplier(QStringLiteral("live")));
+
+    // A follower created only through its multiplier starts disabled.
+    pack.setAccountLotMultiplier(QStringLiteral("acct-new"), 1.5);
+    QVERIFY(!pack.accountEnabled(QStringLiteral("acct-new")));
+}
+
+void PackControlTest::accountsRoundTripAndPreserve()
+{
+    QJsonObject accounts;
+    accounts.insert(QStringLiteral("live"),
+                    QJsonObject{ { QStringLiteral("enabled"), true },
+                                 { QStringLiteral("lot_multiplier"), 1.5 } });
+    accounts.insert(QStringLiteral("acct-1"),
+                    QJsonObject{ { QStringLiteral("enabled"), false },
+                                 { QStringLiteral("lot_multiplier"), 2.0 } });
+    QJsonObject object;
+    object[QStringLiteral("schema")] = QStringLiteral("gt.xau_pack.control/5");
+    object[QStringLiteral("reverse")] = false;
+    object[QStringLiteral("sync_real")] = true;
+    object[QStringLiteral("members")] = QJsonObject();
+    object[QStringLiteral("members_enabled")] = QJsonObject();
+    object[QStringLiteral("accounts")] = accounts;
+    {
+        QFile file(m_path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(object).toJson());
+    }
+
+    pulse::client::PackControl pack;
+    QVERIFY(pack.accountEnabled(QStringLiteral("live")));
+    QVERIFY(!pack.accountEnabled(QStringLiteral("acct-1")));
+    QCOMPARE(1.5, pack.accountLotMultiplier(QStringLiteral("live")));
+    QCOMPARE(2.0, pack.accountLotMultiplier(QStringLiteral("acct-1")));
+
+    // A global toggle preserves the accounts map.
+    pack.setReverse(true);
+    QJsonObject stored = readControlFile(m_path);
+    QCOMPARE(stored.value(QStringLiteral("schema")).toString(),
+             QStringLiteral("gt.xau_pack.control/5"));
+    QCOMPARE(stored.value(QStringLiteral("accounts")).toObject()
+                 .value(QStringLiteral("live")).toObject()
+                 .value(QStringLiteral("lot_multiplier")).toDouble(),
+             1.5);
+
+    // Enable one follower and create another entry with a multiplier.
+    pack.setAccountEnabled(QStringLiteral("acct-1"), true);
+    QVERIFY(pack.accountEnabled(QStringLiteral("acct-1")));
+    pack.setAccountLotMultiplier(QStringLiteral("acct-2"), 0.75);
+    QVERIFY(!pack.accountEnabled(QStringLiteral("acct-2")));
+    QCOMPARE(0.75, pack.accountLotMultiplier(QStringLiteral("acct-2")));
+
+    // Removing an entry drops only that account. Without an entry the
+    // fail-safe default applies again: live → on, follower → off.
+    pack.removeAccount(QStringLiteral("acct-1"));
+    QVERIFY(!pack.accountEnabled(QStringLiteral("acct-1")));
+    QVERIFY(pack.accountEnabled(QStringLiteral("live")));
+    pack.removeAccount(QStringLiteral("live"));
+    QVERIFY(pack.accountEnabled(QStringLiteral("live"))); // legacy default
+    stored = readControlFile(m_path);
+    QVERIFY(!stored.value(QStringLiteral("accounts")).toObject()
+                 .contains(QStringLiteral("live")));
+    QVERIFY(!stored.value(QStringLiteral("accounts")).toObject()
+                 .contains(QStringLiteral("acct-1")));
+    QVERIFY(stored.value(QStringLiteral("accounts")).toObject()
+                .contains(QStringLiteral("acct-2")));
+}
+
+void PackControlTest::accountsIgnoreInvalidEntries()
+{
+    QJsonObject accounts;
+    accounts.insert(QStringLiteral("bad-enabled"),
+                    QJsonObject{ { QStringLiteral("enabled"), QStringLiteral("yes") } });
+    accounts.insert(QStringLiteral("bad-mult"),
+                    QJsonObject{ { QStringLiteral("enabled"), true },
+                                 { QStringLiteral("lot_multiplier"), 0 } });
+    accounts.insert(QStringLiteral("good"),
+                    QJsonObject{ { QStringLiteral("enabled"), true } });
+    QJsonObject object;
+    object[QStringLiteral("schema")] = QStringLiteral("gt.xau_pack.control/5");
+    object[QStringLiteral("reverse")] = false;
+    object[QStringLiteral("sync_real")] = false;
+    object[QStringLiteral("accounts")] = accounts;
+    {
+        QFile file(m_path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(object).toJson());
+    }
+
+    pulse::client::PackControl pack;
+
+    QVERIFY(pack.accounts().contains(QStringLiteral("good")));
+    QVERIFY(!pack.accounts().contains(QStringLiteral("bad-enabled")));
+    QVERIFY(!pack.accounts().contains(QStringLiteral("bad-mult")));
+    QCOMPARE(1.0, pack.accountLotMultiplier(QStringLiteral("good")));
+    // Malformed "live" entry was dropped → legacy default (enabled).
+    QVERIFY(pack.accountEnabled(QStringLiteral("live")));
+    QVERIFY(!pack.accountEnabled(QStringLiteral("bad-enabled")));
 }
 
 QTEST_GUILESS_MAIN(PackControlTest)

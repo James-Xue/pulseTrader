@@ -1736,6 +1736,159 @@ PulseError parseGt(const toml::value &root, GtConfig &out)
     return {};
 }
 
+// ---------------------------------------------------------------------------
+// parseRealAccounts — [[real_accounts]] extra live follower stacks (2026-12-16)
+//
+// Same fail-closed rule as [sim_account] and [gt]: an unknown key or a wrong
+// TOML type is a hard error, so a typo cannot silently drop a bound real
+// account (its mirror orders would simply never be placed).
+// ---------------------------------------------------------------------------
+template <typename T>
+PulseError readRealAccountScalar(const toml::value &table, const char *key,
+                                 T &out, const std::string &where)
+{
+    if (!table.contains(key))
+    {
+        return {};
+    }
+
+    try
+    {
+        out = toml::get<T>(table.at(key));
+    }
+    catch (const toml::type_error &)
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           where + " " + key + " has the wrong TOML type" };
+    }
+
+    return {};
+}
+
+PulseError readRealAccountInteger(const toml::value &table, const char *key,
+                                  int &out, const std::string &where)
+{
+    if (!table.contains(key))
+    {
+        return {};
+    }
+
+    const auto &value = table.at(key);
+
+    try
+    {
+        const auto raw = toml::get<std::int64_t>(value);
+
+        if (raw < -2147483648LL || raw > 2147483647LL)
+        {
+            return PulseError{ ErrorCode::ConfigInvalidValue,
+                               where + " " + key
+                                   + " is outside the 32-bit integer range" };
+        }
+        out = static_cast<int>(raw);
+        return {};
+    }
+    catch (const toml::type_error &)
+    {
+    }
+
+    try
+    {
+        out = static_cast<int>(toml::get<double>(value));
+        return {};
+    }
+    catch (const toml::type_error &)
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           where + " " + key + " must be an integer" };
+    }
+}
+
+PulseError parseRealAccounts(const toml::value &root,
+                             std::vector<RealAccountConfig> &out)
+{
+    if (!root.contains("real_accounts"))
+    {
+        return {};
+    }
+
+    const auto &sec = root.at("real_accounts");
+
+    if (!sec.is_array())
+    {
+        return PulseError{ ErrorCode::ConfigInvalidValue,
+                           "real_accounts must be an array of tables "
+                           "([[real_accounts]])" };
+    }
+
+    static const std::set<std::string> kAllowed{
+        "id",          "name",      "enabled",    "api_key",
+        "api_secret",  "bind_address", "control_port", "db_path",
+    };
+
+    std::size_t index = 0;
+
+    for (const auto &entry : sec.as_array())
+    {
+        const std::string where =
+            "[[real_accounts]] entry " + std::to_string(index);
+
+        if (!entry.is_table())
+        {
+            return PulseError{ ErrorCode::ConfigInvalidValue,
+                               where + " must be a table" };
+        }
+
+        for (const auto &pair : entry.as_table())
+        {
+            if (0 == kAllowed.count(pair.first))
+            {
+                return PulseError{ ErrorCode::ConfigInvalidValue,
+                                   where + " unknown key '" + pair.first + "'" };
+            }
+        }
+
+        RealAccountConfig acct;
+        PulseError err;
+
+        err = readRealAccountScalar(entry, "id", acct.id, where);
+        if (ErrorCode::Ok != err.code) { return err; }
+
+        err = readRealAccountScalar(entry, "name", acct.name, where);
+        if (ErrorCode::Ok != err.code) { return err; }
+
+        err = readRealAccountScalar(entry, "enabled", acct.enabled, where);
+        if (ErrorCode::Ok != err.code) { return err; }
+
+        err = readRealAccountScalar(entry, "api_key", acct.apiKey, where);
+        if (ErrorCode::Ok != err.code) { return err; }
+
+        err = readRealAccountScalar(entry, "api_secret", acct.apiSecret, where);
+        if (ErrorCode::Ok != err.code) { return err; }
+
+        err = readRealAccountScalar(entry, "bind_address", acct.bind_address,
+                                    where);
+        if (ErrorCode::Ok != err.code) { return err; }
+
+        err = readRealAccountInteger(entry, "control_port", acct.control_port,
+                                     where);
+        if (ErrorCode::Ok != err.code) { return err; }
+
+        err = readRealAccountScalar(entry, "db_path", acct.db_path, where);
+        if (ErrorCode::Ok != err.code) { return err; }
+
+        if (acct.name.empty())
+        {
+            acct.name = acct.id;
+        }
+
+        out.push_back(std::move(acct));
+        ++index;
+    }
+
+    return {};
+}
+
 PulseError parseSqlite(const toml::value &root, SqliteConfig &out)
 {
     if (!root.contains("sqlite"))
@@ -1747,6 +1900,8 @@ PulseError parseSqlite(const toml::value &root, SqliteConfig &out)
 
     out.enabled = toml::find_or(sec, "enabled", out.enabled);
     out.dbPath = toml::find_or(sec, "dbPath", out.dbPath);
+    out.tradeDbByAccount =
+        toml::find_or(sec, "trade_db_by_account", out.tradeDbByAccount);
     out.recordMarketData = toml::find_or(sec, "record_market", out.recordMarketData);
     out.recordSignals = toml::find_or(sec, "record_signals", out.recordSignals);
 
@@ -2096,6 +2251,13 @@ Result<PulseConfig> loadConfigFile(const std::filesystem::path &path)
     }
 
     err = parseGt(root, cfg.gt);
+
+    if (ErrorCode::Ok != err.code)
+    {
+        return err;
+    }
+
+    err = parseRealAccounts(root, cfg.real_accounts);
 
     if (ErrorCode::Ok != err.code)
     {
