@@ -1334,87 +1334,272 @@ Result<nlohmann::json> EngineServices::tradeHistory(
         to_ns = params["to_ms"].get<std::int64_t>() * 1'000'000LL;
     }
 
-    const auto trades = m_tradeRecorder->getTrades(symbol, from_ns, to_ns);
+    // Fetch the full table for this symbol. The window below decides which
+    // fills the page shows, but a round trip's two legs must be paired before
+    // the window can attribute its PnL and fees to one day: a CFD entry row
+    // carries pnl = 0 and the commission, while its exit row carries the PnL
+    // and no commission. Filtering fills by timestamp would drop the entry
+    // fee at every window edge and overstate that day's net (2026-12-16).
+    const auto trades = m_tradeRecorder->getTrades(symbol, 0, 0);
     if (!ok(trades))
     {
         return error(trades);
     }
     const auto &all = value(trades);
 
-    // Summary over EVERY matched row, so the headline numbers do not change
-    // when the caller asks for a smaller page.
+    const auto in_window = [&](std::int64_t ts)
+    {
+        return (0 >= from_ns || ts >= from_ns)
+               && (0 >= to_ns || ts <= to_ns);
+    };
+
+    // Fills whose own timestamp falls in the window, newest-first as
+    // getTrades() returns them; these are the rows the page counts.
+    std::vector<const trade_recorder::TradeRecord *> window_rows;
+    window_rows.reserve(all.size());
+    for (const auto &trade : all)
+    {
+        if (in_window(trade.timestamp_ns))
+        {
+            window_rows.push_back(&trade);
+        }
+    }
+
+    // 1. Fold every fill into a round trip, mirroring the client's
+    //    mergedTradeHistory():
+    //      - group key: exchange_position_id, else position_id, else order_id;
+    //      - a close prefix marks an exit; legacy paper-futures exits are the
+    //        opposite side inside the same group; a lone untagged leg with a
+    //        realised pnl is an orphan close;
+    //      - the trip's time is its last exit, else its entry, so the whole
+    //        trip belongs to the day it closed — the rule the client's
+    //        dailyPnl buckets use.
+    struct Trip
+    {
+        std::int64_t when_ns{ 0 };
+        double pnl{ 0.0 };
+        double fees{ 0.0 };
+        double entry_qty{ 0.0 };
+        double exit_qty{ 0.0 };
+        bool has_exit{ false };
+        std::vector<const trade_recorder::TradeRecord *> legs;
+    };
+    const auto is_close_prefix = [](const std::string &order_id)
+    {
+        return order_id.starts_with("paper_exit_")
+               || order_id.starts_with("close_")
+               || order_id.starts_with("ext_close_");
+    };
+    std::vector<Trip> trips;
+    {
+        std::vector<std::vector<const trade_recorder::TradeRecord *>> groups;
+        std::map<std::string, std::size_t> group_index;
+        for (const auto &trade : all)
+        {
+            const std::string key =
+                !trade.exchange_position_id.empty()
+                    ? trade.exchange_position_id
+                    : (!trade.position_id.empty() ? trade.position_id
+                                                  : trade.order_id);
+            const auto found = group_index.find(key);
+            if (found == group_index.end())
+            {
+                group_index.emplace(key, groups.size());
+                groups.emplace_back();
+            }
+            groups[group_index[key]].push_back(&trade);
+        }
+        for (auto &legs : groups)
+        {
+            std::sort(legs.begin(), legs.end(),
+                      [](const auto *a, const auto *b)
+                      { return a->timestamp_ns < b->timestamp_ns; });
+            std::vector<bool> is_exit(legs.size(), false);
+            std::string entry_side;
+            for (std::size_t i = 0; i < legs.size(); ++i)
+            {
+                if (is_close_prefix(legs[i]->order_id))
+                {
+                    is_exit[i] = true;
+                }
+                else if (entry_side.empty())
+                {
+                    entry_side = legs[i]->side;
+                }
+            }
+            if (!entry_side.empty())
+            {
+                for (std::size_t i = 0; i < legs.size(); ++i)
+                {
+                    if (!is_exit[i] && legs[i]->side != entry_side)
+                    {
+                        is_exit[i] = true;
+                    }
+                }
+            }
+            if (1 == legs.size() && !is_exit[0] && 0.0 != legs[0]->pnl)
+            {
+                is_exit[0] = true;
+            }
+
+            Trip trip;
+            trip.legs = legs;
+            std::int64_t entry_ns = legs.front()->timestamp_ns;
+            for (std::size_t i = 0; i < legs.size(); ++i)
+            {
+                const auto &leg = *legs[i];
+                trip.fees += leg.fees;
+                if (is_exit[i])
+                {
+                    trip.has_exit = true;
+                    trip.pnl += leg.pnl;
+                    trip.exit_qty += leg.filled_qty;
+                    trip.when_ns = leg.timestamp_ns;
+                }
+                else
+                {
+                    trip.entry_qty += leg.filled_qty;
+                    entry_ns = leg.timestamp_ns;
+                }
+            }
+            if (!trip.has_exit)
+            {
+                trip.when_ns = entry_ns;
+            }
+            trips.push_back(std::move(trip));
+        }
+    }
+
+    // 2. Summary over the round trips whose close-else-entry time falls in
+    //    the window, so the headline figures do not change with the page size
+    //    and never separate an exit from its entry fee.
     //
-    // gross_pnl is the realised price PnL (sum of trade.pnl); net_pnl is that
-    // figure AFTER every leg's fees, matching the backtest report's definition
-    // (2026-12-13: the history view labeled the gross sum "net", so a trade
-    // with +0.069 gross and 0.1044 fees still read as a win). The per-fill
-    // win counter stays pre-fee on purpose: entry fills carry pnl == 0, so
-    // scoring them on net would count every entry as a loss.
+    //    gross_pnl is the realised price PnL; fees sums every leg of the
+    //    trips in the window (an open trip's entry commission is already
+    //    paid); net_pnl = gross - fees; wins/win_rate count closed trips with
+    //    a positive net, matching the client's round-trip win rate. (Before
+    //    2026-12-16 the win rate divided by every fill, so the entry legs —
+    //    which can never win — halved it against the page's round-trip rate.)
     double gross = 0.0;
     double fees = 0.0;
     int filled = 0;
+    int closed_trips = 0;
     int wins = 0;
-    for (const auto &trade : all)
+    for (const auto *row : window_rows)
     {
-        if ("filled" != trade.final_status)
+        if ("filled" == row->final_status)
+        {
+            ++filled;
+        }
+    }
+    std::vector<const Trip *> window_trips;
+    for (const auto &trip : trips)
+    {
+        if (!in_window(trip.when_ns))
         {
             continue;
         }
-        ++filled;
-        gross += trade.pnl;
-        fees += trade.fees;
-        if (trade.pnl > 0.0)
+        window_trips.push_back(&trip);
+        gross += trip.pnl;
+        fees += trip.fees;
+        const bool closed =
+            trip.has_exit && trip.exit_qty + 1e-9 >= trip.entry_qty;
+        if (closed)
         {
-            ++wins;
+            ++closed_trips;
+            if (trip.pnl - trip.fees > 0.0)
+            {
+                ++wins;
+            }
         }
     }
     const double net = gross - fees;
 
-    nlohmann::json rows = nlohmann::json::array();
-    // getTrades() returns newest-first; take the head of that order. Iterating
-    // from rbegin() here returned the OLDEST page instead (audit §4.4).
-    for (auto it = all.begin(); it != all.end() && rows.size()
-             < static_cast<std::size_t>(limit);
-         ++it)
+    // 3. Page rows. An unbounded request keeps the newest `limit` fills. A
+    //    bounded window returns the complete legs of its trips — including an
+    //    entry that opened before the window — so the client can pair them
+    //    and show the true net instead of an orphan close; trips are never
+    //    split at the page boundary.
+    std::vector<const trade_recorder::TradeRecord *> page_rows;
+    if (0 >= from_ns && 0 >= to_ns)
     {
+        for (const auto *row : window_rows)
+        {
+            if (page_rows.size() >= static_cast<std::size_t>(limit))
+            {
+                break;
+            }
+            page_rows.push_back(row);
+        }
+    }
+    else
+    {
+        std::sort(window_trips.begin(), window_trips.end(),
+                  [](const Trip *a, const Trip *b)
+                  { return a->when_ns > b->when_ns; });
+        for (const Trip *trip : window_trips)
+        {
+            if (!page_rows.empty()
+                && page_rows.size() + trip->legs.size()
+                       > static_cast<std::size_t>(limit))
+            {
+                break;
+            }
+            page_rows.insert(page_rows.end(), trip->legs.begin(),
+                             trip->legs.end());
+        }
+        std::sort(page_rows.begin(), page_rows.end(),
+                  [](const auto *a, const auto *b)
+                  { return a->timestamp_ns > b->timestamp_ns; });
+    }
+
+    nlohmann::json rows = nlohmann::json::array();
+    // page_rows is newest-first (getTrades order for unbounded pages, sorted
+    // descending for a bounded window). Iterating from rbegin() here returned
+    // the OLDEST page instead (audit §4.4).
+    for (const auto *row : page_rows)
+    {
+        const auto &it = *row;
         rows.push_back(nlohmann::json{
-            { "order_id", it->order_id },
-            { "client_order_id", it->client_order_id },
-            { "time_ms", it->timestamp_ns / 1'000'000LL },
-            { "symbol", it->symbol },
-            { "side", it->side },
-            { "quantity", it->filled_qty },
-            { "price", it->avg_fill_price },
-            { "fees", it->fees },
-            { "pnl", it->pnl },
-            { "status", it->final_status },
-            { "strategy", it->strategy_name },
-            { "market_type", it->market_type },
+            { "order_id", it.order_id },
+            { "client_order_id", it.client_order_id },
+            { "time_ms", it.timestamp_ns / 1'000'000LL },
+            { "symbol", it.symbol },
+            { "side", it.side },
+            { "quantity", it.filled_qty },
+            { "price", it.avg_fill_price },
+            { "fees", it.fees },
+            { "pnl", it.pnl },
+            { "status", it.final_status },
+            { "strategy", it.strategy_name },
+            { "market_type", it.market_type },
             // Persisted since schema v1 (0 = legacy row with no leverage
             // captured); the history table shows it next to the quantity.
-            { "leverage", it->leverage },
+            { "leverage", it.leverage },
             // Contract size: the history view derives the base-currency
             // amount (10 contracts × 0.01 ETH = 0.1 ETH) so the price move
             // and the PnL reconcile.
-            { "quanto_multiplier", it->quanto_multiplier },
-            { "exchange_position_id", it->exchange_position_id },
+            { "quanto_multiplier", it.quanto_multiplier },
+            { "exchange_position_id", it.exchange_position_id },
             // Engine-local position id (schema v4): live futures fills have
             // no venue position id, and the history view pairs entry/exit
             // by this column.
-            { "position_id", it->position_id },
-            { "epoch", it->epoch },
-            { "mfe_usd", it->mfe_usd ? nlohmann::json(*it->mfe_usd)
-                                     : nlohmann::json(nullptr) },
-            { "mae_usd", it->mae_usd ? nlohmann::json(*it->mae_usd)
-                                     : nlohmann::json(nullptr) },
+            { "position_id", it.position_id },
+            { "epoch", it.epoch },
+            { "mfe_usd", it.mfe_usd ? nlohmann::json(*it.mfe_usd)
+                                    : nlohmann::json(nullptr) },
+            { "mae_usd", it.mae_usd ? nlohmann::json(*it.mae_usd)
+                                    : nlohmann::json(nullptr) },
         });
     }
 
     const nlohmann::json summary{
-        { "count", static_cast<std::int64_t>(all.size()) },
+        { "count", static_cast<std::int64_t>(window_rows.size()) },
         { "filled", filled },
         { "wins", wins },
-        { "win_rate", (filled > 0) ? static_cast<double>(wins) / filled : 0.0 },
+        { "win_rate", (closed_trips > 0)
+                          ? static_cast<double>(wins) / closed_trips
+                          : 0.0 },
         { "gross_pnl", gross },
         { "net_pnl", net },
         { "fees", fees },

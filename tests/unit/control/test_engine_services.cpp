@@ -2661,6 +2661,75 @@ TEST_F(PaperEngineServicesTest, TradeHistoryReturnsNewestPageAndTimeFilter)
     EXPECT_EQ("hist-1", window_rows[0].at("order_id"));
 }
 
+TEST_F(PaperEngineServicesTest, TradeHistoryWindowKeepsRoundTripFeesAndLegs)
+{
+    // A round trip opened before the window and closed inside it: the entry
+    // fee (0.06) and the full realised PnL belong to the close day, and the
+    // entry leg must ride with the exit so the client folds them into one
+    // closed round trip instead of an orphan close with a zero fee.
+    const auto base = Timestamp::clock::now();
+
+    execution::ExecutionReport entry;
+    entry.order_id = "trip-entry-1";
+    entry.client_order_id = "trip-client-1";
+    entry.symbol = "XAUUSD";
+    entry.side = Side::Buy;
+    entry.type = OrderType::Market;
+    entry.requested_qty = 0.01;
+    entry.filled_qty = 0.01;
+    entry.avg_fill_price = 4000.0;
+    entry.fees = 0.06;
+    entry.submit_time = base;
+    entry.fill_time = base;
+    entry.final_status = OrderStatus::Filled;
+    entry.exchange_position_id = "pp-trip-1";
+    m_flow->recordExternalClose(entry, 0.0, MarketType::Cfd, 1000.0, 100.0);
+
+    execution::ExecutionReport exit;
+    exit.order_id = "ext_close_pp-trip-1";
+    exit.client_order_id = "ext_close_pp-trip-1";
+    exit.symbol = "XAUUSD";
+    exit.side = Side::Sell;
+    exit.type = OrderType::Market;
+    exit.requested_qty = 0.01;
+    exit.filled_qty = 0.01;
+    exit.avg_fill_price = 4003.0;
+    exit.fees = 0.0;
+    exit.submit_time = base + std::chrono::hours(1);
+    exit.fill_time = exit.submit_time;
+    exit.final_status = OrderStatus::Filled;
+    exit.exchange_position_id = "pp-trip-1";
+    m_flow->recordExternalClose(exit, 3.0, MarketType::Cfd, 1000.0, 100.0);
+
+    // Window around only the exit (the entry is one hour earlier).
+    const auto exit_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             exit.fill_time.time_since_epoch())
+                             .count();
+    const auto window = m_services->tradeHistory(nlohmann::json{
+        { "from_ms", exit_ms - 1000 },
+        { "to_ms", exit_ms + 1000 },
+    });
+    ASSERT_TRUE(ok(window)) << error(window).message;
+    const auto &payload = value(window);
+
+    const auto &summary = payload.at("summary");
+    EXPECT_DOUBLE_EQ(3.0, summary.at("gross_pnl").get<double>());
+    EXPECT_DOUBLE_EQ(0.06, summary.at("fees").get<double>());
+    EXPECT_DOUBLE_EQ(2.94, summary.at("net_pnl").get<double>());
+    EXPECT_EQ(1, summary.at("wins").get<int>());
+    EXPECT_DOUBLE_EQ(1.0, summary.at("win_rate").get<double>());
+    // Window-row counts stay fill-based for the page header.
+    EXPECT_EQ(1, summary.at("count").get<int>());
+    EXPECT_EQ(1, summary.at("filled").get<int>());
+
+    // The entry leg comes back with the exit so the client's merge sees a
+    // closed pair, newest first.
+    const auto &rows = payload.at("rows");
+    ASSERT_EQ(2u, rows.size());
+    EXPECT_EQ("ext_close_pp-trip-1", rows[0].at("order_id"));
+    EXPECT_EQ("trip-entry-1", rows[1].at("order_id"));
+}
+
 TEST_F(PaperEngineServicesTest, PaperCapitalAppliesAndMirrorsToTheJournal)
 {
     const auto applied = m_services->paperCapital(nlohmann::json{
