@@ -94,14 +94,19 @@ DailyKlineSync::DailyKlineSync(IKlineSource *sqlite,
 
 DailyKlineSync::~DailyKlineSync()
 {
+    // Request stop under m_mutex: the worker's condition_variable predicate
+    // checks stoken.stop_requested() under the same lock. Setting the stop
+    // state outside the lock could let the worker evaluate the predicate as
+    // false and then sleep after our notify (lost wakeup), hanging join() —
+    // reproduced under parallel ctest on 2026-12-16.
     {
         std::lock_guard lock(m_mutex);
         m_pending = false; // Let the worker exit without another fetch.
+        m_worker.request_stop();
     }
     m_cv.notify_all();
     if (m_worker.joinable())
     {
-        m_worker.request_stop();
         m_worker.join();
     }
 }
