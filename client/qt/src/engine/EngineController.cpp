@@ -80,6 +80,20 @@ constexpr int kStrategiesTimeoutMs = 8000;
 constexpr int kStrategyPerformanceTimeoutMs = 8000;
 constexpr int kRiskTimeoutMs = 8000;
 constexpr int kParamsTimeoutMs = 8000;
+
+/// Exchange-day key ("yyyy-MM-dd") for an epoch-millisecond stamp.
+///
+/// The trading day is UTC: DrawdownGuard rolls its daily baseline at 00:00Z,
+/// the strategy taskbook's day boundary is UTC midnight, and Gate's daily P&L
+/// resets on the same boundary. Folding trade history by local midnight split
+/// one trading day across two rows and made the client's "Today" disagree
+/// with the exchange (2026-12-16: 1.17 local vs 2.21 UTC at 09:55 UTC+8).
+QString utcDayKey(qint64 ms)
+{
+    return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC)
+        .date()
+        .toString(QStringLiteral("yyyy-MM-dd"));
+}
 } // namespace
 
 EngineController::EngineController(QObject* parent)
@@ -471,6 +485,11 @@ void EngineController::refreshAll()
     pollRisk();
     pollGoldTrader();
     pollGtStatus();
+    // Refresh the history too: Dashboard's Refresh and the ErrorBanner Retry
+    // call only refreshAll(), and the trade-history headline is part of what
+    // the operator expects "Refresh" to update on every controller (including
+    // the paper controller, which no page polls for history).
+    fetchTradeHistory();
 }
 
 void EngineController::alignPolling()
@@ -761,12 +780,21 @@ void EngineController::fetchTradeHistory()
     loadTeamRoster();
     rebuildTeam();
     m_tradeHistoryRequested = true;
-    if (RpcClient::State::Ready != m_rest->state()
-        || isInFlight(PollKind::TradeHistory))
+    if (RpcClient::State::Ready != m_rest->state())
     {
         return;
     }
+    if (isInFlight(PollKind::TradeHistory)
+        || isInFlight(PollKind::HistoryOlder))
+    {
+        // Coalesce: a timer, Refresh or window change that lands mid-request
+        // must not be dropped; ask again once the pending reply is applied.
+        m_historyDirty = true;
+        return;
+    }
     m_historyDirty = false;
+    m_historyRequestFromMs = m_historyFromMs;
+    m_historyRequestToMs = m_historyToMs;
     QJsonObject params;
     // A bounded window is fetched with both ends so the engine can return
     // every row inside it; without a filter the newest page is enough. A
@@ -875,6 +903,8 @@ void EngineController::fetchOlderTradeHistory()
         params[QStringLiteral("from_ms")] =
             static_cast<double>(m_historyFromMs);
     }
+    m_historyRequestFromMs = m_historyFromMs;
+    m_historyRequestToMs = m_historyToMs;
     const qint64 id =
         m_rest->call(methods::kGetTradeHistory, params, kAccountTimeoutMs);
     m_inFlight.insert(id, PollKind::HistoryOlder);
@@ -1168,11 +1198,13 @@ QVariantList EngineController::mergedTradeHistory() const
 
 QVariantList EngineController::dailyPnl(const QVariantList& orders) const
 {
-    // One bucket per local calendar day:
+    // One bucket per exchange (UTC) calendar day:
     // 1. A `dateKey` supplied by the page is authoritative — OrdersPage and
     //    TradeHistoryDialog derive it from the same exit-else-entry timestamp
     //    the row is sorted by.
-    // 2. Without one, derive the local calendar day from that timestamp.
+    // 2. Without one, derive the UTC calendar day from that timestamp. The
+    //    trading day rolls at 00:00Z (DrawdownGuard, Gate's daily P&L and the
+    //    taskbook use the same boundary), not at local midnight.
     // 3. A row with neither is dropped rather than folded into "today": an
     //    unknown time must not invent a P&L day.
     struct Bucket
@@ -1201,9 +1233,7 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
             {
                 continue;
             }
-            day = QDateTime::fromMSecsSinceEpoch(when)
-                      .date()
-                      .toString(QStringLiteral("yyyy-MM-dd"));
+            day = utcDayKey(when);
         }
 
         Bucket& bucket = byDay[day];
@@ -1337,10 +1367,11 @@ void EngineController::setHistoryDate(const QString& day)
         // every row while the picker claims a filter.
         return;
     }
-    // 1. Anchor the window at local midnight, not UTC: the engine stores
-    //    epoch ms and the trader reads the calendar in machine time.
+    // 1. The day picker speaks in exchange days: anchor at 00:00Z, the same
+    //    boundary as Gate's daily P&L and DrawdownGuard. Local midnight
+    //    would split one trading day across two rows.
     // 2. End at the last millisecond of the day so the window is inclusive.
-    const QDateTime start(parsed, QTime(0, 0), QTimeZone::systemTimeZone());
+    const QDateTime start(parsed, QTime(0, 0), QTimeZone::UTC);
     setHistoryRange(static_cast<double>(start.toMSecsSinceEpoch()),
                     static_cast<double>(start.addDays(1).toMSecsSinceEpoch()
                                         - 1));
@@ -1374,14 +1405,15 @@ void EngineController::setHistoryRange(double fromMs, double toMs)
     m_historyToMs = to;
 
     // 2. Keep `historyDate` derived, never independent: the day picker and the
-    //    "showing orders on <day>" summary only speak of whole local days.
+    //    "showing orders on <day>" summary only speak of whole exchange
+    //    (UTC) days — the same boundary `setHistoryDate` requests.
     QString day;
     if (0 < from && 0 < to)
     {
         const QDateTime start =
-            QDateTime::fromMSecsSinceEpoch(from, QTimeZone::systemTimeZone());
+            QDateTime::fromMSecsSinceEpoch(from, QTimeZone::UTC);
         const QDateTime end =
-            QDateTime::fromMSecsSinceEpoch(to, QTimeZone::systemTimeZone());
+            QDateTime::fromMSecsSinceEpoch(to, QTimeZone::UTC);
         if (start.date() == end.date()
             && QTime(0, 0) == start.time()
             && QTime(23, 59, 59, 999) == end.time())
@@ -1398,6 +1430,51 @@ void EngineController::setHistoryRange(double fromMs, double toMs)
     m_historyDirty = true;
     emit historyRangeChanged();
     fetchTradeHistory();
+}
+
+void EngineController::setHistoryQuickRange(int days)
+{
+    if (days <= 0)
+    {
+        setHistoryRange(0, 0);
+        return;
+    }
+    // One-click windows count exchange (UTC) days ending today: "Today"
+    // starts at 00:00Z (08:00 in UTC+8), the boundary Gate's daily P&L and
+    // DrawdownGuard use. The upper side stays unbounded so the current
+    // moment is always included.
+    const QDateTime start(
+        QDateTime::currentDateTimeUtc().date().addDays(-(days - 1)),
+        QTime(0, 0), QTimeZone::UTC);
+    setHistoryRange(static_cast<double>(start.toMSecsSinceEpoch()), 0);
+}
+
+int EngineController::historyQuickRangeDays() const
+{
+    // 0 = no window ("All"), -1 = a custom window, otherwise the number of
+    // exchange (UTC) days the quick-range button covers.
+    if (m_historyFromMs <= 0 && m_historyToMs <= 0)
+    {
+        return 0;
+    }
+    if (m_historyFromMs <= 0 || m_historyToMs > 0)
+    {
+        // Any bounded upper end or open lower end is a custom window, not a
+        // quick button.
+        return -1;
+    }
+    const QDate today = QDateTime::currentDateTimeUtc().date();
+    constexpr int kWindows[] = { 1, 7, 30 };
+    for (const int window : kWindows)
+    {
+        const QDateTime start(today.addDays(-(window - 1)), QTime(0, 0),
+                              QTimeZone::UTC);
+        if (m_historyFromMs == start.toMSecsSinceEpoch())
+        {
+            return window;
+        }
+    }
+    return -1;
 }
 
 void EngineController::fetchMarket(const QString& symbol)
@@ -1579,14 +1656,74 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         break;
     }
     case PollKind::TradeHistory:
-        m_tradeHistory = result.value(QStringLiteral("rows"))
-                             .toArray()
-                             .toVariantList();
+    {
+        if (m_historyRequestFromMs != m_historyFromMs
+            || m_historyRequestToMs != m_historyToMs)
+        {
+            // The reply belongs to a window the operator already left. Drop
+            // it and ask for the current window instead of publishing totals
+            // that disagree with the filter row.
+            m_historyDirty = true;
+            fetchTradeHistory();
+            break;
+        }
+        const QVariantList fresh =
+            result.value(QStringLiteral("rows")).toArray().toVariantList();
         m_tradeHistorySummary = result.value(QStringLiteral("summary"))
                                     .toObject()
                                     .toVariantMap();
-        m_historyHasMore =
-            m_tradeHistory.size() >= m_historyRequestedLimit;
+        m_historyHasMore = fresh.size() >= m_historyRequestedLimit;
+        // A head refresh in the SAME window must not throw away pages loaded
+        // with "Load older": keep every loaded row strictly older than the
+        // fresh head (by timestamp) that the head does not contain.
+        if (m_historyAppliedFromMs == m_historyFromMs
+            && m_historyAppliedToMs == m_historyToMs
+            && m_tradeHistory.size() > fresh.size())
+        {
+            qint64 oldestFresh = 0;
+            QSet<QString> seenFresh;
+            for (const QVariant& item : fresh)
+            {
+                const QVariantMap row = item.toMap();
+                const qint64 ms =
+                    row.value(QStringLiteral("time_ms")).toLongLong();
+                if (ms > 0 && (0 == oldestFresh || ms < oldestFresh))
+                {
+                    oldestFresh = ms;
+                }
+                seenFresh.insert(
+                    row.value(QStringLiteral("order_id")).toString());
+            }
+            if (oldestFresh > 0)
+            {
+                QVariantList merged = fresh;
+                for (const QVariant& item : m_tradeHistory)
+                {
+                    const QVariantMap row = item.toMap();
+                    const qint64 ms =
+                        row.value(QStringLiteral("time_ms")).toLongLong();
+                    const QString orderId =
+                        row.value(QStringLiteral("order_id")).toString();
+                    if (ms > 0 && ms < oldestFresh
+                        && !seenFresh.contains(orderId))
+                    {
+                        seenFresh.insert(orderId);
+                        merged.append(item);
+                    }
+                }
+                m_tradeHistory = merged;
+            }
+            else
+            {
+                m_tradeHistory = fresh;
+            }
+        }
+        else
+        {
+            m_tradeHistory = fresh;
+        }
+        m_historyAppliedFromMs = m_historyFromMs;
+        m_historyAppliedToMs = m_historyToMs;
         if (0 >= m_historyFromMs && 0 >= m_historyToMs)
         {
             // Only an unfiltered answer can teach the picker its day list; a
@@ -1600,10 +1737,9 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
                 {
                     continue;
                 }
-                const QString day =
-                    QDateTime::fromMSecsSinceEpoch(ms)
-                        .date()
-                        .toString(QStringLiteral("yyyy-MM-dd"));
+                // The picker lists exchange days, matching the UTC window
+                // `setHistoryDate` will request for the chosen entry.
+                const QString day = utcDayKey(ms);
                 if (!day.isEmpty() && !days.contains(day))
                 {
                     days << day;
@@ -1621,14 +1757,24 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         emit tradeHistoryChanged();
         if (m_historyDirty)
         {
-            // The picker changed while this request was in flight; honour the
-            // new window now that the old one has landed.
+            // A refresh or window change arrived while this request was in
+            // flight; honour it now that the old reply has landed.
             m_historyDirty = false;
             fetchTradeHistory();
         }
         break;
+    }
     case PollKind::HistoryOlder:
     {
+        if (m_historyRequestFromMs != m_historyFromMs
+            || m_historyRequestToMs != m_historyToMs)
+        {
+            // The window changed while the older page was in flight; drop it
+            // and refresh the current window from its head.
+            m_historyDirty = true;
+            fetchTradeHistory();
+            break;
+        }
         // Append, never replace: the anchor row is already on screen. A
         // defensive id check keeps an overlapping page from duplicating rows.
         QSet<QString> seen;
@@ -1653,6 +1799,11 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         m_tradeHistory = merged;
         m_historyHasMore = page.size() >= 500;
         emit tradeHistoryChanged();
+        if (m_historyDirty)
+        {
+            m_historyDirty = false;
+            fetchTradeHistory();
+        }
         break;
     }
     case PollKind::Positions:
@@ -2661,6 +2812,11 @@ void EngineController::clearSessionData()
     m_tradeHistorySummary.clear();
     m_historyDates.clear();
     m_historyHasMore = false;
+    m_historyDirty = false;
+    m_historyRequestFromMs = 0;
+    m_historyRequestToMs = 0;
+    m_historyAppliedFromMs = 0;
+    m_historyAppliedToMs = 0;
     m_teamRows.clear();
     m_teamSummary.clear();
     m_paperLedger.clear();

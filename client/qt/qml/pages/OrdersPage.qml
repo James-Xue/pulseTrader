@@ -141,7 +141,9 @@ ColumnLayout {
                                         : qsTr("All dates")
         }
         const day = new Date(key + "T00:00:00")
-        return Qt.formatDate(day, "yyyy-MM-dd ddd")
+        // The day key is an exchange (UTC) day, so label it explicitly: a
+        // trade at 03:00 local can legitimately sit under yesterday's UTC row.
+        return Qt.formatDate(day, "yyyy-MM-dd ddd") + " UTC"
     }
 
     /// Human label for the selected window, used by the summary line.
@@ -207,7 +209,9 @@ ColumnLayout {
             if (root.historyToMs > 0 && when > 0 && when > root.historyToMs) {
                 continue
             }
-            const day = Qt.formatDate(new Date(when), "yyyy-MM-dd")
+            // Exchange (UTC) day: the same bucket the engine's daily P&L and
+            // DrawdownGuard roll on, rather than local midnight.
+            const day = Format.utcDayKey(when)
             if (root.historyDate !== "" && day !== root.historyDate) {
                 continue
             }
@@ -334,41 +338,21 @@ ColumnLayout {
         }
     }
 
-    /// One-click windows for the history view. The start is local midnight,
-    /// not "now minus N*24h", so "Today" means the calendar day the operator
-    /// is reading; the upper side stays unbounded to include the current
-    /// moment. 0 clears the window back to every loaded row.
+    /// One-click windows for the history view. The controller owns the
+    /// exchange-day (UTC 00:00Z) math so the "Today" button, the request and
+    /// the Daily P&L buckets share one boundary; 0 clears the window back to
+    /// every loaded row.
     function applyQuickRange(days) {
         if (!root.controller) return
-        if (days <= 0) {
-            root.controller.setHistoryRange(0, 0)
-            return
-        }
-        const start = new Date()
-        start.setHours(0, 0, 0, 0)
-        start.setDate(start.getDate() - (days - 1))
-        root.controller.setHistoryRange(start.getTime(), 0)
+        root.controller.setHistoryQuickRange(days)
     }
 
     /// Which quick-range button matches the current controller window, or
-    /// -1 for a custom range. It is display-only: the controller remains the
-    /// single owner of the window.
-    readonly property int quickRangeDays: {
-        if (!root.controller || root.historyFromMs <= 0 || root.historyToMs > 0) {
-            return 0
-        }
-        const today = new Date()
-        today.setHours(0, 0, 0, 0)
-        const windows = [1, 7, 30]
-        for (let i = 0; i < windows.length; ++i) {
-            const start = new Date(today)
-            start.setDate(start.getDate() - (windows[i] - 1))
-            if (root.historyFromMs === start.getTime()) {
-                return windows[i]
-            }
-        }
-        return -1
-    }
+    /// -1 for a custom range. Display-only: the controller remains the single
+    /// owner of the window and the UTC-day match.
+    readonly property int quickRangeDays: root.controller
+                                          ? root.controller.historyQuickRangeDays
+                                          : 0
 
     /// Percent text for a 0..1 rate. Format.percent adds a sign, which a win
     /// rate must not carry, so only the numeric part is reused.
@@ -661,8 +645,13 @@ ColumnLayout {
                 : []
 
         FreshnessLabel {
-            lastUpdatedMs: root.controller ? root.controller.lastOrdersMs : 0
-            prefix: qsTr("orders")
+            // History has its own poll clock; claiming "orders just now" while
+            // the table is reading an older history reply hides staleness.
+            lastUpdatedMs: root.controller
+                           ? (root.historyView ? root.controller.lastHistoryMs
+                                               : root.controller.lastOrdersMs)
+                           : 0
+            prefix: root.historyView ? qsTr("history") : qsTr("orders")
         }
 
         MacButton {
@@ -1175,7 +1164,7 @@ ColumnLayout {
                     reuseItems: true
                     cacheBuffer: 800
 
-                    // Group by local calendar day. Section headers make the
+                    // Group by exchange (UTC) day. Section headers make the
                     // per-day blocks obvious without leaving the table view,
                     // and let the row time stay "hh:mm:ss" (the day is on the
                     // header).
@@ -1684,6 +1673,17 @@ ColumnLayout {
                 root.controller.fetchTradeHistory()
             }
         }
+    }
+
+    /// History is live data: keep the loaded page current while it is the
+    /// visible segment. The hidden Team page also polls history, but this
+    /// table must not depend on another page being constructed.
+    Timer {
+        interval: 5000
+        running: root.visible && root.historyView && root.controller
+                 && root.controller.connectionState === EngineController.Ready
+        repeat: true
+        onTriggered: if (root.controller) root.controller.fetchTradeHistory()
     }
 
     /// Per-day roll-up over exactly the rows the History table is showing:

@@ -535,7 +535,9 @@ void TestEngineController::tradeHistoryDateWindow()
                              5000);
 
     const QDate day(2026, 11, 27);
-    const QDateTime start(day, QTime(0, 0), QTimeZone::systemTimeZone());
+    // Exchange day = UTC: 00:00Z through 23:59:59.999Z (08:00–07:59:59.999
+    // in UTC+8), the same boundary Gate's daily P&L and DrawdownGuard use.
+    const QDateTime start(day, QTime(0, 0), QTimeZone::UTC);
     const qint64 expectedFrom = start.toMSecsSinceEpoch();
     const qint64 expectedTo =
         start.addDays(1).toMSecsSinceEpoch() - 1;
@@ -640,11 +642,34 @@ void TestEngineController::tradeHistoryDateWindow()
     QCOMPARE(controller.historyFromMs(), static_cast<double>(rangeFrom));
     QCOMPARE(controller.historyToMs(), static_cast<double>(rangeTo));
 
-    // A whole-day window restores the day label without a second setter.
+    // A whole UTC-day window restores the day label without a second setter.
     controller.setHistoryRange(static_cast<double>(expectedFrom),
                                static_cast<double>(expectedTo));
     QCOMPARE(controller.historyDate(),
              day.toString(QStringLiteral("yyyy-MM-dd")));
+
+    // Quick ranges count exchange days from today's 00:00Z: "Today" starts
+    // at UTC midnight, not local midnight, and reports back as 1.
+    const qint64 utcTodayStart =
+        QDateTime(QDateTime::currentDateTimeUtc().date(), QTime(0, 0),
+                  QTimeZone::UTC)
+            .toMSecsSinceEpoch();
+    controller.setHistoryQuickRange(1);
+    QCOMPARE(controller.historyFromMs(), static_cast<double>(utcTodayStart));
+    QCOMPARE(controller.historyToMs(), 0.0);
+    QCOMPARE(controller.historyQuickRangeDays(), 1);
+    controller.setHistoryQuickRange(7);
+    const qint64 utcSevenDayStart =
+        QDateTime(QDateTime::currentDateTimeUtc().date().addDays(-6),
+                  QTime(0, 0), QTimeZone::UTC)
+            .toMSecsSinceEpoch();
+    QCOMPARE(controller.historyFromMs(),
+             static_cast<double>(utcSevenDayStart));
+    QCOMPARE(controller.historyQuickRangeDays(), 7);
+    // A custom window is not one of the quick buttons.
+    controller.setHistoryRange(static_cast<double>(rangeFrom),
+                               static_cast<double>(rangeTo));
+    QCOMPARE(controller.historyQuickRangeDays(), -1);
 
     // Zero on both ends clears the window and returns to the newest page.
     controller.setHistoryRange(0, 0);
@@ -1165,6 +1190,36 @@ void TestEngineController::historyPaginationAppendsOlderRows()
     QCOMPARE(controller.tradeHistory().last().toMap()
                  .value(QStringLiteral("order_id")).toString(),
              QStringLiteral("old-1"));
+
+    // A later head refresh (the live timers / Refresh) must merge the fresh
+    // head with the older page instead of replacing the whole list and losing
+    // the operator's loaded history.
+    const auto headRequestCount = [&]()
+    {
+        int count = 0;
+        for (const QJsonObject& request : requests)
+        {
+            if (QStringLiteral("get_trade_history")
+                    == request.value(QStringLiteral("method")).toString()
+                && !request.value(QStringLiteral("params"))
+                        .toObject()
+                        .contains(QStringLiteral("to_ms")))
+            {
+                ++count;
+            }
+        }
+        return count;
+    };
+    const int headsBefore = headRequestCount();
+    controller.fetchTradeHistory();
+    QTRY_VERIFY_WITH_TIMEOUT(([&]()
+    {
+        return headRequestCount() > headsBefore
+               && controller.tradeHistory().size() == 501
+               && controller.tradeHistory().last().toMap()
+                          .value(QStringLiteral("order_id")).toString()
+                      == QStringLiteral("old-1");
+    }()), 5000);
 }
 
 void TestEngineController::freshnessAndPerKindErrors()
@@ -1544,8 +1599,8 @@ void TestEngineController::externalOrdersGateRoundTrip()
 
 void TestEngineController::dailyPnlRollup()
 {
-    // The Daily P&L view is a pure roll-up: same rows in, one bucket per local
-    // calendar day out. No socket is needed.
+    // The Daily P&L view is a pure roll-up: same rows in, one bucket per
+    // exchange (UTC) calendar day out. No socket is needed.
     EngineController controller;
 
     const auto closed = [](const QString& day, double pnl, double fees)
@@ -1563,8 +1618,8 @@ void TestEngineController::dailyPnlRollup()
     openRow[QStringLiteral("status")] = QStringLiteral("open");
     openRow[QStringLiteral("fees")] = 0.5;
 
-    // No dateKey: the local calendar day is derived from exit_time_ms.
-    const QDateTime stamp(QDate(2026, 12, 7), QTime(12, 0));
+    // No dateKey: the exchange (UTC) calendar day is derived from exit_time_ms.
+    const QDateTime stamp(QDate(2026, 12, 7), QTime(12, 0), QTimeZone::UTC);
     QVariantMap derived;
     derived[QStringLiteral("status")] = QStringLiteral("closed");
     derived[QStringLiteral("pnl")] = 5.0;
@@ -1572,42 +1627,69 @@ void TestEngineController::dailyPnlRollup()
     derived[QStringLiteral("exit_time_ms")] =
         static_cast<qint64>(stamp.toMSecsSinceEpoch());
 
+    // UTC midnight is the day boundary: one millisecond before 2026-12-16Z
+    // still belongs to the 15th; 00:00:00.000Z opens the 16th (08:00 in UTC+8).
+    const qint64 utcMidnight =
+        QDateTime(QDate(2026, 12, 16), QTime(0, 0), QTimeZone::UTC)
+            .toMSecsSinceEpoch();
+    QVariantMap beforeMidnight;
+    beforeMidnight[QStringLiteral("status")] = QStringLiteral("closed");
+    beforeMidnight[QStringLiteral("pnl")] = 1.0;
+    beforeMidnight[QStringLiteral("fees")] = 0.0;
+    beforeMidnight[QStringLiteral("exit_time_ms")] = utcMidnight - 1;
+    QVariantMap atMidnight = beforeMidnight;
+    atMidnight[QStringLiteral("exit_time_ms")] = utcMidnight;
+
     const QVariantList days = controller.dailyPnl(QVariantList{
         closed(QStringLiteral("2026-12-09"), 10.0, 1.0),
         closed(QStringLiteral("2026-12-09"), -4.0, 1.0),
         QVariant(openRow),
         QVariant(derived),
+        QVariant(beforeMidnight),
+        QVariant(atMidnight),
     });
 
-    QCOMPARE(days.size(), 3);
+    QCOMPARE(days.size(), 5);
 
-    // Newest day first; two closed trips, one winner. Net is after fees:
+    // Newest UTC day first: the two boundary rows split 12-16 / 12-15.
+    const QVariantMap newest = days.at(0).toMap();
+    QCOMPARE(newest.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-16"));
+    QCOMPARE(newest.value(QStringLiteral("trades")).toInt(), 1);
+    QCOMPARE(newest.value(QStringLiteral("net")).toDouble(), 1.0);
+    const QVariantMap previous = days.at(1).toMap();
+    QCOMPARE(previous.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-15"));
+    QCOMPARE(previous.value(QStringLiteral("trades")).toInt(), 1);
+    QCOMPARE(previous.value(QStringLiteral("net")).toDouble(), 1.0);
+
+    // Two closed trips, one winner. Net is after fees:
     // (10 - 1) + (-4 - 1) = 4.
-    const QVariantMap first = days.at(0).toMap();
-    QCOMPARE(first.value(QStringLiteral("dateKey")).toString(),
-             QStringLiteral("2026-12-09"));
-    QCOMPARE(first.value(QStringLiteral("trades")).toInt(), 2);
-    QCOMPARE(first.value(QStringLiteral("open")).toInt(), 0);
-    QCOMPARE(first.value(QStringLiteral("wins")).toInt(), 1);
-    QCOMPARE(first.value(QStringLiteral("net")).toDouble(), 4.0);
-    QCOMPARE(first.value(QStringLiteral("fees")).toDouble(), 2.0);
-    QCOMPARE(first.value(QStringLiteral("winRate")).toDouble(), 0.5);
-
-    // An open trip is counted separately and contributes fees, not net.
-    const QVariantMap second = days.at(1).toMap();
-    QCOMPARE(second.value(QStringLiteral("dateKey")).toString(),
-             QStringLiteral("2026-12-08"));
-    QCOMPARE(second.value(QStringLiteral("trades")).toInt(), 0);
-    QCOMPARE(second.value(QStringLiteral("open")).toInt(), 1);
-    QCOMPARE(second.value(QStringLiteral("net")).toDouble(), 0.0);
-    QCOMPARE(second.value(QStringLiteral("fees")).toDouble(), 0.5);
-
-    // The derived day lands on the same local calendar date as the stamp.
     const QVariantMap third = days.at(2).toMap();
     QCOMPARE(third.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-09"));
+    QCOMPARE(third.value(QStringLiteral("trades")).toInt(), 2);
+    QCOMPARE(third.value(QStringLiteral("open")).toInt(), 0);
+    QCOMPARE(third.value(QStringLiteral("wins")).toInt(), 1);
+    QCOMPARE(third.value(QStringLiteral("net")).toDouble(), 4.0);
+    QCOMPARE(third.value(QStringLiteral("fees")).toDouble(), 2.0);
+    QCOMPARE(third.value(QStringLiteral("winRate")).toDouble(), 0.5);
+
+    // An open trip is counted separately and contributes fees, not net.
+    const QVariantMap fourth = days.at(3).toMap();
+    QCOMPARE(fourth.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-08"));
+    QCOMPARE(fourth.value(QStringLiteral("trades")).toInt(), 0);
+    QCOMPARE(fourth.value(QStringLiteral("open")).toInt(), 1);
+    QCOMPARE(fourth.value(QStringLiteral("net")).toDouble(), 0.0);
+    QCOMPARE(fourth.value(QStringLiteral("fees")).toDouble(), 0.5);
+
+    // The derived day lands on the stamp's UTC calendar date.
+    const QVariantMap fifth = days.at(4).toMap();
+    QCOMPARE(fifth.value(QStringLiteral("dateKey")).toString(),
              QStringLiteral("2026-12-07"));
-    QCOMPARE(third.value(QStringLiteral("trades")).toInt(), 1);
-    QCOMPARE(third.value(QStringLiteral("net")).toDouble(), 5.0);
+    QCOMPARE(fifth.value(QStringLiteral("trades")).toInt(), 1);
+    QCOMPARE(fifth.value(QStringLiteral("net")).toDouble(), 5.0);
 }
 
 void TestEngineController::autoConnectCanBeDisabled()

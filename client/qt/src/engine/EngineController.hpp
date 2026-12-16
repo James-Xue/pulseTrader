@@ -68,7 +68,8 @@ class EngineController : public QObject
                NOTIFY tradeHistoryChanged)
     /// Aggregate over every matched row: count/filled/wins/win_rate/net_pnl/fees.
     Q_PROPERTY(QVariantMap tradeHistorySummary READ tradeHistorySummary NOTIFY tradeHistoryChanged)
-    /// Local calendar day ("yyyy-MM-dd") the history is filtered to; empty = all.
+    /// Exchange (UTC) calendar day ("yyyy-MM-dd") the history is filtered to;
+    /// empty = all. The trading day rolls at 00:00Z like Gate's daily P&L.
     Q_PROPERTY(QString historyDate READ historyDate NOTIFY historyDateChanged)
     /// Days (newest first) present in the newest UNFILTERED history fetch.
     Q_PROPERTY(QStringList historyDates READ historyDates NOTIFY historyDatesChanged)
@@ -77,6 +78,10 @@ class EngineController : public QObject
     /// `historyDate` is derived from it when the window spans exactly one day.
     Q_PROPERTY(double historyFromMs READ historyFromMs NOTIFY historyRangeChanged)
     Q_PROPERTY(double historyToMs READ historyToMs NOTIFY historyRangeChanged)
+    /// Which quick-range button ("Today"/"7D"/"30D") matches the current
+    /// window: 1/7/30, 0 when unbounded ("All"), -1 for a custom window.
+    /// The start is an exchange (UTC) day, matching `setHistoryQuickRange`.
+    Q_PROPERTY(int historyQuickRangeDays READ historyQuickRangeDays NOTIFY historyRangeChanged)
     /// True when the last history page was full, i.e. older rows may exist.
     Q_PROPERTY(bool canLoadOlderHistory READ canLoadOlderHistory
                NOTIFY tradeHistoryChanged)
@@ -314,6 +319,7 @@ public:
     {
         return static_cast<double>(m_historyToMs);
     }
+    [[nodiscard]] int historyQuickRangeDays() const;
     [[nodiscard]] QVariantList teamRows() const { return m_teamRows; }
     [[nodiscard]] QVariantMap teamSummary() const { return m_teamSummary; }
     [[nodiscard]] QVariantMap paperLedger() const { return m_paperLedger; }
@@ -332,22 +338,28 @@ public:
     Q_INVOKABLE void setStrategyTrading(const QString& strategyId, bool enabled);
     Q_INVOKABLE void setStrategyPaused(const QString& strategyId, bool paused);
 
-    /// Filter the persisted history to one LOCAL calendar day ("yyyy-MM-dd");
-    /// an empty string restores every date. A malformed day is ignored.
+    /// Filter the persisted history to one exchange (UTC) calendar day
+    /// ("yyyy-MM-dd", 00:00Z–23:59:59.999Z); an empty string restores every
+    /// date. A malformed day is ignored.
     Q_INVOKABLE void setHistoryDate(const QString& day);
 
     /// Restrict the persisted history to [fromMs, toMs] (epoch milliseconds,
     /// inclusive); 0 leaves that side unbounded. An inverted window is swapped
     /// rather than cleared, because a picker can emit either order. A window
-    /// that spans exactly one local day also updates `historyDate`.
+    /// that spans exactly one UTC day also updates `historyDate`.
     Q_INVOKABLE void setHistoryRange(double fromMs, double toMs);
+
+    /// One-click history window over N exchange (UTC) days ending today;
+    /// 0 clears the window. "Today" therefore starts at 00:00Z (08:00 in
+    /// UTC+8), like Gate's daily P&L and DrawdownGuard.
+    Q_INVOKABLE void setHistoryQuickRange(int days);
 
     /// Append the next older page (bounded by the oldest loaded fill). No-op
     /// while a request is in flight or when the last page was short.
     Q_INVOKABLE void fetchOlderTradeHistory();
 
-    /// Roll the merged round trips up one row per local calendar day, newest
-    /// first, for the Daily P&L view. The caller passes the rows it is
+    /// Roll the merged round trips up one row per exchange (UTC) calendar
+    /// day, newest first, for the Daily P&L view. The caller passes the rows it is
     /// showing (already filtered), so the roll-up can never disagree with the
     /// table behind it. `trades` counts closed round trips, `open` counts the
     /// rest, `net` is realised P&L only and `fees` sums every trip that day.
@@ -646,6 +658,15 @@ private:
     bool m_historyHasMore = false;
     /// Limit of the last request, used to decide `m_historyHasMore`.
     int m_historyRequestedLimit = 500;
+    /// Window the in-flight TradeHistory / HistoryOlder request was issued
+    /// for; a reply that no longer matches `m_historyFromMs/ToMs` is stale
+    /// and must not publish totals for a window the operator already left.
+    qint64 m_historyRequestFromMs = 0;
+    qint64 m_historyRequestToMs = 0;
+    /// Window the currently loaded rows and summary belong to; a head
+    /// refresh in the same window keeps pages appended by "Load older".
+    qint64 m_historyAppliedFromMs = 0;
+    qint64 m_historyAppliedToMs = 0;
     QVariantMap m_tradeHistorySummary;
     /// Raw `get_positions` rows, kept for the team aggregation (the model
     /// exposes roles but is awkward to iterate from C++).

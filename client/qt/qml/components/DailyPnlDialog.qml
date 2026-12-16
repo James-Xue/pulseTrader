@@ -9,13 +9,23 @@ import Pulse.Client
 /// its strategy, market and time filters first), so this view can never
 /// disagree with the table behind it. The grouping itself lives in
 /// EngineController::dailyPnl(), which owns the one definition:
-/// 1. one bucket per local calendar day (the row's `dateKey`, else derived
-///    from its exit-else-entry timestamp);
+/// 1. one bucket per exchange (UTC) calendar day (the row's `dateKey`, else
+///    derived from its exit-else-entry timestamp) — the trading day rolls at
+///    00:00Z like Gate's daily P&L and DrawdownGuard, not at local midnight;
 /// 2. `trades` counts closed round trips, `open` counts the rest;
 /// 3. `net` is realised P&L after both legs' fees; `fees` sums every trip
 ///    that day.
 Dialog {
     id: root
+
+    /// Live roll-up: while the window is open, refresh the inputs so a close
+    /// that lands after opening updates the row and the footer.
+    Timer {
+        interval: 5000
+        running: root.opened
+        repeat: true
+        onTriggered: if (root.controller) root.controller.fetchTradeHistory()
+    }
 
     property var controller
     /// Merged round trips, already filtered by the opening page.
@@ -70,7 +80,9 @@ Dialog {
         if (!key) {
             return Format.dash
         }
+        // Keys are exchange (UTC) days; label them so the boundary is explicit.
         return Qt.formatDate(new Date(key + "T00:00:00"), "yyyy-MM-dd ddd")
+                + " UTC"
     }
 
     function rateText(bucket) {
@@ -86,7 +98,7 @@ Dialog {
 
         SelectableText {
             Layout.fillWidth: true
-            text: qsTr("One row per local calendar day. Net P&L counts closed round trips only; open trips are counted separately and carry no realised result.")
+            text: qsTr("One row per exchange (UTC) calendar day, 00:00Z to 00:00Z. Net P&L counts closed round trips only; open trips are counted separately and carry no realised result.")
             color: Style.secondaryText
             font.pixelSize: Style.fontSizeSmall
             wrapMode: Text.WordWrap
@@ -258,6 +270,16 @@ Dialog {
                            : Format.dash)
                       .arg(Format.signed(root.totals.net))
                       .arg(Format.fee(root.totals.fees))
+            }
+
+            FreshnessLabel {
+                lastUpdatedMs: root.controller ? root.controller.lastHistoryMs : 0
+                prefix: qsTr("history")
+            }
+
+            MacButton {
+                text: qsTr("Refresh")
+                onClicked: if (root.controller) root.controller.fetchTradeHistory()
             }
 
             MacButton {

@@ -48,8 +48,44 @@ Dialog {
         border.color: Style.separator
     }
 
-    onOpened: if (root.controller) root.controller.fetchTradeHistory()
-    onClosed: if (root.controller) root.controller.setHistoryRange(0, 0)
+    /// The window the dashboard dialog borrowed from the Orders page when it
+    /// opened, restored on close so opening history here never leaves the
+    /// Orders page's filter row mutated.
+    property double savedFromMs: 0
+    property double savedToMs: 0
+    property bool hasSavedRange: false
+
+    onOpened: {
+        if (!root.controller) return
+        root.savedFromMs = root.controller.historyFromMs
+        root.savedToMs = root.controller.historyToMs
+        root.hasSavedRange = true
+        // The dashboard dialog has no filter row of its own: show the whole
+        // loaded history for this account instead of silently inheriting
+        // whatever the Orders page happened to have selected.
+        if (root.savedFromMs > 0 || root.savedToMs > 0) {
+            root.controller.setHistoryRange(0, 0) // also triggers the fetch
+        } else {
+            root.controller.fetchTradeHistory()
+        }
+    }
+    onClosed: {
+        if (!root.controller || !root.hasSavedRange) return
+        root.hasSavedRange = false
+        if (root.controller.historyFromMs !== root.savedFromMs
+            || root.controller.historyToMs !== root.savedToMs) {
+            root.controller.setHistoryRange(root.savedFromMs, root.savedToMs)
+        }
+    }
+
+    /// Live history: while the window is open, keep the merged rows, the
+    /// summary strip and the per-day dividers current as trades close.
+    Timer {
+        interval: 5000
+        running: root.opened
+        repeat: true
+        onTriggered: if (root.controller) root.controller.fetchTradeHistory()
+    }
 
     /// Bring this popup window back after the operator minimized it or sent
     /// it behind another window. `open()` on an already-open Popup is a
@@ -129,14 +165,24 @@ Dialog {
         }
     }
 
-    onControllerChanged: root.strategyFilter = ""
+    onControllerChanged: {
+        root.strategyFilter = ""
+        root.hasSavedRange = false
+        // Switching LIVE/SIM in an already-open dialog must fetch the new
+        // account immediately instead of showing the old rows until a timer
+        // tick.
+        if (root.opened && root.controller) {
+            root.controller.fetchTradeHistory()
+        }
+    }
 
     /// The scoped-market rows, newest first as the controller already sorts
     /// them. Each
     /// row is copied so a `dateKey` can be attached: ListView sections need a
     /// model role, and the controller's page has none. The key follows the
     /// leg that defines the row (exit when closed, entry while open), which is
-    /// also the one the controller sorts by.
+    /// also the one the controller sorts by, and is the exchange (UTC) day —
+    /// the boundary Gate's daily P&L and DrawdownGuard use.
     readonly property var rows: {
         const orders = root.controller ? root.controller.mergedTradeHistory : []
         const out = []
@@ -167,8 +213,7 @@ Dialog {
             const when = Number(order.exit_time_ms)
                          || Number(order.entry_time_ms) || 0
             const copy = Object.assign({}, order)
-            copy.dateKey = when > 0
-                           ? Qt.formatDate(new Date(when), "yyyy-MM-dd") : ""
+            copy.dateKey = Format.utcDayKey(when)
             out.push(copy)
         }
         return out
@@ -473,7 +518,10 @@ Dialog {
         if (!key) {
             return Format.dash
         }
+        // The section keys are exchange (UTC) days; say so, because a trade
+        // at 03:00 local and one at 09:00 local can sit in the same section.
         return Qt.formatDate(new Date(key + "T00:00:00"), "yyyy-MM-dd ddd")
+                + " UTC"
     }
 
     // -- Content ------------------------------------------------------------
@@ -798,7 +846,7 @@ Dialog {
                     reuseItems: true
                     cacheBuffer: 800
 
-                    // One section per local calendar day. The row's own
+                    // One section per exchange (UTC) day. The row's own
                     // "MM-dd HH:mm" stays explicit because a round trip can
                     // open on one day and close on the next.
                     section.property: "dateKey"

@@ -23,6 +23,17 @@ QtObject {
         return typeof value === "number" && isFinite(value)
     }
 
+    /// Exchange-day key ("yyyy-MM-dd", UTC) for an epoch-millisecond stamp.
+    /// The trading day rolls at 00:00Z — the same boundary as Gate's daily
+    /// P&L and DrawdownGuard — not at local midnight. An absent or non-positive
+    /// stamp yields "" so callers drop the row instead of inventing a day.
+    function utcDayKey(milliseconds) {
+        if (!has(milliseconds) || milliseconds <= 0) {
+            return ""
+        }
+        return new Date(milliseconds).toISOString().slice(0, 10)
+    }
+
     /// Insert thousands separators into an already fixed-point string,
     /// preserving the sign and the decimal part.
     function group(text) {
