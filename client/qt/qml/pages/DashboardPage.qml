@@ -30,6 +30,7 @@ Flickable {
     /// model refreshes underneath it.
     property var pendingClose: null
     /// Pending follow-switch confirmation ({id, title}).
+    property var pendingFollow: null
     /// One-line outcome of the most recent close (engine error or order id).
     property string closeStatus: ""
     property bool closeStatusOk: false
