@@ -176,7 +176,7 @@
     </message>
     <message>
         <location filename="../qml/components/DailyPnlDialog.qml" line="88" />
-        <source>One row per exchange (UTC) calendar day, 00:00Z to 00:00Z. Net P&amp;L counts closed round trips only; open trips are counted separately and carry no realised result.</source>
+        <source>One row per Beijing (UTC+8) calendar day, 00:00 to 00:00. Net P&amp;L counts closed round trips only; open trips are counted separately and carry no realised result.</source>
         <translation type="unfinished" />
     </message>
     <message>

@@ -81,16 +81,19 @@ constexpr int kStrategyPerformanceTimeoutMs = 8000;
 constexpr int kRiskTimeoutMs = 8000;
 constexpr int kParamsTimeoutMs = 8000;
 
-/// Exchange-day key ("yyyy-MM-dd") for an epoch-millisecond stamp.
-///
-/// The trading day is UTC: DrawdownGuard rolls its daily baseline at 00:00Z,
-/// the strategy taskbook's day boundary is UTC midnight, and Gate's daily P&L
-/// resets on the same boundary. Folding trade history by local midnight split
-/// one trading day across two rows and made the client's "Today" disagree
-/// with the exchange (2026-12-16: 1.17 local vs 2.21 UTC at 09:55 UTC+8).
-QString utcDayKey(qint64 ms)
+/// The operator's accounting day is Beijing time (UTC+8): the day rolls at
+/// 00:00 CST, which keeps the History "Today", the day picker and the Daily
+/// P&L aligned with the calendar the operator reads. (The exchange settles
+/// on a UTC day, so Gate's app "today" can differ by the 00:00–08:00 window.)
+QTimeZone beijingZone()
 {
-    return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC)
+    return QTimeZone::fromSecondsAheadOfUtc(8 * 3600);
+}
+
+/// Beijing calendar-day key ("yyyy-MM-dd") for an epoch-millisecond stamp.
+QString beijingDayKey(qint64 ms)
+{
+    return QDateTime::fromMSecsSinceEpoch(ms, beijingZone())
         .date()
         .toString(QStringLiteral("yyyy-MM-dd"));
 }
@@ -1198,13 +1201,12 @@ QVariantList EngineController::mergedTradeHistory() const
 
 QVariantList EngineController::dailyPnl(const QVariantList& orders) const
 {
-    // One bucket per exchange (UTC) calendar day:
+    // One bucket per Beijing (UTC+8) calendar day:
     // 1. A `dateKey` supplied by the page is authoritative — OrdersPage and
     //    TradeHistoryDialog derive it from the same exit-else-entry timestamp
     //    the row is sorted by.
-    // 2. Without one, derive the UTC calendar day from that timestamp. The
-    //    trading day rolls at 00:00Z (DrawdownGuard, Gate's daily P&L and the
-    //    taskbook use the same boundary), not at local midnight.
+    // 2. Without one, derive the Beijing calendar day from that timestamp.
+    //    The day rolls at 00:00 CST, matching the operator's calendar.
     // 3. A row with neither is dropped rather than folded into "today": an
     //    unknown time must not invent a P&L day.
     struct Bucket
@@ -1233,7 +1235,7 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
             {
                 continue;
             }
-            day = utcDayKey(when);
+            day = beijingDayKey(when);
         }
 
         Bucket& bucket = byDay[day];
@@ -1367,11 +1369,10 @@ void EngineController::setHistoryDate(const QString& day)
         // every row while the picker claims a filter.
         return;
     }
-    // 1. The day picker speaks in exchange days: anchor at 00:00Z, the same
-    //    boundary as Gate's daily P&L and DrawdownGuard. Local midnight
-    //    would split one trading day across two rows.
+    // 1. The day picker speaks in Beijing days: anchor at 00:00 CST, the
+    //    calendar the operator reads.
     // 2. End at the last millisecond of the day so the window is inclusive.
-    const QDateTime start(parsed, QTime(0, 0), QTimeZone::UTC);
+    const QDateTime start(parsed, QTime(0, 0), beijingZone());
     setHistoryRange(static_cast<double>(start.toMSecsSinceEpoch()),
                     static_cast<double>(start.addDays(1).toMSecsSinceEpoch()
                                         - 1));
@@ -1405,15 +1406,15 @@ void EngineController::setHistoryRange(double fromMs, double toMs)
     m_historyToMs = to;
 
     // 2. Keep `historyDate` derived, never independent: the day picker and the
-    //    "showing orders on <day>" summary only speak of whole exchange
-    //    (UTC) days — the same boundary `setHistoryDate` requests.
+    //    "showing orders on <day>" summary only speak of whole Beijing days —
+    //    the same boundary `setHistoryDate` requests.
     QString day;
     if (0 < from && 0 < to)
     {
         const QDateTime start =
-            QDateTime::fromMSecsSinceEpoch(from, QTimeZone::UTC);
+            QDateTime::fromMSecsSinceEpoch(from, beijingZone());
         const QDateTime end =
-            QDateTime::fromMSecsSinceEpoch(to, QTimeZone::UTC);
+            QDateTime::fromMSecsSinceEpoch(to, beijingZone());
         if (start.date() == end.date()
             && QTime(0, 0) == start.time()
             && QTime(23, 59, 59, 999) == end.time())
@@ -1439,20 +1440,20 @@ void EngineController::setHistoryQuickRange(int days)
         setHistoryRange(0, 0);
         return;
     }
-    // One-click windows count exchange (UTC) days ending today: "Today"
-    // starts at 00:00Z (08:00 in UTC+8), the boundary Gate's daily P&L and
-    // DrawdownGuard use. The upper side stays unbounded so the current
-    // moment is always included.
-    const QDateTime start(
-        QDateTime::currentDateTimeUtc().date().addDays(-(days - 1)),
-        QTime(0, 0), QTimeZone::UTC);
+    // One-click windows count Beijing (UTC+8) days ending today: "Today"
+    // starts at 00:00 CST, the calendar the operator reads. The upper side
+    // stays unbounded so the current moment is always included.
+    const QDate today =
+        QDateTime::currentDateTimeUtc().toTimeZone(beijingZone()).date();
+    const QDateTime start(today.addDays(-(days - 1)), QTime(0, 0),
+                          beijingZone());
     setHistoryRange(static_cast<double>(start.toMSecsSinceEpoch()), 0);
 }
 
 int EngineController::historyQuickRangeDays() const
 {
     // 0 = no window ("All"), -1 = a custom window, otherwise the number of
-    // exchange (UTC) days the quick-range button covers.
+    // Beijing (UTC+8) days the quick-range button covers.
     if (m_historyFromMs <= 0 && m_historyToMs <= 0)
     {
         return 0;
@@ -1463,12 +1464,13 @@ int EngineController::historyQuickRangeDays() const
         // quick button.
         return -1;
     }
-    const QDate today = QDateTime::currentDateTimeUtc().date();
+    const QDate today =
+        QDateTime::currentDateTimeUtc().toTimeZone(beijingZone()).date();
     constexpr int kWindows[] = { 1, 7, 30 };
     for (const int window : kWindows)
     {
         const QDateTime start(today.addDays(-(window - 1)), QTime(0, 0),
-                              QTimeZone::UTC);
+                              beijingZone());
         if (m_historyFromMs == start.toMSecsSinceEpoch())
         {
             return window;
@@ -1737,9 +1739,9 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
                 {
                     continue;
                 }
-                // The picker lists exchange days, matching the UTC window
+                // The picker lists Beijing days, matching the window
                 // `setHistoryDate` will request for the chosen entry.
-                const QString day = utcDayKey(ms);
+                const QString day = beijingDayKey(ms);
                 if (!day.isEmpty() && !days.contains(day))
                 {
                     days << day;

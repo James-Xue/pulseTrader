@@ -9,9 +9,9 @@ import Pulse.Client
 /// its strategy, market and time filters first), so this view can never
 /// disagree with the table behind it. The grouping itself lives in
 /// EngineController::dailyPnl(), which owns the one definition:
-/// 1. one bucket per exchange (UTC) calendar day (the row's `dateKey`, else
-///    derived from its exit-else-entry timestamp) — the trading day rolls at
-///    00:00Z like Gate's daily P&L and DrawdownGuard, not at local midnight;
+/// 1. one bucket per Beijing (UTC+8) calendar day (the row's `dateKey`, else
+///    derived from its exit-else-entry timestamp) — the accounting day rolls
+///    at 00:00 CST, the calendar the operator reads;
 /// 2. `trades` counts closed round trips, `open` counts the rest;
 /// 3. `net` is realised P&L after both legs' fees; `fees` sums every trip
 ///    that day.
@@ -80,9 +80,7 @@ Dialog {
         if (!key) {
             return Format.dash
         }
-        // Keys are exchange (UTC) days; label them so the boundary is explicit.
         return Qt.formatDate(new Date(key + "T00:00:00"), "yyyy-MM-dd ddd")
-                + " UTC"
     }
 
     function rateText(bucket) {
@@ -98,7 +96,7 @@ Dialog {
 
         SelectableText {
             Layout.fillWidth: true
-            text: qsTr("One row per exchange (UTC) calendar day, 00:00Z to 00:00Z. Net P&L counts closed round trips only; open trips are counted separately and carry no realised result.")
+            text: qsTr("One row per Beijing (UTC+8) calendar day, 00:00 to 00:00. Net P&L counts closed round trips only; open trips are counted separately and carry no realised result.")
             color: Style.secondaryText
             font.pixelSize: Style.fontSizeSmall
             wrapMode: Text.WordWrap

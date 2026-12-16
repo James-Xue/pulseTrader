@@ -141,9 +141,7 @@ ColumnLayout {
                                         : qsTr("All dates")
         }
         const day = new Date(key + "T00:00:00")
-        // The day key is an exchange (UTC) day, so label it explicitly: a
-        // trade at 03:00 local can legitimately sit under yesterday's UTC row.
-        return Qt.formatDate(day, "yyyy-MM-dd ddd") + " UTC"
+        return Qt.formatDate(day, "yyyy-MM-dd ddd")
     }
 
     /// Human label for the selected window, used by the summary line.
@@ -209,9 +207,9 @@ ColumnLayout {
             if (root.historyToMs > 0 && when > 0 && when > root.historyToMs) {
                 continue
             }
-            // Exchange (UTC) day: the same bucket the engine's daily P&L and
-            // DrawdownGuard roll on, rather than local midnight.
-            const day = Format.utcDayKey(when)
+            // Beijing (UTC+8) day: the calendar the operator reads, matching
+            // the engine's daily P&L buckets.
+            const day = Format.beijingDayKey(when)
             if (root.historyDate !== "" && day !== root.historyDate) {
                 continue
             }
@@ -339,8 +337,8 @@ ColumnLayout {
     }
 
     /// One-click windows for the history view. The controller owns the
-    /// exchange-day (UTC 00:00Z) math so the "Today" button, the request and
-    /// the Daily P&L buckets share one boundary; 0 clears the window back to
+    /// Beijing (UTC+8) day math so the "Today" button, the request and the
+    /// Daily P&L buckets share one boundary; 0 clears the window back to
     /// every loaded row.
     function applyQuickRange(days) {
         if (!root.controller) return
@@ -349,7 +347,7 @@ ColumnLayout {
 
     /// Which quick-range button matches the current controller window, or
     /// -1 for a custom range. Display-only: the controller remains the single
-    /// owner of the window and the UTC-day match.
+    /// owner of the window and the Beijing-day match.
     readonly property int quickRangeDays: root.controller
                                           ? root.controller.historyQuickRangeDays
                                           : 0
@@ -1164,7 +1162,7 @@ ColumnLayout {
                     reuseItems: true
                     cacheBuffer: 800
 
-                    // Group by exchange (UTC) day. Section headers make the
+                    // Group by Beijing (UTC+8) day. Section headers make the
                     // per-day blocks obvious without leaving the table view,
                     // and let the row time stay "hh:mm:ss" (the day is on the
                     // header).

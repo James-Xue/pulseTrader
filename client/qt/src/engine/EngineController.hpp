@@ -68,8 +68,8 @@ class EngineController : public QObject
                NOTIFY tradeHistoryChanged)
     /// Aggregate over every matched row: count/filled/wins/win_rate/net_pnl/fees.
     Q_PROPERTY(QVariantMap tradeHistorySummary READ tradeHistorySummary NOTIFY tradeHistoryChanged)
-    /// Exchange (UTC) calendar day ("yyyy-MM-dd") the history is filtered to;
-    /// empty = all. The trading day rolls at 00:00Z like Gate's daily P&L.
+    /// Beijing (UTC+8) calendar day ("yyyy-MM-dd") the history is filtered to;
+    /// empty = all. The accounting day rolls at 00:00 CST.
     Q_PROPERTY(QString historyDate READ historyDate NOTIFY historyDateChanged)
     /// Days (newest first) present in the newest UNFILTERED history fetch.
     Q_PROPERTY(QStringList historyDates READ historyDates NOTIFY historyDatesChanged)
@@ -80,7 +80,7 @@ class EngineController : public QObject
     Q_PROPERTY(double historyToMs READ historyToMs NOTIFY historyRangeChanged)
     /// Which quick-range button ("Today"/"7D"/"30D") matches the current
     /// window: 1/7/30, 0 when unbounded ("All"), -1 for a custom window.
-    /// The start is an exchange (UTC) day, matching `setHistoryQuickRange`.
+    /// The start is a Beijing (UTC+8) day, matching `setHistoryQuickRange`.
     Q_PROPERTY(int historyQuickRangeDays READ historyQuickRangeDays NOTIFY historyRangeChanged)
     /// True when the last history page was full, i.e. older rows may exist.
     Q_PROPERTY(bool canLoadOlderHistory READ canLoadOlderHistory
@@ -338,27 +338,26 @@ public:
     Q_INVOKABLE void setStrategyTrading(const QString& strategyId, bool enabled);
     Q_INVOKABLE void setStrategyPaused(const QString& strategyId, bool paused);
 
-    /// Filter the persisted history to one exchange (UTC) calendar day
-    /// ("yyyy-MM-dd", 00:00Z–23:59:59.999Z); an empty string restores every
+    /// Filter the persisted history to one Beijing (UTC+8) calendar day
+    /// ("yyyy-MM-dd", 00:00–23:59:59.999 CST); an empty string restores every
     /// date. A malformed day is ignored.
     Q_INVOKABLE void setHistoryDate(const QString& day);
 
     /// Restrict the persisted history to [fromMs, toMs] (epoch milliseconds,
     /// inclusive); 0 leaves that side unbounded. An inverted window is swapped
     /// rather than cleared, because a picker can emit either order. A window
-    /// that spans exactly one UTC day also updates `historyDate`.
+    /// that spans exactly one Beijing day also updates `historyDate`.
     Q_INVOKABLE void setHistoryRange(double fromMs, double toMs);
 
-    /// One-click history window over N exchange (UTC) days ending today;
-    /// 0 clears the window. "Today" therefore starts at 00:00Z (08:00 in
-    /// UTC+8), like Gate's daily P&L and DrawdownGuard.
+    /// One-click history window over N Beijing (UTC+8) days ending today;
+    /// 0 clears the window. "Today" therefore starts at 00:00 CST.
     Q_INVOKABLE void setHistoryQuickRange(int days);
 
     /// Append the next older page (bounded by the oldest loaded fill). No-op
     /// while a request is in flight or when the last page was short.
     Q_INVOKABLE void fetchOlderTradeHistory();
 
-    /// Roll the merged round trips up one row per exchange (UTC) calendar
+    /// Roll the merged round trips up one row per Beijing (UTC+8) calendar
     /// day, newest first, for the Daily P&L view. The caller passes the rows it is
     /// showing (already filtered), so the roll-up can never disagree with the
     /// table behind it. `trades` counts closed round trips, `open` counts the

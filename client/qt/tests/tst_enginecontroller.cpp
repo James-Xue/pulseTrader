@@ -535,9 +535,9 @@ void TestEngineController::tradeHistoryDateWindow()
                              5000);
 
     const QDate day(2026, 11, 27);
-    // Exchange day = UTC: 00:00Z through 23:59:59.999Z (08:00–07:59:59.999
-    // in UTC+8), the same boundary Gate's daily P&L and DrawdownGuard use.
-    const QDateTime start(day, QTime(0, 0), QTimeZone::UTC);
+    // Accounting day = Beijing time (UTC+8): 00:00 through 23:59:59.999 CST.
+    const QTimeZone beijing = QTimeZone::fromSecondsAheadOfUtc(8 * 3600);
+    const QDateTime start(day, QTime(0, 0), beijing);
     const qint64 expectedFrom = start.toMSecsSinceEpoch();
     const qint64 expectedTo =
         start.addDays(1).toMSecsSinceEpoch() - 1;
@@ -642,29 +642,29 @@ void TestEngineController::tradeHistoryDateWindow()
     QCOMPARE(controller.historyFromMs(), static_cast<double>(rangeFrom));
     QCOMPARE(controller.historyToMs(), static_cast<double>(rangeTo));
 
-    // A whole UTC-day window restores the day label without a second setter.
+    // A whole Beijing-day window restores the day label without a second setter.
     controller.setHistoryRange(static_cast<double>(expectedFrom),
                                static_cast<double>(expectedTo));
     QCOMPARE(controller.historyDate(),
              day.toString(QStringLiteral("yyyy-MM-dd")));
 
-    // Quick ranges count exchange days from today's 00:00Z: "Today" starts
-    // at UTC midnight, not local midnight, and reports back as 1.
-    const qint64 utcTodayStart =
-        QDateTime(QDateTime::currentDateTimeUtc().date(), QTime(0, 0),
-                  QTimeZone::UTC)
-            .toMSecsSinceEpoch();
+    // Quick ranges count Beijing days from today's 00:00 CST: "Today" starts
+    // at Beijing midnight and reports back as 1.
+    const QDate beijingToday =
+        QDateTime::currentDateTimeUtc().toTimeZone(beijing).date();
+    const qint64 beijingTodayStart =
+        QDateTime(beijingToday, QTime(0, 0), beijing).toMSecsSinceEpoch();
     controller.setHistoryQuickRange(1);
-    QCOMPARE(controller.historyFromMs(), static_cast<double>(utcTodayStart));
+    QCOMPARE(controller.historyFromMs(),
+             static_cast<double>(beijingTodayStart));
     QCOMPARE(controller.historyToMs(), 0.0);
     QCOMPARE(controller.historyQuickRangeDays(), 1);
     controller.setHistoryQuickRange(7);
-    const qint64 utcSevenDayStart =
-        QDateTime(QDateTime::currentDateTimeUtc().date().addDays(-6),
-                  QTime(0, 0), QTimeZone::UTC)
+    const qint64 beijingSevenDayStart =
+        QDateTime(beijingToday.addDays(-6), QTime(0, 0), beijing)
             .toMSecsSinceEpoch();
     QCOMPARE(controller.historyFromMs(),
-             static_cast<double>(utcSevenDayStart));
+             static_cast<double>(beijingSevenDayStart));
     QCOMPARE(controller.historyQuickRangeDays(), 7);
     // A custom window is not one of the quick buttons.
     controller.setHistoryRange(static_cast<double>(rangeFrom),
@@ -1600,7 +1600,7 @@ void TestEngineController::externalOrdersGateRoundTrip()
 void TestEngineController::dailyPnlRollup()
 {
     // The Daily P&L view is a pure roll-up: same rows in, one bucket per
-    // exchange (UTC) calendar day out. No socket is needed.
+    // Beijing (UTC+8) calendar day out. No socket is needed.
     EngineController controller;
 
     const auto closed = [](const QString& day, double pnl, double fees)
@@ -1618,8 +1618,10 @@ void TestEngineController::dailyPnlRollup()
     openRow[QStringLiteral("status")] = QStringLiteral("open");
     openRow[QStringLiteral("fees")] = 0.5;
 
-    // No dateKey: the exchange (UTC) calendar day is derived from exit_time_ms.
-    const QDateTime stamp(QDate(2026, 12, 7), QTime(12, 0), QTimeZone::UTC);
+    // No dateKey: the Beijing (UTC+8) calendar day is derived from
+    // exit_time_ms.
+    const QTimeZone beijing = QTimeZone::fromSecondsAheadOfUtc(8 * 3600);
+    const QDateTime stamp(QDate(2026, 12, 7), QTime(12, 0), beijing);
     QVariantMap derived;
     derived[QStringLiteral("status")] = QStringLiteral("closed");
     derived[QStringLiteral("pnl")] = 5.0;
@@ -1627,18 +1629,19 @@ void TestEngineController::dailyPnlRollup()
     derived[QStringLiteral("exit_time_ms")] =
         static_cast<qint64>(stamp.toMSecsSinceEpoch());
 
-    // UTC midnight is the day boundary: one millisecond before 2026-12-16Z
-    // still belongs to the 15th; 00:00:00.000Z opens the 16th (08:00 in UTC+8).
-    const qint64 utcMidnight =
-        QDateTime(QDate(2026, 12, 16), QTime(0, 0), QTimeZone::UTC)
+    // Beijing midnight is the day boundary: one millisecond before
+    // 2026-12-16 00:00 CST still belongs to the 15th (23:59:59.999 on the
+    // 15th); 00:00:00.000 CST opens the 16th (16:00Z on the 15th).
+    const qint64 beijingMidnight =
+        QDateTime(QDate(2026, 12, 16), QTime(0, 0), beijing)
             .toMSecsSinceEpoch();
     QVariantMap beforeMidnight;
     beforeMidnight[QStringLiteral("status")] = QStringLiteral("closed");
     beforeMidnight[QStringLiteral("pnl")] = 1.0;
     beforeMidnight[QStringLiteral("fees")] = 0.0;
-    beforeMidnight[QStringLiteral("exit_time_ms")] = utcMidnight - 1;
+    beforeMidnight[QStringLiteral("exit_time_ms")] = beijingMidnight - 1;
     QVariantMap atMidnight = beforeMidnight;
-    atMidnight[QStringLiteral("exit_time_ms")] = utcMidnight;
+    atMidnight[QStringLiteral("exit_time_ms")] = beijingMidnight;
 
     const QVariantList days = controller.dailyPnl(QVariantList{
         closed(QStringLiteral("2026-12-09"), 10.0, 1.0),
@@ -1651,7 +1654,7 @@ void TestEngineController::dailyPnlRollup()
 
     QCOMPARE(days.size(), 5);
 
-    // Newest UTC day first: the two boundary rows split 12-16 / 12-15.
+    // Newest Beijing day first: the two boundary rows split 12-16 / 12-15.
     const QVariantMap newest = days.at(0).toMap();
     QCOMPARE(newest.value(QStringLiteral("dateKey")).toString(),
              QStringLiteral("2026-12-16"));
@@ -1684,7 +1687,7 @@ void TestEngineController::dailyPnlRollup()
     QCOMPARE(fourth.value(QStringLiteral("net")).toDouble(), 0.0);
     QCOMPARE(fourth.value(QStringLiteral("fees")).toDouble(), 0.5);
 
-    // The derived day lands on the stamp's UTC calendar date.
+    // The derived day lands on the stamp's Beijing calendar date.
     const QVariantMap fifth = days.at(4).toMap();
     QCOMPARE(fifth.value(QStringLiteral("dateKey")).toString(),
              QStringLiteral("2026-12-07"));

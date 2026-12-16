@@ -181,8 +181,8 @@ Dialog {
     /// row is copied so a `dateKey` can be attached: ListView sections need a
     /// model role, and the controller's page has none. The key follows the
     /// leg that defines the row (exit when closed, entry while open), which is
-    /// also the one the controller sorts by, and is the exchange (UTC) day —
-    /// the boundary Gate's daily P&L and DrawdownGuard use.
+    /// also the one the controller sorts by, and is the Beijing (UTC+8) day —
+    /// the operator's accounting calendar.
     readonly property var rows: {
         const orders = root.controller ? root.controller.mergedTradeHistory : []
         const out = []
@@ -213,7 +213,7 @@ Dialog {
             const when = Number(order.exit_time_ms)
                          || Number(order.entry_time_ms) || 0
             const copy = Object.assign({}, order)
-            copy.dateKey = Format.utcDayKey(when)
+            copy.dateKey = Format.beijingDayKey(when)
             out.push(copy)
         }
         return out
@@ -518,10 +518,7 @@ Dialog {
         if (!key) {
             return Format.dash
         }
-        // The section keys are exchange (UTC) days; say so, because a trade
-        // at 03:00 local and one at 09:00 local can sit in the same section.
         return Qt.formatDate(new Date(key + "T00:00:00"), "yyyy-MM-dd ddd")
-                + " UTC"
     }
 
     // -- Content ------------------------------------------------------------
@@ -846,7 +843,7 @@ Dialog {
                     reuseItems: true
                     cacheBuffer: 800
 
-                    // One section per exchange (UTC) day. The row's own
+                    // One section per Beijing (UTC+8) day. The row's own
                     // "MM-dd HH:mm" stays explicit because a round trip can
                     // open on one day and close on the next.
                     section.property: "dateKey"
