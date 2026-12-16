@@ -20,6 +20,7 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pulse::execution
@@ -193,6 +194,19 @@ class OrderTracker : public IOrderTracker
     /// same apply+complete path as pollCfdOrderStatus, without network).
     void testSimulateCfdPoll(const nlohmann::json &order_obj);
 
+    /// Test-only: backdate a tracked order's submit_time by `age` so tests
+    /// can exercise the quick-fill cancellation grace window without sleeping.
+    void testBackdateTrackedOrder(const std::string &order_id,
+                                  std::chrono::seconds age)
+    {
+        std::unique_lock<std::shared_mutex> lock(m_mutex);
+        auto it = m_trackedOrders.find(order_id);
+        if (it != m_trackedOrders.end())
+        {
+            it->second.submit_time = now() - age;
+        }
+    }
+
     /// Test-only: try to acquire a shared read lock (returns immediately).
     /// Used to verify that callbacks run outside the write lock.
     [[nodiscard]] bool testTrySharedLock()
@@ -229,6 +243,10 @@ class OrderTracker : public IOrderTracker
     mutable std::shared_mutex m_mutex;
     std::unordered_map<std::string, TrackedOrder> m_trackedOrders;
     std::unordered_map<std::string, ExecutionReport> m_completedReports;
+    /// Venue position ids already attached to a completed order. The CFD
+    /// position-history key fallback (internal submit id, not the opening
+    /// ticket) must never reuse another order's position as its own fill.
+    std::unordered_set<std::string> m_claimedPositionIds;
     /// data.id → real exchange id (TradFi CFD re-anchor map). A POST returns
     /// the internal submission number; the open-orders list carries the real
     /// id, so the tracked key may be re-anchored by pollCfdOrderStatus. The

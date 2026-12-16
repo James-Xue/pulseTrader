@@ -187,6 +187,10 @@ class EndpointRouter
     /// "/api/v4/tradfi/positions" — active CFD positions.
     [[nodiscard]] static std::string cfdPositionsPath();
 
+    /// "/api/v4/tradfi/positions/history" — closed CFD position history
+    /// (authoritative close_price / closed_pnl / fee / time_close).
+    [[nodiscard]] static std::string cfdPositionsHistoryPath();
+
     /// "/api/v4/tradfi/positions/{position_id}/close" — close a CFD position.
     [[nodiscard]] static std::string cfdPositionClosePath(const std::string &position_id);
 

@@ -2,6 +2,7 @@
 
 #include "execution/OrderTracker.hpp"
 
+#include "execution/CfdPositionHistory.hpp"
 #include "exchange/EndpointRouter.hpp"
 #include "logging/Logger.hpp"
 
@@ -317,7 +318,8 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
 
         bool matched_fill = false;
         auto pos_result = m_restClient.getCfdPositions();
-        if (ok(pos_result))
+        const bool positions_ok = ok(pos_result);
+        if (positions_ok)
         {
             const auto &pos_data =
                 value(pos_result).value("data", nlohmann::json::object());
@@ -371,17 +373,91 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
                 }
             }
         }
+        bool history_ok = false;
         if (!matched_fill)
         {
-            // No fresh position — treat as cancelled. filled_qty stays 0 so
-            // onOrderComplete cannot open a phantom position.
-            nlohmann::json cancelled;
-            cancelled["order_id"] = order_id;
-            cancelled["state"] = 1; // Deleted.
-            cancelled["finished"] = 1;
-            std::unique_lock<std::shared_mutex> write_lock(m_mutex);
-            completed_report = applyUpdateAndMaybeComplete(order_id, cancelled);
-            callback_copy = m_completionCallback;
+            // A market order can fill and be closed by its SL/TP before the
+            // next poll: it is then absent from BOTH the open-orders list and
+            // the open-positions list. Before declaring it cancelled, check
+            // the venue's position history for the fill (2026-12-11: a
+            // 1-second SL fill was recorded as cancelled at 0 lots).
+            const auto history =
+                m_restClient.getCfdPositionHistory(tracked->symbol);
+            history_ok = ok(history);
+            if (history_ok)
+            {
+                auto row = findCfdPositionHistoryRow(value(history), order_id);
+                if (!row.has_value())
+                {
+                    // Snapshot the position ids already owned by another
+                    // order so the key fallback cannot claim a neighbour's
+                    // history row.
+                    std::unordered_set<std::string> claimed;
+                    {
+                        std::shared_lock<std::shared_mutex> read_lock(m_mutex);
+                        claimed = m_claimedPositionIds;
+                        for (const auto &[id, t] : m_trackedOrders)
+                        {
+                            if (!t.exchange_position_id.empty())
+                            {
+                                claimed.insert(t.exchange_position_id);
+                            }
+                        }
+                    }
+                    const auto submit_ms = std::chrono::duration_cast<
+                        std::chrono::milliseconds>(
+                        tracked->submit_time.time_since_epoch()).count();
+                    row = findCfdPositionHistoryByKey(
+                        value(history), tracked->symbol, tracked->side,
+                        tracked->requested_qty, submit_ms, 5, 120, &claimed);
+                }
+                if (row.has_value())
+                {
+                    const auto fill =
+                        cfdPositionHistoryFillUpdate(*row, order_id);
+                    std::unique_lock<std::shared_mutex> write_lock(m_mutex);
+                    completed_report =
+                        applyUpdateAndMaybeComplete(order_id, fill);
+                    callback_copy = m_completionCallback;
+                    matched_fill = true;
+                }
+            }
+        }
+        if (!matched_fill)
+        {
+            // Cancellation is terminal and erases the order — only decide it
+            // when every lookup succeeded, the order is past the short
+            // history-lag grace window, and position history truly has no row
+            // for it. An inconclusive lookup leaves the order tracked so the
+            // next poll can still discover a quick fill.
+            constexpr auto kHistoryGrace = std::chrono::seconds{ 5 };
+            const auto age = now() - tracked->submit_time;
+            const bool inconclusive = !positions_ok || !history_ok
+                                      || age < kHistoryGrace;
+            if (inconclusive)
+            {
+                PULSE_LOG_WARN("execution",
+                    "CFD order {} absent from open orders/positions but "
+                    "cancellation is unconfirmed (history_ok={} positions_ok={} "
+                    "age_ms={}); keeping it tracked",
+                    order_id, history_ok, positions_ok,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(age)
+                        .count());
+            }
+            else
+            {
+                // No fresh position and a confirmed-empty history — treat as
+                // cancelled. filled_qty stays 0 so onOrderComplete cannot
+                // open a phantom position.
+                nlohmann::json cancelled;
+                cancelled["order_id"] = order_id;
+                cancelled["state"] = 1; // Deleted.
+                cancelled["finished"] = 1;
+                std::unique_lock<std::shared_mutex> write_lock(m_mutex);
+                completed_report =
+                    applyUpdateAndMaybeComplete(order_id, cancelled);
+                callback_copy = m_completionCallback;
+            }
         }
     }
 
@@ -416,6 +492,12 @@ std::optional<ExecutionReport> OrderTracker::applyUpdateAndMaybeComplete(
     {
         auto report = generateReport(it->second, now());
         m_completedReports[order_id] = report;
+        if (!it->second.exchange_position_id.empty())
+        {
+            // Remember the venue position id so a later order's key-based
+            // history fallback cannot claim this fill as its own.
+            m_claimedPositionIds.insert(it->second.exchange_position_id);
+        }
 
         PULSE_LOG_INFO("execution",
             "Order completed: {} status={} filled_qty={} avg_price={} slippage={}bps",
@@ -562,7 +644,13 @@ void OrderTracker::applyOrderUpdate(const nlohmann::json &update, TrackedOrder &
         }
         if (update.contains("fee"))
         {
-            order.fees = jsonNumOrStr(update, "fee", order.fees);
+            // Gate TradFi reports commission as a negative amount (e.g.
+            // "-0.06"). ExecutionReport::fees is the fee PAID (positive cost),
+            // matching the paper venue and the net-PnL arithmetic
+            // (gross - fees). Normalize the sign at the venue boundary so
+            // trades.db never stores a negative cost (fixed 2026-12-16).
+            order.fees =
+                std::abs(jsonNumOrStr(update, "fee", order.fees));
         }
         if (update.contains("exchange_position_id"))
         {

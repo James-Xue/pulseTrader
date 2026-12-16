@@ -1,4 +1,5 @@
 add_library(pulse_execution STATIC
+    CfdPositionHistory.cpp
     ExecutionReport.cpp
     OrderExecutor.cpp
     OrderTracker.cpp

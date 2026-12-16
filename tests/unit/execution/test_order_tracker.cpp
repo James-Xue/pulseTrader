@@ -5,6 +5,8 @@
 #include "exchange/GateRestClient.hpp"
 #include "exchange/GateWsClient.hpp"
 
+#include "support/HttpMockServer.hpp"
+
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -590,7 +592,9 @@ TEST_F(OrderTrackerCfdTest, CfdPollStateMachine_OpenThenFilled)
     EXPECT_EQ(OrderStatus::Filled, captured.final_status);
     EXPECT_DOUBLE_EQ(0.01, captured.filled_qty);
     EXPECT_DOUBLE_EQ(4406.68, captured.avg_fill_price);
-    EXPECT_DOUBLE_EQ(-0.06, captured.fees);
+    // Gate's commission is negative; ExecutionReport::fees is the positive
+    // fee paid (same sign as paper rows and the net-PnL arithmetic).
+    EXPECT_DOUBLE_EQ(0.06, captured.fees);
     EXPECT_EQ("cfd_client_1", captured.client_order_id);
     // Exchange position id (number in the API payload) reaches the report as
     // a string so close_position can call the real close endpoint.
@@ -617,6 +621,231 @@ TEST_F(OrderTrackerCfdTest, CfdPollStateMachine_FinishedState1IsCancelled)
     EXPECT_EQ(OrderStatus::Cancelled, captured.final_status);
     EXPECT_DOUBLE_EQ(0.0, captured.filled_qty);
     EXPECT_TRUE(tracker_->activeOrders().empty());
+}
+
+namespace
+{
+
+/// Position-history row for the 2026-12-11 quick-fill incident: a 0.01 short
+/// opened at 3657.69 and stopped out one second later at 3658.14.
+nlohmann::json quickFillHistoryRow(std::int64_t time_create_sec)
+{
+    return nlohmann::json{
+        { "position_id", 72057594057051149LL },
+        { "symbol", "XAUUSD" },
+        { "volume", "0.01" },
+        { "price_open", "3657.69" },
+        { "position_dir", "Short" },
+        { "close_price", "3658.14" },
+        { "time_create", std::to_string(time_create_sec) },
+        { "time_close", std::to_string(time_create_sec + 1) },
+        { "position_status", "1" },
+        { "realized_pnl_detail",
+          { { "closed_pnl", "-0.45" }, { "fee", "-0.06" } } },
+    };
+}
+
+/// Install a one-shot local Gate facade for the REST-poll path on `server`:
+/// an empty open-orders list, an empty open-positions list, and a scripted
+/// history reply.
+void installCfdMock(pulse::test::HttpMockServer &server,
+                    const nlohmann::json &history_list)
+{
+    server.setHandler(
+        [history_list](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders" == req.path)
+            {
+                return { 200, R"({"data":{"list":[]}})" };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, R"({"data":{"list":[]}})" };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                const nlohmann::json body{
+                    { "data", { { "list", history_list } } }
+                };
+                return { 200, body.dump() };
+            }
+            return { 404, "{}" };
+        });
+}
+
+ExchangeConfig mockExchangeConfig(const pulse::test::HttpMockServer &server)
+{
+    ExchangeConfig cfg;
+    cfg.apiKey = "test-key";
+    cfg.apiSecret = "test-secret";
+    cfg.restBaseUrl = server.baseUrl();
+    cfg.maxRetries = 0;
+    cfg.restTimeoutMs = 3000;
+    // Explicit empty proxy: never inherit an ambient HTTPS_PROXY for loopback.
+    cfg.proxyUrl.clear();
+    cfg.proxyUrlExplicit = true;
+    return cfg;
+}
+
+} // namespace
+
+TEST(OrderTrackerCfdNetTest, QuickFillFoundByIdInPositionHistory)
+{
+    // 2026-12-11 14:38: the tracked market order filled and hit its SL within
+    // one second, so both the open-orders list and the open-positions list
+    // missed it. pollOrderStatus must check positions/history before declaring
+    // the order cancelled.
+    pulse::test::HttpMockServer server;
+    installCfdMock(server,
+        nlohmann::json::array({ quickFillHistoryRow(1796971097LL) }));
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    ExecutionReport captured;
+    tracker.setCompletionCallback(
+        [&captured](const ExecutionReport &report) { captured = report; });
+
+    tracker.trackOrder("72057594057051149", "XAUUSD", Side::Sell,
+                       OrderType::Market, 0.01, 3657.47, "sim_mirror:pp-754");
+    const auto status = tracker.pollOrderStatus("72057594057051149");
+    ASSERT_TRUE(ok(status));
+    EXPECT_EQ(OrderStatus::Filled, value(status));
+    EXPECT_EQ(OrderStatus::Filled, captured.final_status);
+    EXPECT_DOUBLE_EQ(0.01, captured.filled_qty);
+    EXPECT_DOUBLE_EQ(3657.69, captured.avg_fill_price);
+    EXPECT_DOUBLE_EQ(0.06, captured.fees);
+    EXPECT_EQ("72057594057051149", captured.exchange_position_id);
+    EXPECT_EQ("sim_mirror:pp-754", captured.client_order_id);
+    EXPECT_TRUE(tracker.activeOrders().empty());
+
+    const auto requests = server.requests();
+    const bool asked_history = std::any_of(
+        requests.begin(), requests.end(),
+        [](const pulse::test::HttpMockRequest &req)
+        { return "/api/v4/tradfi/positions/history" == req.path; });
+    EXPECT_TRUE(asked_history);
+}
+
+TEST(OrderTrackerCfdNetTest, QuickFillFoundByKeyWhenTrackedIdIsInternal)
+{
+    // The tracked key can be the POST's internal data.id while the position
+    // history carries the exchange ticket. Match on symbol/side/qty/time.
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    pulse::test::HttpMockServer server;
+    installCfdMock(server, nlohmann::json::array({ quickFillHistoryRow(now_sec) }));
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    ExecutionReport captured;
+    tracker.setCompletionCallback(
+        [&captured](const ExecutionReport &report) { captured = report; });
+
+    tracker.trackOrder("47777", "XAUUSD", Side::Sell, OrderType::Market,
+                       0.01, 3657.47, "sim_mirror:pp-754");
+    const auto status = tracker.pollOrderStatus("47777");
+    ASSERT_TRUE(ok(status));
+    EXPECT_EQ(OrderStatus::Filled, value(status));
+    EXPECT_EQ("47777", captured.order_id);
+    EXPECT_EQ("72057594057051149", captured.exchange_position_id);
+    EXPECT_DOUBLE_EQ(0.06, captured.fees);
+}
+
+TEST(OrderTrackerCfdNetTest, MissingFromHistoryStillCancels)
+{
+    // Genuinely cancelled order: no open order, no position, no history row.
+    pulse::test::HttpMockServer server;
+    installCfdMock(server, nlohmann::json::array());
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    ExecutionReport captured;
+    tracker.setCompletionCallback(
+        [&captured](const ExecutionReport &report) { captured = report; });
+
+    tracker.trackOrder("72057594057051149", "XAUUSD", Side::Sell,
+                       OrderType::Market, 0.01, 3657.47, "sim_mirror:pp-754");
+    // Past the 5-second history-lag grace: a confirmed-empty history may
+    // finally cancel the order.
+    tracker.testBackdateTrackedOrder("72057594057051149",
+                                     std::chrono::seconds{ 10 });
+    const auto status = tracker.pollOrderStatus("72057594057051149");
+    ASSERT_TRUE(ok(status));
+    EXPECT_EQ(OrderStatus::Cancelled, value(status));
+    EXPECT_EQ(OrderStatus::Cancelled, captured.final_status);
+    EXPECT_DOUBLE_EQ(0.0, captured.filled_qty);
+}
+
+TEST(OrderTrackerCfdNetTest, HistoryLookupFailureKeepsOrderTracked)
+{
+    // A failed positions/history read is NOT proof of cancellation: the order
+    // stays tracked so the next poll can still discover a quick fill.
+    pulse::test::HttpMockServer server;
+    server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders" == req.path
+                || "/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, R"({"data":{"list":[]}})" };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 500, R"({"label":"Service is busy"})" };
+            }
+            return { 404, "{}" };
+        });
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    bool callback_invoked = false;
+    tracker.setCompletionCallback(
+        [&callback_invoked](const ExecutionReport &)
+        { callback_invoked = true; });
+
+    tracker.trackOrder("72057594057051149", "XAUUSD", Side::Sell,
+                       OrderType::Market, 0.01, 3657.47, "sim_mirror:pp-754");
+    tracker.testBackdateTrackedOrder("72057594057051149",
+                                     std::chrono::seconds{ 10 });
+    const auto status = tracker.pollOrderStatus("72057594057051149");
+    ASSERT_TRUE(ok(status));
+    EXPECT_NE(OrderStatus::Filled, value(status));
+    EXPECT_NE(OrderStatus::Cancelled, value(status));
+    EXPECT_FALSE(callback_invoked);
+    EXPECT_EQ(1u, tracker.activeOrders().size());
+}
+
+TEST(OrderTrackerCfdNetTest, KeyFallbackDoesNotReuseAnotherOrdersPosition)
+{
+    // Order A fills quickly via the key fallback and owns the history row.
+    // Order B (same symbol/side/qty, submitted just after A) is genuinely
+    // cancelled — it must not be reported filled with A's position.
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    pulse::test::HttpMockServer server;
+    installCfdMock(server, nlohmann::json::array({ quickFillHistoryRow(now_sec) }));
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    ExecutionReport captured;
+    tracker.setCompletionCallback(
+        [&captured](const ExecutionReport &report) { captured = report; });
+
+    tracker.trackOrder("A-ORDER", "XAUUSD", Side::Sell, OrderType::Market,
+                       0.01, 3657.47, "order-A");
+    const auto a_status = tracker.pollOrderStatus("A-ORDER");
+    ASSERT_TRUE(ok(a_status));
+    EXPECT_EQ(OrderStatus::Filled, value(a_status));
+    ASSERT_EQ("72057594057051149", captured.exchange_position_id);
+
+    captured = ExecutionReport{};
+    tracker.trackOrder("B-ORDER", "XAUUSD", Side::Sell, OrderType::Market,
+                       0.01, 3657.59, "order-B");
+    tracker.testBackdateTrackedOrder("B-ORDER", std::chrono::seconds{ 10 });
+    const auto b_status = tracker.pollOrderStatus("B-ORDER");
+    ASSERT_TRUE(ok(b_status));
+    EXPECT_EQ(OrderStatus::Cancelled, value(b_status));
+    EXPECT_EQ(OrderStatus::Cancelled, captured.final_status);
+    EXPECT_DOUBLE_EQ(0.0, captured.filled_qty);
 }
 
 TEST_F(OrderTrackerCfdTest, FindCfdOrderByKey_MatchesByKeyNotId)

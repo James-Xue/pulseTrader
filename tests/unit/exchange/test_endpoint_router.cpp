@@ -229,6 +229,8 @@ TEST(EndpointRouterTest, CfdTickerAndKlinesPaths)
 TEST(EndpointRouterTest, CfdPositionsPaths)
 {
     EXPECT_EQ("/api/v4/tradfi/positions", EndpointRouter::cfdPositionsPath());
+    EXPECT_EQ("/api/v4/tradfi/positions/history",
+              EndpointRouter::cfdPositionsHistoryPath());
     EXPECT_EQ("/api/v4/tradfi/positions/pos_1/close",
               EndpointRouter::cfdPositionClosePath("pos_1"));
 }

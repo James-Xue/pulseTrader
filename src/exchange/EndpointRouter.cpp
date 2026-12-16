@@ -259,6 +259,11 @@ std::string EndpointRouter::cfdPositionsPath()
     return "/api/v4/tradfi/positions";
 }
 
+std::string EndpointRouter::cfdPositionsHistoryPath()
+{
+    return "/api/v4/tradfi/positions/history";
+}
+
 std::string EndpointRouter::cfdPositionClosePath(const std::string &position_id)
 {
     return "/api/v4/tradfi/positions/" + position_id + "/close";

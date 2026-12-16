@@ -258,21 +258,27 @@ HttpResponse GateRestClient::doRequest(
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &m_abortRequested);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
-    // Proxy support — read from environment (HTTPS_PROXY / HTTP_PROXY)
+    // Proxy support — read from environment (HTTPS_PROXY / HTTP_PROXY).
+    // An explicitly configured proxyUrl (including an explicit empty value,
+    // proxyUrlExplicit=true) suppresses the environment fallback; loopback
+    // test fixtures rely on this to stay independent of ambient proxies.
     if (!m_config.proxyUrl.empty())
     {
         curl_easy_setopt(curl, CURLOPT_PROXY, m_config.proxyUrl.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L);
     }
-    else if (const char *proxy = std::getenv("HTTPS_PROXY"); proxy)
+    else if (!m_config.proxyUrlExplicit)
     {
-        curl_easy_setopt(curl, CURLOPT_PROXY, proxy);
-        curl_easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L);
-    }
-    else if (const char *http_proxy = std::getenv("HTTP_PROXY"); http_proxy)
-    {
-        curl_easy_setopt(curl, CURLOPT_PROXY, http_proxy);
-        curl_easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L);
+        if (const char *proxy = std::getenv("HTTPS_PROXY"); proxy)
+        {
+            curl_easy_setopt(curl, CURLOPT_PROXY, proxy);
+            curl_easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L);
+        }
+        else if (const char *http_proxy = std::getenv("HTTP_PROXY"); http_proxy)
+        {
+            curl_easy_setopt(curl, CURLOPT_PROXY, http_proxy);
+            curl_easy_setopt(curl, CURLOPT_HTTPPROXYTUNNEL, 1L);
+        }
     }
 
     // 4. Method-specific configuration
@@ -603,6 +609,20 @@ Result<nlohmann::json> GateRestClient::getCfdOrders()
         return PulseError{ErrorCode::HttpError, "Missing API key/secret — cannot query CFD orders"};
     }
     return request("GET", EndpointRouter::ordersPath(MarketType::Cfd));
+}
+
+Result<nlohmann::json> GateRestClient::getCfdPositionHistory(
+    const std::string &symbol, int page, int limit)
+{
+    if (!hasCredentials())
+    {
+        return PulseError{ErrorCode::HttpError,
+                          "Missing API key/secret — cannot query CFD position history"};
+    }
+    const std::string query = "symbol=" + symbol
+        + "&page=" + std::to_string(page)
+        + "&limit=" + std::to_string(limit);
+    return request("GET", EndpointRouter::cfdPositionsHistoryPath(), query);
 }
 
 Result<nlohmann::json> GateRestClient::getCfdOrderHistory(

@@ -267,6 +267,16 @@ class GateRestClient
     /// GET /api/v4/tradfi/positions — active CFD positions.
     [[nodiscard]] Result<nlohmann::json> getCfdPositions();
 
+    /// Recent CFD position history: GET /api/v4/tradfi/positions/history.
+    ///
+    /// Each row is keyed by the OPENING ticket (position_id) and carries the
+    /// venue's authoritative close_price / realized_pnl_detail.closed_pnl /
+    /// fee / time_close. The live close endpoints return no fill price, so
+    /// this is the reconciliation source for live closes and quick fills.
+    /// The venue returns 10 rows per page regardless of limit.
+    [[nodiscard]] Result<nlohmann::json> getCfdPositionHistory(
+        const std::string &symbol, int page = 1, int limit = 50);
+
     /// POST /api/v4/tradfi/positions/{position_id}/close — close a CFD position.
     ///
     /// close_type: 1 = partial (close_volume required), 2 = full.
