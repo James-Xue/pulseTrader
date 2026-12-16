@@ -837,6 +837,329 @@ TEST_F(EngineServicesTest, AddHedgeOrderAcceptsEngineLocalPositionId)
     EXPECT_EQ(ErrorCode::ControlInvalidRequest, error(missing).code);
 }
 
+TEST_F(EngineServicesTest, OrphanedHedgeSyncIdDoesNotRetagRestoredPosition)
+{
+    // Regression for the live registry state on 2026-12-16: two orphaned
+    // entries carried engine_position_id = XAUUSD_Sell_sync / XAUUSD_Buy_sync.
+    // A restart imports any open XAUUSD CFD position under exactly that
+    // engine-local id; it must stay a normal position, and the orphan entry
+    // must keep its own venue id instead of being retargeted onto it.
+    {
+        std::ofstream output(m_hedgePath);
+        output << R"json({"schema":1,"hedges":[{"id":"72057594057602214","kind":"position","symbol":"XAUUSD","volume":0.03,"order_id":"","exchange_position_id":"72057594057602214","engine_position_id":"XAUUSD_Sell_sync","status":"orphaned","note":"operator manual hedge pair (sell leg)","created_at_ms":1797212144144}]})json";
+    }
+    ASSERT_TRUE(m_hedges->load());
+
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        "72057594058746296");
+    const auto imported = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(imported.has_value());
+
+    // Re-adding the already-recorded id is idempotent and triggers
+    // relabelHedgePositions(), the same code path the periodic sync runs.
+    ASSERT_TRUE(ok(m_services->addHedgeOrder(
+        { { "id", "72057594057602214" } })));
+
+    const auto after = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(after.has_value());
+    EXPECT_NE("hedge", after->origin);
+    const auto snapshot = m_services->positions(false);
+    ASSERT_EQ(1, snapshot["positions"].size());
+    EXPECT_FALSE(snapshot["positions"][0]["manual_hedge"].get<bool>());
+
+    const auto entry = m_hedges->find("72057594057602214");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("orphaned", entry->status);
+    EXPECT_EQ("72057594057602214", entry->exchange_position_id);
+    EXPECT_TRUE(entry->engine_position_id.empty());
+}
+
+TEST_F(EngineServicesTest, StaleBoundEngineIdDoesNotTagRecycledSyncPosition)
+{
+    // A bound registration still names a recycled `_sync` engine id, but its
+    // durable venue id is a different position. A new venue position imported
+    // under that same engine id must not inherit the hedge tag, and the
+    // registry entry must not be retargeted onto it.
+    const std::string hedge_venue = "72057594057602214";
+    const std::string other_venue = "72057594058746296";
+    ASSERT_TRUE(ok(m_hedges->add({ { "position_id", hedge_venue },
+                                   { "symbol", "XAUUSD" },
+                                   { "volume", 0.03 } })));
+    ASSERT_TRUE(m_hedges->bindEnginePosition(hedge_venue,
+                                             "XAUUSD_Sell_sync"));
+
+    // Phase 1: only the unrelated sell position exists and it takes the
+    // generic `_sync` id. Relabel must leave it ordinary and must not
+    // retarget the registration (checked before the real hedge appears so
+    // the result cannot depend on unordered_map iteration order).
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        other_venue);
+    const auto other = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(other.has_value());
+
+    // Idempotent re-add triggers relabelHedgePositions() on the public path.
+    ASSERT_TRUE(ok(m_services->addHedgeOrder({ { "id", hedge_venue } })));
+
+    const auto other_after = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(other_after.has_value());
+    EXPECT_NE("hedge", other_after->origin);
+    auto entry = m_hedges->find(hedge_venue);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(hedge_venue, entry->exchange_position_id);
+    EXPECT_EQ("XAUUSD_Sell_sync", entry->engine_position_id);
+
+    // Phase 2: the actual hedge venue position appears and gets a suffixed
+    // engine id. It must still be tagged and re-bound to that id.
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        hedge_venue);
+    const auto hedge_id = "XAUUSD_Sell_sync_" + hedge_venue;
+    const auto hedge_pos = m_positionMgr->getPosition(hedge_id);
+    ASSERT_TRUE(hedge_pos.has_value());
+
+    ASSERT_TRUE(ok(m_services->addHedgeOrder({ { "id", hedge_venue } })));
+
+    const auto other_final = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(other_final.has_value());
+    EXPECT_NE("hedge", other_final->origin);
+    const auto hedge_after = m_positionMgr->getPosition(hedge_id);
+    ASSERT_TRUE(hedge_after.has_value());
+    EXPECT_EQ("hedge", hedge_after->origin);
+
+    entry = m_hedges->find(hedge_venue);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(hedge_venue, entry->exchange_position_id);
+    EXPECT_EQ(hedge_id, entry->engine_position_id);
+}
+
+TEST_F(EngineServicesTest, BoundHedgeSurvivesLoadAndIsReboundByVenueId)
+{
+    // Registry file: a bound entry known by its venue id only. The persisted
+    // engine id belonged to the previous process and is cleared at load.
+    // Restart imports the venue position under the generic `_sync` id; it
+    // must still be tagged hedge and the engine id re-bound.
+    {
+        std::ofstream output(m_hedgePath);
+        output << R"json({"schema":1,"hedges":[{"id":"72057594057602214","kind":"position","symbol":"XAUUSD","volume":0.03,"order_id":"","exchange_position_id":"72057594057602214","engine_position_id":"XAUUSD_Sell_1","status":"bound","note":"","created_at_ms":1}]})json";
+    }
+    ASSERT_TRUE(m_hedges->load());
+    ASSERT_TRUE(m_hedges->find("72057594057602214").has_value());
+    EXPECT_TRUE(
+        m_hedges->find("72057594057602214")->engine_position_id.empty());
+
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        "72057594057602214");
+    const auto pos = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(pos.has_value());
+
+    ASSERT_TRUE(ok(m_services->addHedgeOrder(
+        { { "id", "72057594057602214" } })));
+
+    const auto after = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ("hedge", after->origin);
+    const auto entry = m_hedges->find("72057594057602214");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("XAUUSD_Sell_sync", entry->engine_position_id);
+}
+
+TEST_F(EngineServicesTest, AddHedgeOrderIgnoresCallerEnginePositionId)
+{
+    const std::string venue = "72057594058746296";
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        venue);
+    ASSERT_TRUE(m_positionMgr->getPosition("XAUUSD_Sell_sync").has_value());
+
+    // A caller-forged engine id must never be stored: the engine binds the
+    // live position's real engine id itself.
+    ASSERT_TRUE(ok(m_services->addHedgeOrder(
+        { { "position_id", venue },
+          { "engine_position_id", "XAUUSD_Sell_1" },
+          { "volume", 0.03 } })));
+
+    const auto entry = m_hedges->find(venue);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("XAUUSD_Sell_sync", entry->engine_position_id);
+    EXPECT_NE("XAUUSD_Sell_1", entry->engine_position_id);
+}
+
+TEST_F(EngineServicesTest, AddHedgeOrderRejectsForgedEngineIdOnOrderTicket)
+{
+    // An order-ticket registration with a forged engine id naming an unrelated
+    // live position must neither tag that position nor store the forged id.
+    const auto opened = m_positionMgr->openPosition(
+        "XAUUSD", Side::Sell, 0.001, 3800.0, "unrelated", MarketType::Cfd,
+        500.0, MarginMode::Cross, 100.0, 0.0);
+    ASSERT_TRUE(ok(opened)) << (ok(opened) ? "" : error(opened).message);
+    const std::string engine_id = value(opened);
+    ASSERT_EQ("XAUUSD_Sell_1", engine_id);
+
+    const std::string ticket = "72000000000000999";
+    ASSERT_TRUE(ok(m_services->addHedgeOrder(
+        { { "order_id", ticket },
+          { "engine_position_id", engine_id } })));
+
+    const auto pos = m_positionMgr->getPosition(engine_id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_NE("hedge", pos->origin);
+    const auto entry = m_hedges->find(ticket);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_TRUE(entry->engine_position_id.empty());
+}
+
+TEST_F(EngineServicesTest, AddHedgeOrderRejectsUnknownEngineLocalPositionId)
+{
+    auto rejected =
+        m_services->addHedgeOrder({ { "position_id", "XAUUSD_Buy_99" } });
+    ASSERT_FALSE(ok(rejected));
+    EXPECT_EQ(ErrorCode::ControlInvalidRequest, error(rejected).code);
+    EXPECT_TRUE(m_services->listHedgeOrders()["hedges"].empty());
+}
+
+TEST_F(EngineServicesTest, RemoveHedgeOrderByOpeningTicketRestoresCustody)
+{
+    const std::string ticket = "72000000000000101";
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Buy, 0.02, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        ticket);
+    ASSERT_TRUE(m_positionMgr->getPosition("XAUUSD_Buy_sync").has_value());
+
+    auto added = m_services->addHedgeOrder({ { "order_id", ticket } });
+    ASSERT_TRUE(ok(added)) << (ok(added) ? "" : error(added).message);
+    ASSERT_TRUE(m_positionMgr->getPosition("XAUUSD_Buy_sync").has_value());
+    EXPECT_EQ("hedge",
+              m_positionMgr->getPosition("XAUUSD_Buy_sync")->origin);
+
+    auto removed = m_services->removeHedgeOrder({ { "id", ticket } });
+    ASSERT_TRUE(ok(removed));
+    const auto after = m_positionMgr->getPosition("XAUUSD_Buy_sync");
+    ASSERT_TRUE(after.has_value());
+    EXPECT_NE("hedge", after->origin);
+    EXPECT_TRUE(m_services->listHedgeOrders()["hedges"].empty());
+}
+
+TEST_F(EngineServicesTest, RemoveHedgeOrderByEngineIdRestoresCustody)
+{
+    const std::string venue = "72057594058746296";
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        venue);
+    const auto pos = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(pos.has_value());
+
+    auto added = m_services->addHedgeOrder({ { "id", pos->position_id } });
+    ASSERT_TRUE(ok(added)) << (ok(added) ? "" : error(added).message);
+    EXPECT_EQ("hedge",
+              m_positionMgr->getPosition("XAUUSD_Sell_sync")->origin);
+
+    auto removed =
+        m_services->removeHedgeOrder({ { "id", pos->position_id } });
+    ASSERT_TRUE(ok(removed));
+    const auto after = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(after.has_value());
+    EXPECT_NE("hedge", after->origin);
+    EXPECT_TRUE(m_services->listHedgeOrders()["hedges"].empty());
+}
+
+TEST_F(EngineServicesTest, RemoveHedgeOrderDoesNotUntagProtectedSiblingOnStaleEngineId)
+{
+    const std::string stale_venue = "72057594057602214";
+    const std::string live_venue = "72057594058746296";
+    // Stale entry A: bound to a venue that is no longer in the book, still
+    // naming the generic `_sync` engine id from an earlier binding.
+    ASSERT_TRUE(ok(m_hedges->add({ { "position_id", stale_venue },
+                                   { "symbol", "XAUUSD" },
+                                   { "volume", 0.03 } })));
+    ASSERT_TRUE(m_hedges->bindEnginePosition(stale_venue,
+                                             "XAUUSD_Sell_sync"));
+
+    // Live position takes the `_sync` id and is protected by a second entry B.
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        live_venue);
+    ASSERT_TRUE(ok(m_services->addHedgeOrder({ { "id", live_venue } })));
+    ASSERT_EQ(2u, m_services->listHedgeOrders()["hedges"].size());
+    ASSERT_EQ("hedge",
+              m_positionMgr->getPosition("XAUUSD_Sell_sync")->origin);
+
+    // Removing A must not strip B's protection through the colliding engine
+    // id: B still registers the position's current venue id.
+    ASSERT_TRUE(ok(m_services->removeHedgeOrder({ { "id", stale_venue } })));
+    const auto after = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ("hedge", after->origin);
+    EXPECT_EQ(1u, m_services->listHedgeOrders()["hedges"].size());
+}
+
+TEST_F(EngineServicesTest, RemoveHedgeOrderByEngineIdPrefersLiveVenueOverStaleEntry)
+{
+    const std::string stale_venue = "72057594057602214";
+    const std::string live_venue = "72057594058746296";
+    ASSERT_TRUE(ok(m_hedges->add({ { "position_id", stale_venue },
+                                   { "symbol", "XAUUSD" },
+                                   { "volume", 0.03 } })));
+    ASSERT_TRUE(m_hedges->bindEnginePosition(stale_venue,
+                                             "XAUUSD_Sell_sync"));
+
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        live_venue);
+    ASSERT_TRUE(ok(m_services->addHedgeOrder({ { "id", live_venue } })));
+    ASSERT_EQ(2u, m_services->listHedgeOrders()["hedges"].size());
+    ASSERT_EQ("hedge",
+              m_positionMgr->getPosition("XAUUSD_Sell_sync")->origin);
+
+    // The recycled engine id belongs to both entries; removal must pick the
+    // entry bound to the live position, erase it, and release that position.
+    ASSERT_TRUE(ok(m_services->removeHedgeOrder(
+        { { "id", "XAUUSD_Sell_sync" } })));
+    const auto after = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(after.has_value());
+    EXPECT_NE("hedge", after->origin);
+    const auto remaining = m_services->listHedgeOrders()["hedges"];
+    ASSERT_EQ(1u, remaining.size());
+    EXPECT_EQ(stale_venue,
+              remaining[0]["exchange_position_id"].get<std::string>());
+}
+
+TEST_F(EngineServicesTest, RemoveHedgeOrderMatchesNumericallyEquivalentVenueId)
+{
+    const std::string venue = "17653462";
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Buy, 0.02, 3800.0, 3800.0, MarketType::Cfd, 500.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp::clock::now(), 0.0, 0.0,
+        venue);
+    ASSERT_TRUE(m_positionMgr->getPosition("XAUUSD_Buy_sync").has_value());
+
+    // Leading-zero spelling binds via the registry's numeric-aware matcher.
+    auto added = m_services->addHedgeOrder(
+        { { "position_id", "017653462" }, { "volume", 0.02 } });
+    ASSERT_TRUE(ok(added)) << (ok(added) ? "" : error(added).message);
+    EXPECT_EQ("hedge",
+              m_positionMgr->getPosition("XAUUSD_Buy_sync")->origin);
+
+    auto removed =
+        m_services->removeHedgeOrder({ { "id", "017653462" } });
+    ASSERT_TRUE(ok(removed));
+    const auto after = m_positionMgr->getPosition("XAUUSD_Buy_sync");
+    ASSERT_TRUE(after.has_value());
+    EXPECT_NE("hedge", after->origin);
+}
+
 TEST_F(EngineServicesTest, HedgeMethodsRegisteredInMethodRegistry)
 {
     // Socket method names ARE the MCP tool names; all three must exist on

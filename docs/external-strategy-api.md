@@ -184,6 +184,16 @@ the hedge in `data/manual-hedge-orders.json`:
   `pending` and binds automatically when it fills; a pending entry is shown as
   "not bound yet" because the engine's protection starts only at binding.
   It never places or cancels an order.
+- Matching is keyed on the durable venue ids (the position-record id or the
+  opening-order ticket). The engine-local position id is process-local: it is
+  cleared from the registry at load and when an entry is orphaned, accepted
+  from `add_hedge_order` only after the engine resolves a live position (never
+  taken from the caller's params), and an engine-id match is accepted only
+  while the entry is `bound` and its venue id still matches the position.
+  Venue imports reuse `<symbol>_<side>_sync` across restarts, so a stale
+  engine id can never re-tag an unrelated position as a hedge. Use the venue
+  ids to remove or re-identify a hedge after a restart; engine ids resolve
+  only for entries bound in the current process.
 - A bound position is imported with `origin = "hedge"` and `manual_hedge: true`
   in `get_positions`. No PT exit manager (GoldTrader, ProtectiveExitManager,
   strategy Flat loop) touches it; the engine-wide `close_position` and

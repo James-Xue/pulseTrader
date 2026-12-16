@@ -326,7 +326,8 @@ class EngineServices
     [[nodiscard]] Result<nlohmann::json> addHedgeOrder(
         const nlohmann::json &params);
 
-    /// Forget one hedge — `remove_hedge_order`. Params: id (any identity).
+    /// Forget one hedge — `remove_hedge_order`. Params: id (raw / order /
+    /// venue id, or the process-local engine id while the entry is bound).
     /// The position, still open, returns to normal PT custody.
     [[nodiscard]] Result<nlohmann::json> removeHedgeOrder(
         const nlohmann::json &params);
@@ -507,14 +508,18 @@ class EngineServices
     /// Feed pointer for a market type (nullptr if that market is not wired).
     [[nodiscard]] market::MarketFeed *feedFor(MarketType mt) const;
 
-    /// Re-apply origin "hedge" to every book position the registry owns, and
-    /// keep the registry's venue/engine ids aligned with the book.
+    /// Re-apply origin "hedge" to every book position the registry owns by
+    /// its durable venue identity (venue record id or opening-order ticket),
+    /// and record the process-local engine id on the matching entry.
     ///
     /// A fill-created CFD position carries the OPENING ORDER ticket as its
     /// exchange_position_id until the next sync adopts it into the venue
     /// position-record id. If the registry kept the ticket, a restart would
     /// import the position as "manual" and hand it back to the exit managers.
-    /// Runs on the main thread from the sync and from add_hedge_order.
+    /// Engine-local ids are never identity evidence here: venue imports reuse
+    /// `<symbol>_<side>_sync`, and an orphaned registration's old engine id
+    /// must not re-tag an unrelated position. Runs on the main thread from
+    /// the sync and from add_hedge_order.
     void relabelHedgePositions();
 
     /// Freshest reference price for a market order: the paper venue mark when
@@ -623,6 +628,12 @@ class EngineServices
     execution::PaperVenue *m_paperVenue{ nullptr };
     /// Operator-recorded manual hedge registry (nullable; live CFD only).
     ManualHedgeRegistry *m_manualHedges{ nullptr };
+    /// Serializes hedge tagging/un-tagging against position sync and the
+    /// add/remove control methods. Without it a concurrent remove could be
+    /// overtaken by a sync that already decided a row was a hedge (or vice
+    /// versa), leaving origin="hedge" with an empty registry. Lock order:
+    /// m_hedgeMutex -> PositionManager / ManualHedgeRegistry internals.
+    mutable std::mutex m_hedgeMutex;
     /// Monotonic counter for synthesized paper-exit report ids.
     std::uint64_t m_paperExitSeq{ 0 };
 

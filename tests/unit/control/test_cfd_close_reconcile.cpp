@@ -8,6 +8,7 @@
 // preserved for missing history.
 
 #include "control/EngineServices.hpp"
+#include "control/ManualHedgeRegistry.hpp"
 #include "control/OrderFlowExecutor.hpp"
 #include "exchange/GateRestClient.hpp"
 #include "execution/CfdPositionHistory.hpp"
@@ -28,6 +29,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <unistd.h>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -64,6 +66,27 @@ nlohmann::json closedHistoryRow(std::string ticket = kTicket,
         { "realized_pnl_detail",
           { { "closed_pnl", std::to_string(closed_pnl) },
             { "fee", "-0.06" } } },
+    };
+}
+
+/// An open row shaped like GET /api/v4/tradfi/positions.
+nlohmann::json openPositionRow(const std::string &ticket,
+                               const std::string &direction,
+                               double volume, double open_price,
+                               double mark, std::int64_t time_create)
+{
+    return nlohmann::json{
+        { "position_id", ticket },
+        { "symbol", "XAUUSD" },
+        { "position_dir", direction },
+        { "volume", volume },
+        { "price_open", open_price },
+        { "counterparty_price", mark },
+        { "leverage", 1000.0 },
+        { "time_create", time_create },
+        { "price_sl", 0.0 },
+        { "price_tp", 0.0 },
+        { "liq_price", 0.0 },
     };
 }
 
@@ -125,6 +148,15 @@ class CfdCloseReconcileTest : public ::testing::Test
         m_recorder = std::make_unique<trade_recorder::TradeRecorder>(
             std::move(value(recorder)));
 
+        m_hedgePath =
+            std::filesystem::temp_directory_path()
+            / (std::string("pulse_cfd_hedge_") + test_info->name() + "_"
+               + std::to_string(static_cast<long long>(::getpid())) + ".json");
+        std::error_code hedge_ec;
+        std::filesystem::remove(m_hedgePath, hedge_ec);
+        m_hedges = std::make_unique<control::ManualHedgeRegistry>(m_hedgePath);
+        ASSERT_TRUE(m_hedges->load());
+
         m_flow = std::make_unique<OrderFlowExecutor>(
             m_strategyCfg, *m_riskMgr, *m_positionMgr, *m_drawdownGuard,
             nullptr, nullptr, nullptr,
@@ -137,7 +169,8 @@ class CfdCloseReconcileTest : public ::testing::Test
             nullptr, nullptr, m_restClient.get(),
             nullptr, nullptr, m_cfdTracker.get(),
             *m_flow, *m_board, m_restMutex,
-            nullptr, nullptr, nullptr, m_recorder.get(), nullptr, nullptr);
+            nullptr, nullptr, nullptr, m_recorder.get(), nullptr,
+            m_hedges.get());
     }
 
     void TearDown() override
@@ -145,7 +178,10 @@ class CfdCloseReconcileTest : public ::testing::Test
         m_services.reset();
         m_flow.reset();
         m_recorder.reset();
+        m_hedges.reset();
         cleanupDb();
+        std::error_code hedge_ec;
+        std::filesystem::remove(m_hedgePath, hedge_ec);
     }
 
     void cleanupDb()
@@ -293,7 +329,9 @@ class CfdCloseReconcileTest : public ::testing::Test
     std::unique_ptr<trade_recorder::TradeRecorder> m_recorder;
     std::unique_ptr<OrderFlowExecutor> m_flow;
     std::unique_ptr<EngineServices> m_services;
+    std::unique_ptr<control::ManualHedgeRegistry> m_hedges;
     std::string m_dbPath;
+    std::filesystem::path m_hedgePath;
 };
 
 TEST_F(CfdCloseReconcileTest, ClosePositionRecordsVenueFillPrice)
@@ -685,4 +723,288 @@ TEST_F(CfdCloseReconcileTest, OfflineReconcileSkipsExistingExitUnderDivergentId)
         [](const trade_recorder::TradeRecord &r)
         { return r.order_id.starts_with("ext_close_"); });
     EXPECT_EQ(rows.end(), ext_it);
+}
+
+TEST_F(CfdCloseReconcileTest, GenericAdoptionDoesNotStealHedgeOwnedPosition)
+{
+    // A hedge fill twin still carries its opening ticket T while the registry
+    // has since been bound to the live venue record P. A different venue row
+    // R_u (same symbol/side/volume, close open time) must NOT adopt that
+    // hedge-origin twin via the generic heuristic, nor retarget P onto R_u.
+    const std::string ticket = "72000000000000101";
+    const std::string hedge_venue = "72057594057609999";
+    const std::string unrelated_venue = "72057594058746296";
+    const auto open_time = now() - std::chrono::seconds(10);
+    const std::int64_t create_secs =
+        std::chrono::duration_cast<std::chrono::seconds>(
+            open_time.time_since_epoch())
+            .count();
+
+    ASSERT_TRUE(ok(m_hedges->add({ { "order_id", ticket },
+                                   { "symbol", "XAUUSD" },
+                                   { "side", "sell" },
+                                   { "volume", 0.03 } })));
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 1000.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, open_time, 0.0, 0.0, ticket,
+        std::string{}, "hedge");
+    const auto hedge_pos = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(hedge_pos.has_value());
+    ASSERT_EQ("hedge", hedge_pos->origin);
+    ASSERT_TRUE(m_hedges->bindEnginePosition(ticket, "XAUUSD_Sell_sync"));
+    ASSERT_TRUE(m_hedges->retargetExchangePosition(ticket, hedge_venue));
+
+    m_server.setHandler(
+        [&](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array(
+                                      { openPositionRow(
+                                          unrelated_venue, "Short", 0.03,
+                                          3800.0, 3800.0, create_secs) })) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            return { 404, "{}" };
+        });
+
+    (void)m_services->syncPositions();
+
+    const auto hedge_after =
+        m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(hedge_after.has_value());
+    EXPECT_EQ("hedge", hedge_after->origin);
+    EXPECT_EQ(ticket, hedge_after->exchange_position_id);
+
+    const auto unrelated_id = "XAUUSD_Sell_sync_" + unrelated_venue;
+    const auto unrelated_pos = m_positionMgr->getPosition(unrelated_id);
+    ASSERT_TRUE(unrelated_pos.has_value());
+    EXPECT_NE("hedge", unrelated_pos->origin);
+    EXPECT_EQ(unrelated_venue, unrelated_pos->exchange_position_id);
+
+    const auto entry = m_hedges->find(ticket);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(hedge_venue, entry->exchange_position_id);
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("XAUUSD_Sell_sync", entry->engine_position_id);
+}
+
+TEST_F(CfdCloseReconcileTest, TicketKeyedHedgeTwinAdoptsThroughHistoryResolution)
+{
+    // Hedge recorded by engine-local id while the fill-created twin still
+    // carried the opening ticket T as its exchange id. The venue row R has a
+    // different position-record id; order history resolves T -> R, then the
+    // sync adopts the twin into R instead of orphaning/duplicating it.
+    const std::string ticket = "72000000000000102";
+    const std::string venue = "72057594057609998";
+    const auto open_time = now() - std::chrono::seconds(10);
+    const std::int64_t create_secs =
+        std::chrono::duration_cast<std::chrono::seconds>(
+            open_time.time_since_epoch())
+            .count();
+
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 1000.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, open_time, 0.0, 0.0, ticket,
+        std::string{}, "hedge");
+    ASSERT_TRUE(m_positionMgr->getPosition("XAUUSD_Sell_sync").has_value());
+    ASSERT_TRUE(ok(m_hedges->add({ { "position_id", ticket },
+                                   { "symbol", "XAUUSD" },
+                                   { "side", "sell" },
+                                   { "volume", 0.03 } })));
+    ASSERT_TRUE(m_hedges->bindEnginePosition(ticket, "XAUUSD_Sell_sync"));
+
+    m_server.setHandler(
+        [&](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array(
+                                      { nlohmann::json{
+                                          { "order_id", ticket },
+                                          { "state", 4 },
+                                          { "order_opt_type", 1 },
+                                          { "symbol", "XAUUSD" },
+                                          { "side", 1 },
+                                          { "volume", 0.03 },
+                                          { "time_setup", create_secs - 2 },
+                                      } })) };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array(
+                                      { openPositionRow(
+                                          venue, "Short", 0.03, 3800.0, 3800.0,
+                                          create_secs) })) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            return { 404, "{}" };
+        });
+
+    (void)m_services->syncPositions();
+
+    const auto pos = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_EQ("hedge", pos->origin);
+    EXPECT_EQ(venue, pos->exchange_position_id);
+    EXPECT_EQ(1u, m_positionMgr->getAllPositions().size());
+
+    const auto entry = m_hedges->find(venue);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ(venue, entry->exchange_position_id);
+    EXPECT_EQ(ticket, entry->order_id);
+    EXPECT_EQ("XAUUSD_Sell_sync", entry->engine_position_id);
+}
+
+TEST_F(CfdCloseReconcileTest, TicketKeyedHedgeWithoutLocalTwinResolvesAfterRestart)
+{
+    // Position-kind ticket entry persisted across a restart: the fill twin is
+    // gone, so only order history can map opening ticket T to venue record R.
+    const std::string ticket = "72000000000000103";
+    const std::string venue = "72057594057609997";
+    const auto open_time = now() - std::chrono::seconds(10);
+    const std::int64_t create_secs =
+        std::chrono::duration_cast<std::chrono::seconds>(
+            open_time.time_since_epoch())
+            .count();
+
+    ASSERT_TRUE(ok(m_hedges->add({ { "position_id", ticket },
+                                   { "symbol", "XAUUSD" },
+                                   { "side", "sell" },
+                                   { "volume", 0.03 } })));
+    ASSERT_TRUE(m_hedges->bindEnginePosition(ticket, "XAUUSD_Sell_1"));
+    EXPECT_TRUE(m_positionMgr->getAllPositions().empty());
+
+    m_server.setHandler(
+        [&](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array(
+                                      { nlohmann::json{
+                                          { "order_id", ticket },
+                                          { "state", 4 },
+                                          { "order_opt_type", 1 },
+                                          { "symbol", "XAUUSD" },
+                                          { "side", 1 },
+                                          { "volume", 0.03 },
+                                          { "time_setup", create_secs - 2 },
+                                      } })) };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array(
+                                      { openPositionRow(
+                                          venue, "Short", 0.03, 3800.0, 3800.0,
+                                          create_secs) })) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            return { 404, "{}" };
+        });
+
+    (void)m_services->syncPositions();
+
+    const auto pos = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_EQ("hedge", pos->origin);
+    EXPECT_EQ(venue, pos->exchange_position_id);
+    const auto entry = m_hedges->find(venue);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ(venue, entry->exchange_position_id);
+    EXPECT_EQ(ticket, entry->order_id);
+    EXPECT_EQ("XAUUSD_Sell_sync", entry->engine_position_id);
+}
+
+TEST_F(CfdCloseReconcileTest, MissingHedgeVenueRowDoesNotBlockUnrelatedAdoption)
+{
+    // A normal bound position-kind hedge H whose venue row P is absent from
+    // this snapshot must not wildcard-block an unrelated strategy fill twin Q
+    // from being adopted into its own venue row R (different open time).
+    const std::string hedge_venue = "72057594057609996";
+    const std::string strategy_ticket = "72000000000000104";
+    const std::string strategy_venue = "72057594057609995";
+    const auto now_time = now();
+    const auto hedge_open = now_time - std::chrono::seconds(50);
+    const auto strategy_open = now_time - std::chrono::seconds(10);
+    const std::int64_t strategy_create_secs =
+        std::chrono::duration_cast<std::chrono::seconds>(
+            strategy_open.time_since_epoch())
+            .count();
+
+    ASSERT_TRUE(ok(m_hedges->add({ { "position_id", hedge_venue },
+                                   { "symbol", "XAUUSD" },
+                                   { "side", "sell" },
+                                   { "volume", 0.03 } })));
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 1000.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, hedge_open, 0.0, 0.0,
+        hedge_venue, std::string{}, "hedge");
+    ASSERT_TRUE(m_hedges->bindEnginePosition(hedge_venue,
+                                             "XAUUSD_Sell_sync"));
+    const auto strategy_id = "XAUUSD_Sell_sync_" + strategy_ticket;
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.03, 3800.0, 3800.0, MarketType::Cfd, 1000.0,
+        MarginMode::Cross, 100.0, 0.0, 0.0, strategy_open, 0.0, 0.0,
+        strategy_ticket, std::string{}, "strategy");
+    const auto strategy_pos = m_positionMgr->getPosition(strategy_id);
+    ASSERT_TRUE(strategy_pos.has_value());
+    ASSERT_EQ("strategy", strategy_pos->origin);
+
+    m_server.setHandler(
+        [&](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                // The hedge's venue row P is omitted from this snapshot.
+                return { 200, listBody(nlohmann::json::array(
+                                      { openPositionRow(
+                                          strategy_venue, "Short", 0.03,
+                                          3800.0, 3800.0,
+                                          strategy_create_secs) })) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            return { 404, "{}" };
+        });
+
+    (void)m_services->syncPositions();
+
+    const auto adopted = m_positionMgr->getPosition(strategy_id);
+    ASSERT_TRUE(adopted.has_value());
+    EXPECT_EQ(strategy_venue, adopted->exchange_position_id);
+    EXPECT_NE("hedge", adopted->origin);
+
+    const auto hedge_pos = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(hedge_pos.has_value());
+    EXPECT_EQ("hedge", hedge_pos->origin);
+    EXPECT_EQ(hedge_venue, hedge_pos->exchange_position_id);
+    EXPECT_EQ(2u, m_positionMgr->getAllPositions().size());
+    const auto entry = m_hedges->find(hedge_venue);
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ(hedge_venue, entry->exchange_position_id);
 }

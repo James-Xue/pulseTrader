@@ -188,9 +188,10 @@ class EngineController : public QObject
     /// runtime to the simulated stack. Empty until the first reply.
     Q_PROPERTY(QVariantMap gtStatus READ gtStatus NOTIFY gtStatusChanged)
     /// Operator-recorded manual CFD hedges (list_hedge_orders). Each entry
-    /// carries id/kind/status and the bound venue/engine ids. The Gold
-    /// Traders page renders this as an add/remove card; positions with
-    /// origin "hedge" show a badge and cannot be closed from the dashboard.
+    /// carries id/kind/status, the durable venue id and — while bound in this
+    /// process — the process-local engine id. The Gold Traders page renders
+    /// this as an add/remove card; positions with origin "hedge" show a badge
+    /// and cannot be closed from the dashboard.
     Q_PROPERTY(QVariantList hedgeOrders READ hedgeOrders NOTIFY hedgeOrdersChanged)
 
     /// One-symbol 1 Hz price stream used by the Market page. The stream owns
@@ -269,7 +270,8 @@ public:
     /// an order.
     Q_INVOKABLE void addHedgeOrder(const QString& id, double volume = 0.0,
                                    const QString& note = QString());
-    /// Remove a recorded hedge by any of its ids (remove_hedge_order).
+    /// Remove a recorded hedge by its durable order/venue id (or a bound
+    /// engine id) (remove_hedge_order).
     Q_INVOKABLE void removeHedgeOrder(const QString& id);
     /// Fetch the current registry (list_hedge_orders).
     Q_INVOKABLE void fetchHedgeOrders();

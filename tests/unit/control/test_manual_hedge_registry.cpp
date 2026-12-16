@@ -265,14 +265,343 @@ TEST_F(ManualHedgeRegistryTest, RetargetFollowsTheSyncAdoption)
     // Recorded while the fill-created position still carried the opening
     // ticket; the sync then adopts it into the venue record id.
     ASSERT_TRUE(pulse::ok(registry.add(
-        { { "position_id", "72000000000000011" },
-          { "engine_position_id", "XAUUSD_Buy_1" } })));
+        { { "position_id", "72000000000000011" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("72000000000000011",
+                                            "XAUUSD_Buy_1"));
     EXPECT_TRUE(registry.retargetExchangePosition(
-        "XAUUSD_Buy_1", "72000000000000011", "17653481"));
+        "72000000000000011", "17653481"));
     const auto entry = registry.find("XAUUSD_Buy_1");
     ASSERT_TRUE(entry.has_value());
     EXPECT_EQ("17653481", entry->exchange_position_id);
     EXPECT_EQ("bound", entry->status);
+}
+
+TEST_F(ManualHedgeRegistryTest, RetargetDoesNotFollowAStaleEngineId)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "position_id", "17653462" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("17653462",
+                                            "XAUUSD_Sell_sync"));
+
+    // The old venue id belongs to no entry, and an empty old venue id is
+    // rejected outright. The colliding engine-local id must not move this
+    // registration onto another position — that is how an orphaned
+    // `XAUUSD_Sell_sync` registration used to capture a restored position's
+    // venue id.
+    EXPECT_FALSE(registry.retargetExchangePosition("17659999",
+                                                   "17659998"));
+    EXPECT_FALSE(registry.retargetExchangePosition("", "17659998"));
+    const auto entry = registry.find("17653462");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("17653462", entry->exchange_position_id);
+    EXPECT_EQ("XAUUSD_Sell_sync", entry->engine_position_id);
+}
+
+TEST_F(ManualHedgeRegistryTest, EngineIdMatchRequiresBoundStatusAndMatchingVenue)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "position_id", "17653462" },
+          { "engine_position_id", "XAUUSD_Sell_sync" } })));
+
+    // A caller-supplied engine id is ignored; the entry starts pending with
+    // no process-local identity.
+    const auto added = registry.find("17653462");
+    ASSERT_TRUE(added.has_value());
+    EXPECT_TRUE(added->engine_position_id.empty());
+    EXPECT_FALSE(registry.isHedgeEnginePositionId("XAUUSD_Sell_sync",
+                                                  "17653462"));
+
+    ASSERT_TRUE(registry.bindEnginePosition("17653462",
+                                            "XAUUSD_Sell_sync"));
+    EXPECT_TRUE(registry.isHedgeEnginePositionId("XAUUSD_Sell_sync",
+                                                 "17653462"));
+    // A recycled `_sync` id on a different venue position, a wrong engine id
+    // and a missing exchange id must all be rejected.
+    EXPECT_FALSE(registry.isHedgeEnginePositionId("XAUUSD_Sell_sync",
+                                                  "17659999"));
+    EXPECT_FALSE(registry.isHedgeEnginePositionId("XAUUSD_Sell_1",
+                                                  "17653462"));
+    EXPECT_FALSE(registry.isHedgeEnginePositionId("XAUUSD_Sell_sync", ""));
+
+    // Orphaning clears the process-local id but keeps the venue registration
+    // alive for a reappearing row.
+    EXPECT_TRUE(registry.markOrphaned("17653462"));
+    const auto orphaned = registry.find("17653462");
+    ASSERT_TRUE(orphaned.has_value());
+    EXPECT_EQ("orphaned", orphaned->status);
+    EXPECT_TRUE(orphaned->engine_position_id.empty());
+    EXPECT_FALSE(registry.isHedgeEnginePositionId("XAUUSD_Sell_sync",
+                                                  "17653462"));
+    EXPECT_TRUE(registry.isHedgeExchangeId("17653462"));
+}
+
+TEST_F(ManualHedgeRegistryTest, EngineIdMatchAcceptsVenueByOpeningTicket)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "order_id", "72000000000000005" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("72000000000000005",
+                                            "XAUUSD_Buy_1"));
+    EXPECT_TRUE(registry.isHedgeEnginePositionId("XAUUSD_Buy_1",
+                                                 "72000000000000005"));
+    EXPECT_FALSE(registry.isHedgeEnginePositionId("XAUUSD_Buy_1",
+                                                  "72000000000000006"));
+}
+
+TEST_F(ManualHedgeRegistryTest, LoadClearsStaleProcessLocalEngineIds)
+{
+    {
+        std::ofstream output(m_path);
+        output << R"({"schema":1,"hedges":[
+            {"id":"17653462","kind":"position","symbol":"XAUUSD","volume":0.03,"order_id":"","exchange_position_id":"17653462","engine_position_id":"XAUUSD_Sell_sync","status":"orphaned","note":"","created_at_ms":1},
+            {"id":"17653463","kind":"position","symbol":"XAUUSD","volume":0.01,"order_id":"","exchange_position_id":"17653463","engine_position_id":"XAUUSD_Buy_1","status":"bound","note":"","created_at_ms":2}
+        ]})";
+    }
+
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    const auto listed = registry.list();
+    ASSERT_EQ(2, listed["hedges"].size());
+    for (const auto &entry : listed["hedges"])
+    {
+        EXPECT_TRUE(entry["engine_position_id"].get<std::string>().empty());
+    }
+    // The cleaned state is written back so the next run does not reload the
+    // stale ids.
+    std::ifstream input(m_path);
+    const auto persisted = nlohmann::json::parse(input);
+    for (const auto &entry : persisted["hedges"])
+    {
+        EXPECT_TRUE(entry["engine_position_id"].get<std::string>().empty());
+    }
+}
+
+TEST_F(ManualHedgeRegistryTest, MarkOrphanedMatchesOpeningTicket)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    // An order-kind entry binds to the opening ticket first; a fill-created
+    // position still carrying that ticket as its exchange id must also mark
+    // the entry orphaned.
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "order_id", "72000000000000005" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("72000000000000005",
+                                            "XAUUSD_Buy_1"));
+    EXPECT_TRUE(registry.markOrphaned("72000000000000005"));
+    const auto entry = registry.find("72000000000000005");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("orphaned", entry->status);
+    EXPECT_TRUE(entry->engine_position_id.empty());
+}
+
+TEST_F(ManualHedgeRegistryTest, MarkOrphanedTicketDoesNotOrphanLiveVenueBinding)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "order_id", "72000000000000005" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("72000000000000005",
+                                            "XAUUSD_Buy_1"));
+    // Bind the venue record id P while the entry keeps ticket T in order_id
+    // (the normal history-resolved state).
+    ASSERT_TRUE(registry.retargetExchangePosition("72000000000000005",
+                                                  "17653490"));
+    ASSERT_TRUE(registry.bindEnginePosition("17653490", "XAUUSD_Buy_sync"));
+
+    // Pruning a stale fill twin that carried ticket T must NOT orphan the
+    // registration now bound to the live venue id P.
+    EXPECT_FALSE(registry.markOrphaned("72000000000000005"));
+    auto entry = registry.find("17653490");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("XAUUSD_Buy_sync", entry->engine_position_id);
+
+    // Losing the venue row itself does orphan it and clears the engine id.
+    EXPECT_TRUE(registry.markOrphaned("17653490"));
+    entry = registry.find("17653490");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("orphaned", entry->status);
+    EXPECT_TRUE(entry->engine_position_id.empty());
+}
+
+TEST_F(ManualHedgeRegistryTest, BoundTicketOnlyEntryResolvesThroughHistory)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "order_id", "72000000000000007" },
+          { "volume", 0.02 },
+          { "side", "buy" } })));
+    // Bound to the fill-created twin by its opening ticket: no venue record
+    // id yet, so the entry must stay "unresolved" and keep retrying history.
+    ASSERT_TRUE(registry.bindEnginePosition("72000000000000007",
+                                            "XAUUSD_Buy_1"));
+    const VenuePositionRow row{ "17653495", "XAUUSD", "buy", 0.02,
+                                1'797'200'200'000LL };
+    // The narrow registry matcher stays pending-only; the engine's row loop
+    // decides whether a bound ticket-only entry can claim a row via twin/time.
+    EXPECT_FALSE(registry.matchesPendingOrder(row));
+
+    constexpr std::int64_t kTicket = 72'000'000'000'000'007LL;
+    constexpr std::int64_t kSetup = 1'797'200'000LL;
+    nlohmann::json history;
+    history["data"]["list"] = nlohmann::json::array({
+        nlohmann::json{
+            { "order_id", kTicket },
+            { "state", 4 },
+            { "order_opt_type", 1 },
+            { "symbol", "XAUUSD" },
+            { "side", 2 },
+            { "volume", 0.02 },
+            { "time_setup", kSetup },
+        },
+    });
+    EXPECT_EQ(1, registry.bindPending(
+        { VenuePositionRow{ "17653495", "XAUUSD", "buy", 0.02,
+                            (kSetup + 20) * 1000LL } },
+        history));
+
+    const auto entry = registry.find("17653495");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("17653495", entry->exchange_position_id);
+    EXPECT_EQ(std::to_string(kTicket), entry->order_id);
+    EXPECT_TRUE(entry->engine_position_id.empty());
+    EXPECT_FALSE(registry.matchesPendingOrder(row));
+}
+
+TEST_F(ManualHedgeRegistryTest, OrphanedOrderTicketRetriesHistoryAndRebinds)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "order_id", "72000000000000009" },
+          { "volume", 0.02 },
+          { "side", "buy" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("72000000000000009",
+                                            "XAUUSD_Buy_1"));
+    ASSERT_TRUE(registry.markOrphaned("72000000000000009"));
+    ASSERT_TRUE(registry.list()["hedges"][0]["status"] == "orphaned");
+
+    constexpr std::int64_t kTicket = 72'000'000'000'000'009LL;
+    constexpr std::int64_t kSetup = 1'797'200'000LL;
+    nlohmann::json history;
+    history["data"]["list"] = nlohmann::json::array({
+        nlohmann::json{
+            { "order_id", kTicket },
+            { "state", 4 },
+            { "order_opt_type", 1 },
+            { "symbol", "XAUUSD" },
+            { "side", 2 },
+            { "volume", 0.02 },
+            { "time_setup", kSetup },
+        },
+    });
+    EXPECT_EQ(1, registry.bindPending(
+        { VenuePositionRow{ "17653497", "XAUUSD", "buy", 0.02,
+                            (kSetup + 20) * 1000LL } },
+        history));
+    const auto entry = registry.find("17653497");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("17653497", entry->exchange_position_id);
+    EXPECT_EQ(std::to_string(kTicket), entry->order_id);
+    EXPECT_TRUE(entry->engine_position_id.empty());
+}
+
+TEST_F(ManualHedgeRegistryTest, OrphanedPositionTicketRetriesHistoryAndRebinds)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "position_id", "72000000000000010" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("72000000000000010",
+                                            "XAUUSD_Buy_1"));
+    ASSERT_TRUE(registry.markOrphaned("72000000000000010"));
+
+    constexpr std::int64_t kTicket = 72'000'000'000'000'010LL;
+    constexpr std::int64_t kSetup = 1'797'200'000LL;
+    nlohmann::json history;
+    history["data"]["list"] = nlohmann::json::array({
+        nlohmann::json{
+            { "order_id", kTicket },
+            { "state", 4 },
+            { "order_opt_type", 1 },
+            { "symbol", "XAUUSD" },
+            { "side", 2 },
+            { "volume", 0.02 },
+            { "time_setup", kSetup },
+        },
+    });
+    EXPECT_EQ(1, registry.bindPending(
+        { VenuePositionRow{ "17653498", "XAUUSD", "buy", 0.02,
+                            (kSetup + 20) * 1000LL } },
+        history));
+    const auto entry = registry.find("17653498");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("17653498", entry->exchange_position_id);
+    EXPECT_EQ("72000000000000010", entry->order_id);
+    EXPECT_TRUE(entry->engine_position_id.empty());
+}
+
+TEST_F(ManualHedgeRegistryTest, TakeRemovesAndReturnsTheEntry)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "position_id", "17653462" } })));
+    const auto taken = registry.take("17653462");
+    ASSERT_TRUE(taken.has_value());
+    EXPECT_EQ("17653462", taken->exchange_position_id);
+    EXPECT_TRUE(registry.empty());
+    EXPECT_FALSE(registry.take("17653462").has_value());
+}
+
+TEST_F(ManualHedgeRegistryTest, PositionKindTicketEntryResolvesThroughHistory)
+{
+    ManualHedgeRegistry registry(m_path);
+    ASSERT_TRUE(registry.load());
+    // Added by engine-local id while the fill twin still carried the opening
+    // ticket as its exchange id: the entry is position-kind with the ticket
+    // in exchange_position_id and no order_id yet.
+    ASSERT_TRUE(pulse::ok(registry.add(
+        { { "position_id", "72000000000000008" } })));
+    ASSERT_TRUE(registry.bindEnginePosition("72000000000000008",
+                                            "XAUUSD_Buy_1"));
+
+    constexpr std::int64_t kTicket = 72'000'000'000'000'008LL;
+    constexpr std::int64_t kSetup = 1'797'200'000LL;
+    nlohmann::json history;
+    history["data"]["list"] = nlohmann::json::array({
+        nlohmann::json{
+            { "order_id", kTicket },
+            { "state", 4 },
+            { "order_opt_type", 1 },
+            { "symbol", "XAUUSD" },
+            { "side", 2 },
+            { "volume", 0.02 },
+            { "time_setup", kSetup },
+        },
+    });
+    EXPECT_EQ(1, registry.bindPending(
+        { VenuePositionRow{ "17653496", "XAUUSD", "buy", 0.02,
+                            (kSetup + 15) * 1000LL } },
+        history));
+
+    const auto entry = registry.find("17653496");
+    ASSERT_TRUE(entry.has_value());
+    EXPECT_EQ("bound", entry->status);
+    EXPECT_EQ("17653496", entry->exchange_position_id);
+    // The ticket is preserved for the sync adoption exact-match.
+    EXPECT_EQ("72000000000000008", entry->order_id);
+    EXPECT_TRUE(entry->engine_position_id.empty());
+    EXPECT_TRUE(registry.isHedgeExchangeId("72000000000000008"));
 }
 
 TEST_F(ManualHedgeRegistryTest, PendingOrderMatchesVenueRowsForAdoptionGuard)

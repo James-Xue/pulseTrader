@@ -356,10 +356,12 @@ nlohmann::json McpServer::toolDefinitions()
         {});
 
     add("remove_hedge_order",
-        "Remove a recorded manual hedge by any of its ids. The position, if "
-        "still open, returns to normal engine custody.",
+        "Remove a recorded manual hedge by its durable order/venue id (or "
+        "the process-local engine id while the entry is bound). The position, "
+        "if still open, returns to normal engine custody.",
         nlohmann::json{
-            { "id", stringParam("id", "Recorded order/position/engine id") },
+            { "id", stringParam("id", "Recorded order/venue id, or a bound "
+                                      "engine position id") },
         },
         { "id" });
 

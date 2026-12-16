@@ -18,6 +18,13 @@
 // is in-memory only and is re-applied by each position sync, so the registry
 // — not the tag — is the restart-stable source of truth.
 //
+// Identity: only the venue ids (exchange_position_id / order_id) are durable
+// across restarts. engine_position_id is process-local — venue imports reuse
+// the generic `<symbol>_<side>_sync` name and the generated `_N` counter
+// restarts at 1 every process — so it is cleared at load and on orphan, and
+// an engine-id match is accepted only for a BOUND entry whose venue id still
+// matches the position being tested.
+//
 // Thread safety: every public method takes the internal mutex. The registry
 // is read from control-session threads (add/list/remove), the main-loop sync
 // and the exit supervisors.
@@ -36,6 +43,12 @@
 namespace pulse::control
 {
 
+/// Numeric-aware comparison for Gate ids (leading zeros / whitespace are
+/// tolerated; ids above 2^53 never travel through double). Shared with the
+/// control plane so registry matching and position un-tagging agree.
+[[nodiscard]] bool sameHedgeId(const std::string &left,
+                               const std::string &right);
+
 /// One operator-recorded manual hedge.
 struct ManualHedgeOrder
 {
@@ -53,7 +66,8 @@ struct ManualHedgeOrder
     std::string order_id;
     /// Venue position-record id once known.
     std::string exchange_position_id;
-    /// Engine-local position id while the hedge is in the book.
+    /// Engine-local position id while the hedge is in the book. Process-local:
+    /// cleared at load and on orphan; never used as durable identity.
     std::string engine_position_id;
     /// "pending" (not matched yet), "bound" (matched to a venue position), or
     /// "orphaned" (the venue row vanished; the registration is kept so a
@@ -85,7 +99,8 @@ class ManualHedgeRegistry
     /// Load the file. A missing file is an empty registry (true). A corrupt
     /// or wrong-schema file logs an error, leaves the registry empty and
     /// returns false: failing closed here would be worse (no hedge is ever
-    /// protected by a guessed record).
+    /// protected by a guessed record). Persisted engine-local ids are stale
+    /// by definition and are cleared (and written back) during load.
     bool load();
 
     /// Serialize to disk atomically (tmp + rename). Returns false on I/O
@@ -96,13 +111,23 @@ class ManualHedgeRegistry
     ///   id / order_id / position_id — one is required
     ///   kind ("order" | "position") — optional; inferred from which id is set
     ///   symbol (default XAUUSD), side, volume, note
-    /// Re-adding an id already present is idempotent and returns the existing
-    /// entry. Returns the entry as JSON.
+    /// engine_position_id is NOT accepted from params: it is process-local
+    /// and assigned only by bindEnginePosition() after the engine resolves a
+    /// live position. Re-adding an id already present is idempotent and
+    /// returns the existing entry. Returns the entry as JSON.
     [[nodiscard]] Result<nlohmann::json> add(const nlohmann::json &params);
 
-    /// Remove a hedge by any of its identities (raw id, order id, venue
-    /// record id, engine position id). Returns true when an entry was erased.
+    /// Remove a hedge by a durable identity (raw id, order id, venue record
+    /// id) or the process-local engine position id of a currently BOUND
+    /// entry. Returns true when an entry was erased.
     bool remove(const std::string &id);
+
+    /// Atomically erase an entry by any identity and return the entry that
+    /// was actually removed (nullopt when absent or when the save failed).
+    /// The control plane uses this so its un-tag step cannot operate on a
+    /// pre-merge/pre-removal snapshot.
+    [[nodiscard]] std::optional<ManualHedgeOrder>
+    take(const std::string &id);
 
     /// `{"schema":1,"hedges":[...]}` for the control plane / Qt card.
     [[nodiscard]] nlohmann::json list() const;
@@ -110,8 +135,13 @@ class ManualHedgeRegistry
     /// True when the venue position-record id belongs to a registered hedge.
     [[nodiscard]] bool isHedgeExchangeId(const std::string &exchange_id) const;
 
-    /// True when the engine-local position id belongs to a registered hedge.
-    [[nodiscard]] bool isHedgeEnginePositionId(const std::string &id) const;
+    /// True when `id` is the engine-local position id of a BOUND entry whose
+    /// venue identity also matches `exchange_position_id` (record id or
+    /// opening ticket). Engine-local ids are not durable across restarts and
+    /// `<symbol>_<side>_sync` is reused in a process, so an engine-id-only
+    /// match must never tag an unrelated position as a hedge.
+    [[nodiscard]] bool isHedgeEnginePositionId(
+        const std::string &id, const std::string &exchange_position_id) const;
 
     /// True when a venue row matches a PENDING order-kind declaration by
     /// symbol/side/volume (volume 0 = wildcard). Such a row must not be
@@ -119,9 +149,11 @@ class ManualHedgeRegistry
     /// could fuse a strategy fill with the operator's hedge.
     [[nodiscard]] bool matchesPendingOrder(const VenuePositionRow &row) const;
 
-    /// Bind pending entries against the current venue book and order history.
-    /// `history` is the raw GET /tradfi/orders/history reply (may be empty).
-    /// Returns the number of entries newly bound.
+    /// Bind unresolved entries against the current venue book and order
+    /// history. `history` is the raw GET /tradfi/orders/history reply (may be
+    /// empty). This covers pending entries, ticket-only bound entries whose
+    /// venue record id is still unknown, and orphaned ticket-keyed entries
+    /// retrying after a history outage. Returns the number newly bound.
     int bindPending(const std::vector<VenuePositionRow> &rows,
                     const nlohmann::json &history);
 
@@ -131,28 +163,26 @@ class ManualHedgeRegistry
     bool bindEnginePosition(const std::string &exchange_position_id,
                             const std::string &engine_position_id);
 
-    /// The entry recorded against one engine-local position id, if any.
-    [[nodiscard]] std::optional<ManualHedgeOrder>
-    findByEnginePositionId(const std::string &engine_position_id) const;
-
-    /// Rewrite the venue record id of the entry owning `engine_position_id`
-    /// (or, when the engine id is empty, of every entry still pointing at
-    /// `exchange_position_id`). Used when the CFD sync adopts a fill-created
-    /// position from its opening ticket into the venue position-record id.
-    bool retargetExchangePosition(const std::string &engine_position_id,
-                                  const std::string &exchange_position_id,
+    /// Rewrite the venue record id of an entry still pointing at
+    /// `exchange_position_id` (record id or opening ticket). Used when the
+    /// CFD sync adopts a fill-created position from its opening ticket into
+    /// the venue position-record id. Matching is venue-id only: an empty old
+    /// id is rejected, because engine-local ids are stale/recycled and must
+    /// never retarget a registration onto an unrelated position.
+    bool retargetExchangePosition(const std::string &exchange_position_id,
                                   const std::string &new_exchange_position_id);
 
     /// The venue row vanished from a snapshot: keep the registration (so a
-    /// reappearing row is re-tagged) but mark it orphaned for the operator.
+    /// reappearing row is re-tagged by its venue id) but mark it orphaned for
+    /// the operator and clear the process-local engine id.
     bool markOrphaned(const std::string &exchange_position_id);
 
     /// The entry bound to a venue position id, if any.
     [[nodiscard]] std::optional<ManualHedgeOrder>
     findByExchangeId(const std::string &exchange_position_id) const;
 
-    /// The entry matching any of its identities (raw / order / venue /
-    /// engine id), if any.
+    /// The entry matching any of its identities (raw / order / venue id or,
+    /// for a bound entry, the process-local engine id), if any.
     [[nodiscard]] std::optional<ManualHedgeOrder>
     find(const std::string &id) const;
 

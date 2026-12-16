@@ -3742,21 +3742,62 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
         }
     }
 
-    // Bind pending hedge entries before importing: a position-kind entry
-    // matches by venue record id; an order-kind entry is matched through the
-    // order history (the inverse of resolveCfdOpeningTicket).
+    // Bind unresolved hedge entries before importing: a position-kind entry
+    // matches by venue record id; a ticket-only entry (order-kind, or a
+    // position-kind entry whose exchange id is an opening ticket) is matched
+    // through the order history (the inverse of resolveCfdOpeningTicket).
     if (m_manualHedges)
     {
+        const auto venue_row_present = [&](const std::string &exchange_id)
+        {
+            return !exchange_id.empty()
+                && std::ranges::any_of(
+                    rows,
+                    [&](const CfdSyncRow &row)
+                    { return sameHedgeId(row.exchange_id, exchange_id); });
+        };
+
         bool has_pending = false;
         std::set<std::string> history_symbols;
         for (const auto &entry : m_manualHedges->snapshot())
         {
-            if ("bound" == entry.status)
+            // Unresolved entries still need the binder:
+            //  * any pending or orphaned entry (row match and/or history —
+            //    orphaned ticket-keyed entries keep retrying so a transient
+            //    history outage cannot strand them permanently);
+            //  * a bound order-kind entry with no venue record id yet
+            //    (ticket-only, e.g. bound to a fill twin before adoption);
+            //  * a bound position-kind entry with no order_id whose exchange
+            //    id is absent from this snapshot — it may be a fill twin
+            //    still carrying the OPENING TICKET, resolvable through order
+            //    history. A real venue record id simply matches no order and
+            //    is a harmless no-op.
+            bool unresolved = false;
+            if ("pending" == entry.status || "orphaned" == entry.status)
+            {
+                unresolved = true;
+            }
+            else if ("bound" == entry.status)
+            {
+                if ("order" == entry.kind)
+                {
+                    unresolved = entry.exchange_position_id.empty();
+                }
+                else if (entry.order_id.empty())
+                {
+                    unresolved = !venue_row_present(entry.exchange_position_id);
+                }
+            }
+            if (!unresolved)
             {
                 continue;
             }
             has_pending = true;
-            if ("order" == entry.kind && !entry.order_id.empty())
+            const bool history_ticket =
+                ("order" == entry.kind && !entry.order_id.empty())
+                || ("position" == entry.kind && entry.order_id.empty()
+                    && !entry.exchange_position_id.empty());
+            if (history_ticket)
             {
                 history_symbols.insert(entry.symbol.empty() ? "XAUUSD"
                                                             : entry.symbol);
@@ -3778,8 +3819,11 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
             }
 
             // Exact position-id bindings need no REST call.
-            (void)m_manualHedges->bindPending(venue_rows,
-                                              nlohmann::json::object());
+            {
+                std::lock_guard<std::mutex> hedge_lock(m_hedgeMutex);
+                (void)m_manualHedges->bindPending(
+                    venue_rows, nlohmann::json::object());
+            }
 
             for (const auto &symbol : history_symbols)
             {
@@ -3793,6 +3837,9 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
                         history = value(result);
                     }
                 }
+                // Registry mutation is serialized with add/remove/relabel so
+                // a remove cannot un-tag from a pre-merge snapshot.
+                std::lock_guard<std::mutex> hedge_lock(m_hedgeMutex);
                 (void)m_manualHedges->bindPending(venue_rows, history);
             }
         }
@@ -3800,6 +3847,11 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
 
     for (const auto &row : rows)
     {
+        // Hold the hedge lock across the hedge decision, adoption, registry
+        // retarget and import so a concurrent remove_hedge_order cannot slip
+        // between deciding this row is a hedge and writing origin="hedge".
+        std::lock_guard<std::mutex> hedge_lock(m_hedgeMutex);
+
         const std::string &symbol = row.symbol;
         const bool is_long = row.is_long;
         const double volume = row.volume;
@@ -3811,18 +3863,126 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
 
         const bool is_hedge = m_manualHedges
             && m_manualHedges->isHedgeExchangeId(exchange_id);
+        const Side fill_side = is_long ? Side::Buy : Side::Sell;
+        const auto book = m_positionMgr.getAllPositions();
+
+        const auto open_time_ms = std::chrono::duration_cast<
+            std::chrono::milliseconds>(open_time.time_since_epoch())
+                                      .count();
+
+        // An unresolved ticket-only hedge declaration may be about to claim
+        // THIS row. Without a mapping we only know its local fill twin (or,
+        // after a restart, its explicit side/volume). Block generic adoption
+        // only when the row really matches that twin's identity and open
+        // time; wildcard symbol/side/volume matching would otherwise block
+        // unrelated strategy fills and strand them.
+        const bool unresolved_ticket_hedge = !is_hedge && m_manualHedges
+            && [&]()
+            {
+                for (const auto &entry : m_manualHedges->snapshot())
+                {
+                    const bool order_ticket =
+                        "bound" == entry.status && "order" == entry.kind
+                        && entry.exchange_position_id.empty()
+                        && !entry.order_id.empty();
+                    const bool position_ticket =
+                        ("bound" == entry.status
+                         || "pending" == entry.status
+                         || "orphaned" == entry.status)
+                        && "position" == entry.kind
+                        && entry.order_id.empty()
+                        && !entry.exchange_position_id.empty();
+                    if (!order_ticket && !position_ticket)
+                    {
+                        continue;
+                    }
+                    if (position_ticket
+                        && std::ranges::any_of(
+                            rows,
+                            [&](const CfdSyncRow &venue)
+                            {
+                                return sameHedgeId(
+                                    venue.exchange_id,
+                                    entry.exchange_position_id);
+                            }))
+                    {
+                        // The exchange id names a venue row in this snapshot:
+                        // the entry is resolved by venue identity, not a
+                        // ticket pending resolution.
+                        continue;
+                    }
+                    const auto twin = std::ranges::find_if(
+                        book,
+                        [&](const auto &pos)
+                        {
+                            if (MarketType::Cfd != pos.market_type)
+                            {
+                                return false;
+                            }
+                            if (order_ticket)
+                            {
+                                return !entry.engine_position_id.empty()
+                                    && pos.position_id
+                                           == entry.engine_position_id;
+                            }
+                            return sameHedgeId(pos.exchange_position_id,
+                                               entry.exchange_position_id);
+                        });
+                    if (twin != book.end())
+                    {
+                        if (twin->symbol != symbol
+                            || twin->side != fill_side
+                            || std::abs(twin->quantity - volume) > 1e-9)
+                        {
+                            continue;
+                        }
+                        const auto twin_ms = std::chrono::duration_cast<
+                            std::chrono::milliseconds>(
+                                twin->open_time.time_since_epoch())
+                            .count();
+                        // The venue row and its local fill twin describe one
+                        // position; fill timestamps are poll time (a few
+                        // seconds off venue time_create), so keep this tight.
+                        if (std::llabs(open_time_ms - twin_ms) > 30'000)
+                        {
+                            continue;
+                        }
+                        return true;
+                    }
+                    // No local twin (e.g. after a restart): only a
+                    // declaration naming both side and volume can be tied to
+                    // a particular row. Wildcards must not block adoption of
+                    // unrelated strategy fills.
+                    if (entry.side.empty() || entry.volume <= 0.0)
+                    {
+                        continue;
+                    }
+                    if (!entry.symbol.empty() && entry.symbol != symbol)
+                    {
+                        continue;
+                    }
+                    if (entry.side != (is_long ? "buy" : "sell"))
+                    {
+                        continue;
+                    }
+                    if (std::abs(entry.volume - volume) > 1e-9)
+                    {
+                        continue;
+                    }
+                    return true;
+                }
+                return false;
+            }();
 
         // A pending order-ticket declaration that has not resolved yet may be
         // this very row. The symbol/side/volume adoption heuristic must not
         // fuse it into an existing engine position while the ticket is still
         // unresolved; the bind retries on every sync.
-        const auto open_time_ms = std::chrono::duration_cast<
-            std::chrono::milliseconds>(open_time.time_since_epoch())
-                                      .count();
         const bool pending_hedge = !is_hedge && m_manualHedges
-            && m_manualHedges->matchesPendingOrder(VenuePositionRow{
-                exchange_id, symbol, is_long ? "buy" : "sell", volume,
-                open_time_ms });
+            && (m_manualHedges->matchesPendingOrder(VenuePositionRow{
+                    exchange_id, symbol, is_long ? "buy" : "sell", volume,
+                    open_time_ms })
+                || unresolved_ticket_hedge);
 
         const auto hedge_entry =
             (is_hedge && m_manualHedges)
@@ -3842,14 +4002,12 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
         // identified exactly by the registry's engine id or opening ticket.
         // The symbol/side/volume heuristic alone must never touch a hedge: it
         // could otherwise fuse a strategy position with the operator's leg.
-        const Side fill_side = is_long ? Side::Buy : Side::Sell;
-        const auto book = m_positionMgr.getAllPositions();
         const bool already_linked = std::ranges::any_of(
             book,
             [&](const auto &pos)
             {
                 return MarketType::Cfd == pos.market_type
-                    && exchange_id == pos.exchange_position_id;
+                    && sameHedgeId(exchange_id, pos.exchange_position_id);
             });
         const bool allow_adoption = !already_linked
             && ((!is_hedge && !pending_hedge)
@@ -3878,18 +4036,40 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
                          && pos.position_id
                                 == hedge_entry->engine_position_id)
                         || (!hedge_entry->order_id.empty()
-                            && pos.exchange_position_id
-                                == hedge_entry->order_id);
+                            && sameHedgeId(pos.exchange_position_id,
+                                           hedge_entry->order_id));
                     if (!exact)
+                    {
+                        continue;
+                    }
+                }
+                else if (m_manualHedges)
+                {
+                    // The symbol/side/volume heuristic must never adopt a
+                    // hedge-owned local position. A venue row is recognised
+                    // as a hedge only after bindPending above resolves the
+                    // registry's venue id; until then the row is either
+                    // unrecognised or blocked by matchesPendingOrder().
+                    const bool hedge_candidate =
+                        "hedge" == pos.origin
+                        || m_manualHedges->isHedgeExchangeId(
+                            pos.exchange_position_id)
+                        || m_manualHedges->isHedgeEnginePositionId(
+                            pos.position_id, pos.exchange_position_id);
+                    if (hedge_candidate)
                     {
                         continue;
                     }
                 }
                 // Already tied to another live venue position.
                 if (!pos.exchange_position_id.empty()
-                    && std::ranges::find(live_exchange_ids,
-                                         pos.exchange_position_id)
-                           != live_exchange_ids.end())
+                    && std::ranges::any_of(
+                        live_exchange_ids,
+                        [&](const std::string &live_id)
+                        {
+                            return sameHedgeId(live_id,
+                                               pos.exchange_position_id);
+                        }))
                 {
                     continue;
                 }
@@ -3914,14 +4094,15 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
                                                     exchange_id);
                 // The adopted twin may have carried the hedge's opening
                 // ticket; rekey the registry entry to the venue record id
-                // now so a restart still recognises the position.
-                if (m_manualHedges
+                // now so a restart still recognises the position. Only a
+                // recognised hedge row may retarget a registration.
+                if (is_hedge && m_manualHedges
                     && !candidate_old_exchange_id.empty()
                     && m_manualHedges->isHedgeExchangeId(
                         candidate_old_exchange_id))
                 {
                     (void)m_manualHedges->retargetExchangePosition(
-                        candidate, candidate_old_exchange_id, exchange_id);
+                        candidate_old_exchange_id, exchange_id);
                 }
                 PULSE_LOG_INFO(
                     "app",
@@ -4010,6 +4191,14 @@ int EngineServices::pruneGhostPositions(
         // a new order with a new id.
         if ("hedge" == pos.origin)
         {
+            std::lock_guard<std::mutex> hedge_lock(m_hedgeMutex);
+            // Re-read under the hedge lock: a concurrent remove_hedge_order
+            // may have returned this row to manual custody after the snapshot.
+            const auto fresh = m_positionMgr.getPosition(pos.position_id);
+            if (!fresh.has_value() || "hedge" != fresh->origin)
+            {
+                continue;
+            }
             if (m_positionMgr.removePosition(pos.position_id))
             {
                 // Keep the REGISTRATION: a single snapshot that omits the row
@@ -5014,6 +5203,7 @@ void EngineServices::relabelHedgePositions()
     {
         return;
     }
+    std::lock_guard<std::mutex> hedge_lock(m_hedgeMutex);
 
     for (const auto &pos : m_positionMgr.getAllPositions())
     {
@@ -5021,38 +5211,30 @@ void EngineServices::relabelHedgePositions()
         {
             continue;
         }
+        // Match by durable venue identity (venue record id or opening-order
+        // ticket). Engine-local ids are not identity: a venue import is named
+        // `<symbol>_<side>_sync` and that slot is reused, so an engine id is
+        // accepted only when the registry entry is still BOUND and its venue
+        // identity agrees with this position (isHedgeEnginePositionId checks
+        // both). An orphaned registration such as `XAUUSD_Sell_sync` must
+        // never re-tag a restored or external position as a hedge.
         const bool by_exchange =
             m_manualHedges->isHedgeExchangeId(pos.exchange_position_id);
-        const bool by_engine =
-            m_manualHedges->isHedgeEnginePositionId(pos.position_id);
+        const bool by_engine = m_manualHedges->isHedgeEnginePositionId(
+            pos.position_id, pos.exchange_position_id);
         if (!by_exchange && !by_engine)
         {
             continue;
-        }
-
-        // Keep the registry's venue id aligned with the book. A fill-created
-        // position carries the OPENING ORDER ticket until the sync adopts it
-        // into the venue position-record id; if the entry kept the ticket, a
-        // restart would re-import the hedge as "manual".
-        if (!pos.exchange_position_id.empty())
-        {
-            const auto entry =
-                m_manualHedges->findByEnginePositionId(pos.position_id);
-            if (entry.has_value()
-                && (entry->order_id.empty()
-                    || pos.exchange_position_id != entry->order_id)
-                && entry->exchange_position_id != pos.exchange_position_id)
-            {
-                (void)m_manualHedges->retargetExchangePosition(
-                    pos.position_id, entry->exchange_position_id,
-                    pos.exchange_position_id);
-            }
         }
 
         if ("hedge" != pos.origin)
         {
             m_positionMgr.setOrigin(pos.position_id, "hedge");
         }
+        // Record the process-local engine id on the matching entry. The
+        // venue id stays the durable key; adoption from a fill-created
+        // opening ticket to the venue position-record id is retargeted by
+        // syncCfdPositionsFromExchange itself.
         (void)m_manualHedges->bindEnginePosition(
             pos.exchange_position_id, pos.position_id);
     }
@@ -5077,7 +5259,13 @@ Result<nlohmann::json> EngineServices::addHedgeOrder(
     // number shown by the client's position row) or an opening-order ticket
     // (the number shown by the Gate app's order history). Resolve it against
     // the live book first; anything unmatched stays an order ticket.
+    //
+    // engine_position_id is process-local and assigned below ONLY after the
+    // id resolves to a live position. Never accept a caller-supplied value:
+    // it would flow into the sync adoption exact-match and could fuse an
+    // unrelated position into a hedge.
     nlohmann::json normalized = params;
+    normalized.erase("engine_position_id");
     if (normalized.value("order_id", std::string{}).empty()
         && normalized.value("position_id", std::string{}).empty())
     {
@@ -5142,8 +5330,20 @@ Result<nlohmann::json> EngineServices::addHedgeOrder(
     {
         // Same engine-local id resolution for callers that name position_id
         // explicitly (MCP/REPL) instead of the bare id.
-        const std::string requested =
-            normalized.value("position_id", std::string{});
+        std::string requested = normalized.value("position_id", std::string{});
+        const auto first = requested.find_first_not_of(" \t\r\n");
+        const auto last = requested.find_last_not_of(" \t\r\n");
+        requested = (std::string::npos == first)
+                        ? std::string{}
+                        : requested.substr(first, last - first + 1);
+        if (requested.empty())
+        {
+            return PulseError{ ErrorCode::ControlInvalidRequest,
+                               "add_hedge_order: position_id is empty" };
+        }
+        normalized["position_id"] = requested;
+
+        bool matched = false;
         for (const auto &pos : m_positionMgr.getAllPositions())
         {
             if (MarketType::Cfd == pos.market_type
@@ -5159,12 +5359,31 @@ Result<nlohmann::json> EngineServices::addHedgeOrder(
                 }
                 normalized["position_id"] = pos.exchange_position_id;
                 normalized["engine_position_id"] = pos.position_id;
+                matched = true;
                 break;
             }
         }
+        // An unmatched engine-local id can never resolve as a venue record
+        // id; refuse it instead of persisting it as a permanently pending
+        // exchange_position_id (same rule as the bare-id path).
+        if (!matched
+            && std::any_of(requested.begin(), requested.end(),
+                           [](unsigned char c)
+                           { return 0 == std::isdigit(c); }))
+        {
+            return PulseError{
+                ErrorCode::ControlInvalidRequest,
+                "add_hedge_order: no open CFD position matches '" + requested
+                    + "'; wait for the position sync or use the venue/"
+                      "opening-ticket id" };
+        }
     }
 
-    auto added = m_manualHedges->add(normalized);
+    Result<nlohmann::json> added = [&]()
+    {
+        std::lock_guard<std::mutex> hedge_lock(m_hedgeMutex);
+        return m_manualHedges->add(normalized);
+    }();
     if (!ok(added))
     {
         return error(added);
@@ -5240,8 +5459,44 @@ Result<nlohmann::json> EngineServices::removeHedgeOrder(
                            "remove_hedge_order: an id is required" };
     }
 
-    const auto target = m_manualHedges->find(id);
-    if (!m_manualHedges->remove(id))
+    std::lock_guard<std::mutex> hedge_lock(m_hedgeMutex);
+    const auto live_positions = m_positionMgr.getAllPositions();
+
+    // A recycled engine-local id may still sit on a stale bound entry. When
+    // the caller names an engine id that belongs to a live position, prefer
+    // the entry bound to that position's current venue id over vector order.
+    std::string remove_id = id;
+    const auto live_pos = std::ranges::find_if(
+        live_positions,
+        [&](const auto &pos)
+        {
+            return MarketType::Cfd == pos.market_type
+                && pos.position_id == id;
+        });
+    if (live_pos != live_positions.end())
+    {
+        for (const auto &entry : m_manualHedges->snapshot())
+        {
+            if (entry.engine_position_id != id)
+            {
+                continue;
+            }
+            if (sameHedgeId(entry.exchange_position_id,
+                            live_pos->exchange_position_id)
+                || sameHedgeId(entry.order_id,
+                               live_pos->exchange_position_id))
+            {
+                remove_id = entry.id;
+                break;
+            }
+        }
+    }
+
+    // take() erases and returns the entry atomically, so the un-tag step
+    // below always describes the registration actually removed (never a
+    // pre-merge snapshot).
+    const auto target = m_manualHedges->take(remove_id);
+    if (!target.has_value())
     {
         return PulseError{
             ErrorCode::ControlInvalidRequest,
@@ -5255,22 +5510,42 @@ Result<nlohmann::json> EngineServices::removeHedgeOrder(
     // operator may have recorded the same hedge twice, by ticket and by
     // position id). Otherwise removing one would silently disarm a remaining
     // registration until the next sync re-tagged it.
-    if (target.has_value())
+    //
+    // Identity is compared with the same numeric-aware rule as the registry
+    // (leading zeros / whitespace tolerated). The engine-local id is only a
+    // fallback for the ticket -> venue-record adoption window, and only when
+    // no remaining registration protects the position's current venue id.
+    const bool still_registered =
+        (!target->exchange_position_id.empty()
+         && m_manualHedges->isHedgeExchangeId(
+             target->exchange_position_id))
+        || (!target->order_id.empty()
+            && m_manualHedges->isHedgeExchangeId(target->order_id));
+    if (!still_registered)
     {
-        const bool still_registered =
-            (!target->exchange_position_id.empty()
-             && m_manualHedges->isHedgeExchangeId(
-                 target->exchange_position_id))
-            || (!target->engine_position_id.empty()
-                && m_manualHedges->isHedgeEnginePositionId(
-                    target->engine_position_id));
-        if (!still_registered && !target->engine_position_id.empty())
+        for (const auto &pos : live_positions)
         {
-            if (const auto pos =
-                    m_positionMgr.getPosition(target->engine_position_id);
-                pos.has_value() && "hedge" == pos->origin)
+            if (MarketType::Cfd != pos.market_type
+                || "hedge" != pos.origin)
             {
-                m_positionMgr.setOrigin(pos->position_id, "manual");
+                continue;
+            }
+            const bool same_venue =
+                !pos.exchange_position_id.empty()
+                && ((!target->exchange_position_id.empty()
+                     && sameHedgeId(pos.exchange_position_id,
+                                    target->exchange_position_id))
+                    || (!target->order_id.empty()
+                        && sameHedgeId(pos.exchange_position_id,
+                                       target->order_id)));
+            const bool same_engine =
+                !target->engine_position_id.empty()
+                && pos.position_id == target->engine_position_id
+                && !m_manualHedges->isHedgeExchangeId(
+                    pos.exchange_position_id);
+            if (same_venue || same_engine)
+            {
+                m_positionMgr.setOrigin(pos.position_id, "manual");
             }
         }
     }

@@ -144,6 +144,11 @@ const nlohmann::json *historyList(const nlohmann::json &history)
 
 } // namespace
 
+bool sameHedgeId(const std::string &left, const std::string &right)
+{
+    return sameId(left, right);
+}
+
 ManualHedgeRegistry::ManualHedgeRegistry(std::filesystem::path path)
     : m_path{ std::move(path) }
 {
@@ -182,6 +187,7 @@ bool ManualHedgeRegistry::load()
     // nlohmann's value<T>() throws when a key exists with another type (a
     // hand-edited `"schema": "1"` or `"volume": "0.02"`). The contract is to
     // fail closed to an empty registry, never to abort the engine at startup.
+    std::size_t cleared_engine_ids = 0;
     try
     {
         if (document.value("schema", 0) != 1)
@@ -240,6 +246,20 @@ bool ManualHedgeRegistry::load()
                     entry.id, entry.kind, entry.status);
                 continue;
             }
+
+            // Engine-local ids are only valid for the process that bound
+            // them: venue imports reuse `<symbol>_<side>_sync` across
+            // restarts and the generated `_N` counter starts at 1 every
+            // process. A persisted engine id is therefore stale by
+            // definition (2026-12-16: orphaned entries kept `_sync` ids and
+            // re-tagged the next restored XAUUSD position as a hedge). Drop
+            // it here; the first sync re-binds it from the durable venue id
+            // via bindEnginePosition().
+            if (!entry.engine_position_id.empty())
+            {
+                entry.engine_position_id.clear();
+                ++cleared_engine_ids;
+            }
             m_entries.push_back(std::move(entry));
         }
     }
@@ -251,6 +271,23 @@ bool ManualHedgeRegistry::load()
                         m_path.string(), error.what());
         m_entries.clear();
         return false;
+    }
+
+    if (0 < cleared_engine_ids)
+    {
+        PULSE_LOG_INFO("control",
+                       "Manual hedge registry: cleared {} stale engine-local "
+                       "position id{} from {}",
+                       cleared_engine_ids,
+                       1 == cleared_engine_ids ? "" : "s",
+                       m_path.string());
+        if (!saveLocked())
+        {
+            PULSE_LOG_WARN("control",
+                           "Manual hedge registry: could not persist cleared "
+                           "engine ids to {}",
+                           m_path.string());
+        }
     }
 
     PULSE_LOG_INFO("control", "Manual hedge registry: loaded {} entr{} from {}",
@@ -337,9 +374,13 @@ std::ptrdiff_t ManualHedgeRegistry::findLocked(const std::string &id) const
     for (std::size_t index = 0; index < m_entries.size(); ++index)
     {
         const auto &entry = m_entries[index];
+        // Engine-local ids are only a usable identity while the entry is
+        // bound in this process. An orphaned or stale value must not resolve
+        // to a registration (and must never be what a removal acts on).
+        const bool by_engine =
+            "bound" == entry.status && sameId(entry.engine_position_id, id);
         if (sameId(entry.id, id) || sameId(entry.order_id, id)
-            || sameId(entry.exchange_position_id, id)
-            || sameId(entry.engine_position_id, id))
+            || sameId(entry.exchange_position_id, id) || by_engine)
         {
             return static_cast<std::ptrdiff_t>(index);
         }
@@ -478,8 +519,11 @@ Result<nlohmann::json> ManualHedgeRegistry::add(
     entry.side = side;
     entry.volume = volume;
     entry.note = params.value("note", std::string{});
-    entry.engine_position_id =
-        trim(params.value("engine_position_id", ""));
+    // engine_position_id is deliberately NOT read from params: it is
+    // process-local identity and may only be assigned by bindEnginePosition()
+    // after the engine resolves a live position. Trusting a caller-supplied
+    // value let add_hedge_order carry a forged engine id into the sync
+    // adoption path and re-tag an unrelated position as a hedge.
     entry.created_at_ms = nowMs();
     if ("position" == kind)
     {
@@ -525,6 +569,29 @@ bool ManualHedgeRegistry::remove(const std::string &id)
     return true;
 }
 
+std::optional<ManualHedgeOrder> ManualHedgeRegistry::take(
+    const std::string &id)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto index = findLocked(id);
+    if (index < 0)
+    {
+        return std::nullopt;
+    }
+    const auto offset = static_cast<std::size_t>(index);
+    const auto removed = std::move(m_entries[offset]);
+    m_entries.erase(m_entries.begin() + offset);
+    if (!saveLocked())
+    {
+        m_entries.insert(m_entries.begin() + offset, removed);
+        PULSE_LOG_ERROR("control",
+                        "Manual hedge registry: take failed to persist; "
+                        "entry kept");
+        return std::nullopt;
+    }
+    return removed;
+}
+
 nlohmann::json ManualHedgeRegistry::list() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -559,16 +626,28 @@ bool ManualHedgeRegistry::isHedgeExchangeId(
 }
 
 bool ManualHedgeRegistry::isHedgeEnginePositionId(
-    const std::string &id) const
+    const std::string &id, const std::string &exchange_position_id) const
 {
-    if (id.empty())
+    if (id.empty() || exchange_position_id.empty())
     {
         return false;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
+    // Engine-local ids are not durable: a venue import is named
+    // `<symbol>_<side>_sync` and the `_sync` slot is reused when a position
+    // closes and another appears. Accept an engine id only while the entry is
+    // still BOUND and its venue identity (record id or opening ticket) agrees
+    // with the position being tested. This stops an orphaned registration
+    // such as `XAUUSD_Sell_sync` from re-tagging an unrelated position.
     return std::ranges::any_of(
         m_entries,
-        [&](const auto &entry) { return sameId(entry.engine_position_id, id); });
+        [&](const auto &entry)
+        {
+            return "bound" == entry.status
+                && sameId(entry.engine_position_id, id)
+                && (sameId(entry.exchange_position_id, exchange_position_id)
+                    || sameId(entry.order_id, exchange_position_id));
+        });
 }
 
 int ManualHedgeRegistry::bindPending(
@@ -622,10 +701,8 @@ int ManualHedgeRegistry::bindPending(
         {
             partner.order_id = entry.order_id;
         }
-        if (partner.engine_position_id.empty())
-        {
-            partner.engine_position_id = entry.engine_position_id;
-        }
+        // Engine-local ids are never inherited from a venue binding; the
+        // next relabel assigns the surviving entry's current-process id.
         if (partner.volume <= 0.0)
         {
             partner.volume = entry.volume;
@@ -646,6 +723,10 @@ int ManualHedgeRegistry::bindPending(
     {
         entry.exchange_position_id = row.exchange_position_id;
         entry.status = "bound";
+        // A venue-row binding only knows the durable venue id; any earlier
+        // engine id belongs to a previous binding/process and must not
+        // survive the rekey.
+        entry.engine_position_id.clear();
         if (entry.volume <= 0.0)
         {
             entry.volume = row.volume;
@@ -659,10 +740,11 @@ int ManualHedgeRegistry::bindPending(
     for (std::size_t index = 0; index < m_entries.size(); ++index)
     {
         auto &entry = m_entries[index];
-        if ("bound" == entry.status || "orphaned" == entry.status)
-        {
-            continue;
-        }
+
+        // The opening-ticket candidate matched through the order history.
+        // Empty when this entry has no history-resolvable ticket.
+        std::string history_ticket;
+        bool ticket_from_exchange_id = false;
 
         if (!entry.exchange_position_id.empty())
         {
@@ -675,65 +757,91 @@ int ManualHedgeRegistry::bindPending(
                 });
             if (row != rows.end())
             {
-                if (const auto partner =
-                        partnerIndex(row->exchange_position_id, index);
-                    partner.has_value())
+                if ("bound" != entry.status)
                 {
-                    mergeInto(m_entries[*partner], entry);
-                    merged_ids.push_back(entry.id);
-                }
-                else
-                {
-                    bindRow(entry, *row);
-                    ++bound;
-                }
-            }
-            continue;
-        }
-
-        if ("order" != entry.kind || entry.order_id.empty())
-        {
-            continue;
-        }
-
-        // A bare id is recorded as an order ticket when it did not match the
-        // book at add time, but it may in fact be a venue position-record id
-        // whose position had not been imported yet (the client sync cadence
-        // is ~10 s). Match the rows by id before consulting the order
-        // history, or such an entry would never bind.
-        {
-            const auto row = std::ranges::find_if(
-                rows,
-                [&](const VenuePositionRow &candidate)
-                {
-                    return sameId(candidate.exchange_position_id,
-                                  entry.order_id)
-                        || sameId(candidate.exchange_position_id, entry.id);
-                });
-            if (row != rows.end())
-            {
-                if (const auto partner =
-                        partnerIndex(row->exchange_position_id, index);
-                    partner.has_value())
-                {
-                    mergeInto(m_entries[*partner], entry);
-                    merged_ids.push_back(entry.id);
-                }
-                else
-                {
-                    bindRow(entry, *row);
-                    ++bound;
-                    PULSE_LOG_INFO(
-                        "control",
-                        "Manual hedge {} bound to venue position {} "
-                        "(bare id matched the book)",
-                        entry.id, entry.exchange_position_id);
+                    if (const auto partner =
+                            partnerIndex(row->exchange_position_id, index);
+                        partner.has_value())
+                    {
+                        mergeInto(m_entries[*partner], entry);
+                        merged_ids.push_back(entry.id);
+                    }
+                    else
+                    {
+                        bindRow(entry, *row);
+                        ++bound;
+                    }
                 }
                 continue;
             }
+
+            // The venue snapshot does not list this exchange id. A bound
+            // order-kind entry (or a position-kind entry that already carries
+            // an order_id) has resolved its venue identity; do not rebind it
+            // from a partial snapshot. A position-kind entry with no order_id
+            // may be a fill-created twin whose exchange id is the OPENING
+            // TICKET — resolve that ticket through history, and when it binds
+            // keep the ticket in order_id so the sync adoption can still
+            // recognise the twin. Orphaned ticket-keyed entries keep retrying
+            // too, so a transient history outage cannot strand them.
+            if (("bound" == entry.status
+                 && ("order" == entry.kind || !entry.order_id.empty()))
+                || ("position" != entry.kind)
+                || !entry.order_id.empty())
+            {
+                continue;
+            }
+            history_ticket = entry.exchange_position_id;
+            ticket_from_exchange_id = true;
+        }
+        else
+        {
+            if ("order" != entry.kind || entry.order_id.empty())
+            {
+                continue;
+            }
+
+            // A bare id is recorded as an order ticket when it did not match
+            // the book at add time, but it may in fact be a venue
+            // position-record id whose position had not been imported yet
+            // (the client sync cadence is ~10 s). Match the rows by id before
+            // consulting the order history, or such an entry would never bind.
+            {
+                const auto row = std::ranges::find_if(
+                    rows,
+                    [&](const VenuePositionRow &candidate)
+                    {
+                        return sameId(candidate.exchange_position_id,
+                                      entry.order_id)
+                            || sameId(candidate.exchange_position_id,
+                                      entry.id);
+                    });
+                if (row != rows.end())
+                {
+                    if (const auto partner =
+                            partnerIndex(row->exchange_position_id, index);
+                        partner.has_value())
+                    {
+                        mergeInto(m_entries[*partner], entry);
+                        merged_ids.push_back(entry.id);
+                    }
+                    else
+                    {
+                        bindRow(entry, *row);
+                        ++bound;
+                        PULSE_LOG_INFO(
+                            "control",
+                            "Manual hedge {} bound to venue position {} "
+                            "(bare id matched the book)",
+                            entry.id, entry.exchange_position_id);
+                    }
+                    continue;
+                }
+            }
+            history_ticket = entry.order_id;
         }
 
-        if (nullptr == orders)
+        if (history_ticket.empty() || nullptr == orders)
         {
             continue;
         }
@@ -754,7 +862,7 @@ int ManualHedgeRegistry::bindPending(
             }
             const std::string order_id =
                 std::to_string(intValue(order_id_value));
-            if (!sameId(order_id, entry.order_id))
+            if (!sameId(order_id, history_ticket))
             {
                 continue;
             }
@@ -811,6 +919,13 @@ int ManualHedgeRegistry::bindPending(
                 continue;
             }
 
+            // When the ticket came from a fill twin's exchange id, preserve it
+            // in order_id before bindRow() replaces exchange_position_id with
+            // the venue record id.
+            if (ticket_from_exchange_id)
+            {
+                entry.order_id = history_ticket;
+            }
             if (const auto partner =
                     partnerIndex(best->exchange_position_id, index);
                 partner.has_value())
@@ -883,42 +998,25 @@ bool ManualHedgeRegistry::bindEnginePosition(
     return false;
 }
 
-std::optional<ManualHedgeOrder> ManualHedgeRegistry::findByEnginePositionId(
-    const std::string &engine_position_id) const
-{
-    if (engine_position_id.empty())
-    {
-        return std::nullopt;
-    }
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (const auto &entry : m_entries)
-    {
-        if (sameId(entry.engine_position_id, engine_position_id))
-        {
-            return entry;
-        }
-    }
-    return std::nullopt;
-}
-
 bool ManualHedgeRegistry::retargetExchangePosition(
-    const std::string &engine_position_id,
     const std::string &exchange_position_id,
     const std::string &new_exchange_position_id)
 {
-    if (new_exchange_position_id.empty())
+    if (exchange_position_id.empty() || new_exchange_position_id.empty())
     {
         return false;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto &entry : m_entries)
     {
-        const bool by_engine = !engine_position_id.empty()
-            && sameId(entry.engine_position_id, engine_position_id);
-        const bool by_old = !exchange_position_id.empty()
-            && (sameId(entry.exchange_position_id, exchange_position_id)
-                || sameId(entry.order_id, exchange_position_id));
-        if (!by_engine && !by_old)
+        // Venue identity (record id or opening ticket) is the durable link.
+        // Engine-local ids are recycled (`_sync`, `_N`) and are never
+        // consulted here, so a stale engine id cannot retarget a
+        // registration onto an unrelated position.
+        const bool by_old =
+            sameId(entry.exchange_position_id, exchange_position_id)
+            || sameId(entry.order_id, exchange_position_id);
+        if (!by_old)
         {
             continue;
         }
@@ -1000,13 +1098,26 @@ bool ManualHedgeRegistry::markOrphaned(
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto &entry : m_entries)
     {
-        if (sameId(entry.exchange_position_id, exchange_position_id)
-            && "orphaned" != entry.status)
+        // The durable venue record id wins when present: an entry bound to
+        // venue P (order_id = opening ticket T) is still live when a stale
+        // fill twin carrying T is pruned. Only fall back to the opening
+        // ticket when the entry has no venue record id yet.
+        const bool by_exchange =
+            sameId(entry.exchange_position_id, exchange_position_id);
+        const bool by_ticket = entry.exchange_position_id.empty()
+            && sameId(entry.order_id, exchange_position_id);
+        if ((!by_exchange && !by_ticket) || "orphaned" == entry.status)
         {
-            entry.status = "orphaned";
-            (void)saveLocked();
-            return true;
+            continue;
         }
+        entry.status = "orphaned";
+        // The venue id is what revives the registration when its row
+        // reappears (bindEnginePosition). The engine-local id belongs to this
+        // process and may be recycled by another position; keeping it here is
+        // what let a stale registration re-tag an unrelated `_sync` row.
+        entry.engine_position_id.clear();
+        (void)saveLocked();
+        return true;
     }
     return false;
 }
