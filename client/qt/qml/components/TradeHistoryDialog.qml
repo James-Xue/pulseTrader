@@ -186,8 +186,9 @@ Dialog {
                 continue
             }
             closed += 1
-            net += Number(row.pnl || 0)
-            if (Number(row.pnl || 0) > 0) {
+            const netPnl = root.rowNetPnl(row)
+            net += netPnl
+            if (netPnl > 0) {
                 wins += 1
             }
         }
@@ -216,7 +217,7 @@ Dialog {
             if (!root.isClosed(row)) {
                 continue
             }
-            const pnl = Number(row.pnl || 0)
+            const pnl = root.rowNetPnl(row)
             out[key].trades += 1
             out[key].net += pnl
             if (pnl > 0) {
@@ -241,6 +242,16 @@ Dialog {
 
     function isClosed(row) {
         return "closed" === String(row.status)
+    }
+
+    /// Realised net PnL for one merged round trip: gross price PnL minus both
+    /// legs' fees. The controller provides net_pnl; the fallback keeps rows
+    /// built outside mergedTradeHistory (tests) consistent with OrdersPage.
+    function rowNetPnl(row) {
+        if (undefined !== row.net_pnl && null !== row.net_pnl) {
+            return Number(row.net_pnl || 0)
+        }
+        return Number(row.pnl || 0) - Number(row.fees || 0)
     }
 
     function rowTime(ms) {
@@ -402,8 +413,11 @@ Dialog {
             return root.isClosed(row) ? qsTr("Closed") : qsTr("Open")
         case "pnl":
             // An open round trip has no realised result; 0.00 would read as
-            // break-even and, coloured as a win, lie about it.
-            return root.isClosed(row) ? Format.signed(row.pnl) : Format.dash
+            // break-even and, coloured as a win, lie about it. Closed rows show
+            // NET (gross minus both legs' fees), matching the column label and
+            // OrdersPage.
+            return root.isClosed(row)
+                   ? Format.signed(root.rowNetPnl(row)) : Format.dash
         case "entry":
             return Format.price(row.entry_price)
         case "exit":
@@ -436,7 +450,8 @@ Dialog {
             return root.isClosed(row) ? Style.secondaryText : Style.accent
         case "pnl":
             return root.isClosed(row)
-                   ? (Number(row.pnl || 0) >= 0 ? Style.upColor : Style.downColor)
+                   ? (Number(root.rowNetPnl(row)) >= 0
+                      ? Style.upColor : Style.downColor)
                    : Style.secondaryText
         case "entry":
         case "exit":
