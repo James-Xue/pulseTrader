@@ -1486,3 +1486,45 @@ TEST(GateRestClientKeepAliveTest, NonIdempotentPostReusePolicy)
         EXPECT_FALSE(requests[2].body.empty());
     }
 }
+
+TEST_F(CfdCloseReconcileTest, AlreadyFlatRaceDoesNotDoubleBookExit)
+{
+    // Two close paths can race (e.g. a PT exit manager and the mirror close,
+    // or a concurrent sync prune). If the other path removes the local
+    // position while this request is confirming the venue, the already-closed
+    // fast path must not write a second ext_close_ row with PnL 0.
+    const std::string pos_id = openShort(3675.01, 3672.39);
+
+    m_server.setHandler(
+        [this, pos_id](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if (endsWith(req.path, "/close") && "POST" == req.method)
+            {
+                return { 400,
+                         R"({"data":null,"label":"","message":"Record not found","timestamp":1797502801540})" };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                // Simulate the winning close removing the local position
+                // before this request reaches traceExternalGhostClose.
+                (void)m_positionMgr->removePosition(pos_id);
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(
+                    nlohmann::json::array({ closedHistoryRow() })) };
+            }
+            return { 404, "{}" };
+        });
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    EXPECT_TRUE(ok(closed));
+    EXPECT_TRUE(allTradeRows().empty());
+}

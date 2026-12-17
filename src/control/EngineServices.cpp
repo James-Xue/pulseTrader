@@ -4790,6 +4790,17 @@ int EngineServices::pruneGhostPositions(
 
 int EngineServices::traceExternalGhostClose(const risk::Position &pos)
 {
+    // A concurrent close (mirror close_position, another PT exit, or a sync
+    // prune) may have already removed and booked this position between the
+    // caller's snapshot and this trace. Recording a second ext_close_ row
+    // with a zero engine PnL would double-book the exit.
+    if (!m_positionMgr.getPosition(pos.position_id).has_value())
+    {
+        PULSE_LOG_WARN("app",
+            "external close trace skipped for {}: position already closed",
+            pos.position_id);
+        return 0;
+    }
     // The position vanished from the exchange with no local close record —
     // the user closed it manually in the app, or an exchange-side stop /
     // liquidation fired without the engine ever seeing the order. Trace the
@@ -4855,10 +4866,19 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
     double mae_usd = 0.0;
     const auto pnl = m_positionMgr.closePosition(
         pos.position_id, pos.quantity, exit_price, &mfe_usd, &mae_usd);
+    if (!pnl.has_value())
+    {
+        // Lost a race to another close/prune after the entry check; that
+        // path already recorded the exit, so do not double-book it.
+        PULSE_LOG_WARN("app",
+            "external close trace skipped for {}: position already closed",
+            pos.position_id);
+        return 0;
+    }
     // Use the engine's per-position PnL at the venue exit price: it already
     // reflects any prior partial closes, whereas the venue row's closed_pnl
     // may cover the position's whole lifetime.
-    double realized = pnl.has_value() ? pnl.value() : 0.0;
+    double realized = pnl.value();
     if (venue_fill.has_value()
         && std::abs(venue_fill->closed_pnl - realized) > 1e-4)
     {
