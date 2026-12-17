@@ -48,6 +48,15 @@ Flickable {
     property bool closeStatusOk: false
     /// True when the client runs the weekend ETH paper profile.
     property bool ethPaperActive: false
+    /// Emitted when the operator changes the External orders master gate from
+    /// the dashboard. Main.qml owns the fan-out to the primary and every
+    /// follower so the startup prompt and this switch share one answer.
+    signal externalOrdersRequested(bool enabled)
+    /// True only when the primary and every follower are Ready and report the
+    /// external-order gate armed.
+    property bool externalOrdersAllActive: false
+    /// True while any real controller's set_external_orders write is pending.
+    property bool externalOrdersBusy: false
     /// External LIVE monitor process (real futures account) used by ETH mode.
     property var monitorLauncher
     readonly property string monitorError: root.monitorLauncher
@@ -313,18 +322,76 @@ Flickable {
         }
     }
 
+    /// Every real-account controller on this page: the primary LIVE stack and
+    /// the bound followers. The External orders gate is a master switch for
+    /// all of them — no stack falls back to an open default.
+    function allRealControllers() {
+        var list = []
+        if (root.liveController) {
+            list.push(root.liveController)
+        }
+        var followers = root.followerControllers
+        for (var i = 0; i < followers.length; ++i) {
+            list.push(followers[i])
+        }
+        return list
+    }
+
+    /// True only when every real stack is Ready and reports its gate armed.
+    function externalOrdersAllEnabled() {
+        var list = root.allRealControllers()
+        if (list.length === 0) {
+            return false
+        }
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i].connectionState !== EngineController.Ready
+                || !list[i].externalOrdersEnabled) {
+                return false
+            }
+        }
+        return true
+    }
+
+    function externalOrdersAnyInFlight() {
+        var list = root.allRealControllers()
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i].externalOrdersInFlight) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Re-read the master switch from the engines. The box mirrors the
+    /// authoritative state, and updates pause while a write is in flight so an
+    /// older status reply cannot flip it under the operator's finger.
+    function syncExternalOrdersBox() {
+        if (!externalOrdersBox) {
+            return
+        }
+        var busy = root.externalOrdersAnyInFlight()
+        root.externalOrdersBusy = busy
+        if (busy) {
+            return
+        }
+        var allOn = root.externalOrdersAllEnabled()
+        root.externalOrdersAllActive = allOn
+        externalOrdersBox.checked = allOn
+    }
+
     /// The engine's external-order gate is the master switch behind both
     /// mirror modes: while it is OFF the engine rejects every
     /// caller-authoritative open at the top of open_order, so "Sync real" and
     /// "Reverse" look armed while nothing reaches the exchange (2026-12-10:
-    /// a mirror open was refused this way). Enabling it places real orders, so
-    /// it is confirmed first; disabling is immediate and always allowed.
+    /// a mirror open was refused this way). The primary and every follower
+    /// share the gate; enabling it places real orders on all of them, so it is
+    /// confirmed first; disabling is immediate and always allowed.
     function onExternalOrdersToggled(checked) {
         if (checked) {
             externalOrdersBox.checked = false
             externalOrdersConfirm.open()
-        } else if (root.liveController) {
-            root.liveController.setExternalOrdersEnabled(false)
+        } else {
+            root.externalOrdersRequested(false)
         }
     }
 
@@ -576,19 +643,20 @@ Flickable {
                 font.pixelSize: Style.fontSizeSmall
                 enabled: root.liveController
                          && root.liveController.connectionState === EngineController.Ready
-                         && !root.liveController.externalOrdersInFlight
+                         && !root.externalOrdersBusy
                 onToggled: root.onExternalOrdersToggled(checked)
             }
 
             Item { Layout.fillWidth: true }
 
-            // Both mirror modes are inert while the engine's gate is closed;
-            // say so instead of promising real orders that will be refused.
+            // Both mirror modes are inert while any real account's gate is
+            // closed; say so instead of promising real orders that will be
+            // refused on that account.
             SelectableText {
                 visible: pack.syncReal || pack.reverse
-                text: root.liveController && root.liveController.externalOrdersEnabled
+                text: root.externalOrdersAllActive
                       ? qsTr("Real orders will be placed")
-                      : qsTr("External orders are OFF — mirror opens will be rejected")
+                      : qsTr("External orders are OFF on at least one real account — mirror opens will be rejected")
                 color: Style.danger
                 font.pixelSize: Style.fontSizeSmall
             }
@@ -973,6 +1041,10 @@ Flickable {
             root.closeStatus = message
             closeStatusTimer.restart()
         }
+        /// Keep the master External orders switch in step with follower
+        /// readiness, gate state and in-flight writes.
+        function onExternalOrdersChanged() { root.syncExternalOrdersBox() }
+        function onChanged() { root.syncExternalOrdersBox() }
     }
 
     Timer {
@@ -1002,6 +1074,7 @@ Flickable {
         function onConnectionStateChanged() {
             root.alignAccountPolling()
             root.ensureQuoteStream()
+            root.syncExternalOrdersBox()
         }
         function onPollingEnabledChanged() {
             root.alignAccountPolling()
@@ -1014,17 +1087,16 @@ Flickable {
                 root.quoteStream.stop()
             }
         }
-        // The gate switch mirrors the engine, not the click. Skip the sync
-        // while a write is in flight so a status poll that still carries the
-        // old value cannot flip the box back under the operator's finger;
-        // the reply (success or failure) emits statusChanged once the write
-        // is no longer in flight.
+        function onExternalOrdersInFlightChanged() {
+            root.syncExternalOrdersBox()
+        }
+        // The gate switch mirrors the engines, not the click. syncExternal-
+        // OrdersBox pauses while any write is in flight so a status poll that
+        // still carries the old value cannot flip the box under the
+        // operator's finger; the reply (success or failure) emits
+        // statusChanged once the write is no longer in flight.
         function onStatusChanged() {
-            if (root.liveController
-                && !root.liveController.externalOrdersInFlight) {
-                externalOrdersBox.checked =
-                    root.liveController.externalOrdersEnabled
-            }
+            root.syncExternalOrdersBox()
             // The symbol list arrives with the first status reply; retry the
             // lazy start here in case the page appeared before it was known.
             root.ensureQuoteStream()
@@ -1040,9 +1112,7 @@ Flickable {
     Component.onCompleted: {
         reverseBox.checked = pack.reverse
         syncRealBox.checked = pack.syncReal
-        externalOrdersBox.checked = root.liveController
-                                    ? root.liveController.externalOrdersEnabled
-                                    : false
+        root.syncExternalOrdersBox()
         root.alignAccountPolling()
         root.ensureQuoteStream()
     }
@@ -1110,22 +1180,22 @@ Flickable {
 
     /// Engine-side master gate for caller-authoritative orders. Separate from
     /// the pack's control file: those switches choose the mirror direction,
-    /// this one decides whether the engine will execute ANY external open. It
-    /// resets to OFF whenever the engine restarts.
+    /// this one decides whether the engines will execute ANY external open.
+    /// The primary and every follower are armed/disarmed together, and the
+    /// gate resets to OFF on every stack whenever the engine restarts.
     ConfirmDialog {
         id: externalOrdersConfirm
         title: qsTr("Enable external orders?")
-        message: qsTr("Allow caller-sized external orders on the real account "
-                      + "(8081): the GT runtime and the simulated-account "
-                      + "mirror will place REAL orders. Manual engine-sized "
-                      + "orders and position closes keep working either way.")
+        message: qsTr("Allow caller-sized external orders on every real account "
+                      + "(primary and followers): the GT runtime and the "
+                      + "simulated-account mirror will place REAL orders. "
+                      + "Manual engine-sized orders and position closes keep "
+                      + "working either way.")
         confirmText: qsTr("Enable")
         destructive: true
 
         onConfirmed: {
-            if (root.liveController) {
-                root.liveController.setExternalOrdersEnabled(true)
-            }
+            root.externalOrdersRequested(true)
         }
     }
 

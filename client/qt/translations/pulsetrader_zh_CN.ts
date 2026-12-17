@@ -637,8 +637,8 @@
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="569"/>
-        <source>External orders are OFF — mirror opens will be rejected</source>
-        <translation>外部下单已关闭——镜像开仓将被拒绝</translation>
+        <source>External orders are OFF on at least one real account — mirror opens will be rejected</source>
+        <translation>至少一个真实账户的外部下单已关闭——镜像开仓将被拒绝</translation>
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="765"/>
@@ -677,8 +677,8 @@
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="1094"/>
-        <source>Allow caller-sized external orders on the real account (8081): the GT runtime and the simulated-account mirror will place REAL orders. Manual engine-sized orders and position closes keep working either way.</source>
-        <translation>允许真实账户（8081）接受调用方自定义手数的外部订单：GT 运行时与模拟账户镜像将下真实订单。手动按引擎手数下的订单与平仓不受影响。</translation>
+        <source>Allow caller-sized external orders on every real account (primary and followers): the GT runtime and the simulated-account mirror will place REAL orders. Manual engine-sized orders and position closes keep working either way.</source>
+        <translation>允许所有真实账户（主账户与跟单账户）接受调用方自定义手数的外部订单：GT 运行时与模拟账户镜像将下真实订单。手动按引擎手数下的订单与平仓不受影响。</translation>
     </message>
     <message>
         <location filename="../qml/pages/DashboardPage.qml" line="1057"/>
@@ -1903,13 +1903,13 @@
     </message>
     <message>
         <location filename="../qml/Main.qml" line="283"/>
-        <source>External orders are currently ENABLED: the GT/external runtime may place caller-sized orders through this engine. Keep them enabled for this session?</source>
-        <translation>外部下单当前已启用：GT/外部运行时可以通过本引擎下调用方指定手数的订单。本次会话是否保持开启？</translation>
+        <source>External orders are currently ENABLED on the primary account. Keep them enabled for every real account (primary and followers) for this session?</source>
+        <translation>主账户的外部下单当前已启用。本次会话是否对全部真实账户（主账户与跟单账户）保持开启？</translation>
     </message>
     <message>
         <location filename="../qml/Main.qml" line="284"/>
-        <source>External orders are currently OFF: caller-sized opens from the GT/external runtime are refused. Enable them for this session?</source>
-        <translation>外部下单当前已关闭：GT/外部运行时按调用方手数开仓的请求会被拒绝。本次会话是否开启？</translation>
+        <source>External orders are currently OFF. Caller-sized opens from the GT/external runtime are refused on every real account (primary and followers). Enable them for this session?</source>
+        <translation>外部下单当前已关闭，所有真实账户（主账户与跟单账户）都会拒绝 GT/外部运行时按调用方手数开仓的请求。本次会话是否开启？</translation>
     </message>
     <message>
         <location filename="../qml/Main.qml" line="286"/>

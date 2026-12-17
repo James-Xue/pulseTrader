@@ -95,12 +95,16 @@ RealAccountRuntime::RealAccountRuntime(const PulseConfig &main_cfg,
     m_cfg.control.tlsCaPath.clear();
     m_cfg.control.tlsRequireClientCert = false;
     m_cfg.control.token.clear();
-    // This stack exists solely to execute the sim→real mirror, so the
-    // caller-authoritative gate is armed here. The operator's per-account
+    // The external-order gate is intentionally NOT forced open here. Every
+    // real stack — primary and followers alike — starts from the inherited
+    // [control] value (false in the generated live profile) and is armed
+    // together by the operator's External orders confirmation; the Qt client
+    // fans that switch out to every account via set_external_orders. That
+    // keeps a follower from placing caller-authoritative opens before the
+    // operator has answered the startup gate. The operator's per-account
     // follow switch lives in the pack control file and is enforced by the
     // executor: disabling follow stops new opens while existing mirrored legs
     // are still managed to the close.
-    m_cfg.control.externalOrdersEnabled = true;
 
     // 5. The follower carries no strategy, gold-trader, grid or GT runtime.
     m_cfg.grid.enabled = false;

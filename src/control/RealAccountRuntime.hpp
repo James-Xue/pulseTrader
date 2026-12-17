@@ -15,8 +15,11 @@
 // shared; a misrouted order cannot reach another account.
 //
 // Safety model:
-//   1. The stack is CFD-only and exists to execute the sim→real mirror, so
-//      its external-order gate is armed unconditionally while the operator's
+//   1. The stack is CFD-only and exists to execute the sim→real mirror. Its
+//      external-order gate is NOT forced open: it inherits the primary
+//      [control] external_orders_enabled value (false in the generated live
+//      profile), so the same operator confirmation that arms the primary must
+//      also arm every follower via set_external_orders. The operator's
 //      per-account follow switch lives in the pack control file
 //      (gt.xau_pack.control/5 `accounts` map) and is enforced by the executor.
 //   2. A startup failure is isolated: the primary account and the other

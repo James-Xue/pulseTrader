@@ -242,6 +242,28 @@ ApplicationWindow {
     // ------------------------------------------------------------------
     property bool externalOrdersPrompted: false
 
+    /// Operator answer to this launch's External orders prompt. Every real
+    /// stack (primary and follower) shares the gate: all start closed and are
+    /// armed or disarmed together. Remembering the answer here lets a follower
+    /// that connects after the click receive the same state.
+    property bool externalOrdersArmed: false
+
+    /// Apply one External orders decision to the primary and every follower.
+    /// The follower side also remembers the choice for stacks that connect
+    /// later; the primary is re-armed on reconnect when this answer is true.
+    function applyExternalOrders(enabled) {
+        root.externalOrdersArmed = enabled
+        if (!engine.paperMode
+            && engine.connectionState === EngineController.Ready
+            && !engine.externalOrdersInFlight
+            && engine.externalOrdersEnabled !== enabled) {
+            engine.setExternalOrdersEnabled(enabled)
+        }
+        if (!engine.paperMode && accountControllers) {
+            accountControllers.setExternalOrdersEnabled(enabled)
+        }
+    }
+
     function maybePromptExternalOrders() {
         if (root.externalOrdersPrompted || engine.autoConnect
             || !accounts || !accounts.unlocked
@@ -262,6 +284,13 @@ ApplicationWindow {
             if (!engine.paperMode
                 && engine.connectionState === EngineController.Ready) {
                 accountControllers.connectAll()
+                // Re-apply a session "Enable" answer after a reconnect; a
+                // "Keep off" answer leaves externalOrdersArmed false.
+                if (root.externalOrdersArmed
+                    && !engine.externalOrdersInFlight
+                    && !engine.externalOrdersEnabled) {
+                    engine.setExternalOrdersEnabled(true)
+                }
             } else if (engine.connectionState === EngineController.Disconnected) {
                 accountControllers.disconnectAll()
             }
@@ -286,8 +315,8 @@ ApplicationWindow {
         id: externalOrdersDialog
         title: qsTr("External orders")
         message: engine.externalOrdersEnabled
-                 ? qsTr("External orders are currently ENABLED: the GT/external runtime may place caller-sized orders through this engine. Keep them enabled for this session?")
-                 : qsTr("External orders are currently OFF: caller-sized opens from the GT/external runtime are refused. Enable them for this session?")
+                 ? qsTr("External orders are currently ENABLED on the primary account. Keep them enabled for every real account (primary and followers) for this session?")
+                 : qsTr("External orders are currently OFF. Caller-sized opens from the GT/external runtime are refused on every real account (primary and followers). Enable them for this session?")
         confirmText: engine.externalOrdersEnabled
                      ? qsTr("Keep enabled")
                      : qsTr("Enable")
@@ -295,17 +324,14 @@ ApplicationWindow {
                     ? qsTr("Disable")
                     : qsTr("Keep off")
         onConfirmed: {
-            if (!engine.externalOrdersEnabled) {
-                engine.setExternalOrdersEnabled(true)
-            }
+            root.applyExternalOrders(true)
         }
         onRejected: {
             // Escape and the cancel button both land here. Leaving an armed
             // gate after the operator dismissed the prompt would be the
-            // unsafe direction, so the dismissal disarms it.
-            if (engine.externalOrdersEnabled) {
-                engine.setExternalOrdersEnabled(false)
-            }
+            // unsafe direction, so the dismissal disarms primary and every
+            // follower together.
+            root.applyExternalOrders(false)
         }
     }
 
@@ -765,6 +791,9 @@ ApplicationWindow {
                             monitorLauncher: monitorLauncher
                             switchToEthPaper: root.switchToEthPaper
                             switchToGoldLive: root.switchToGoldLive
+                            onExternalOrdersRequested: function(enabled) {
+                                root.applyExternalOrders(enabled)
+                            }
                         }
                         PositionsPage { controller: engine }
                         OrdersPage { controller: engine }

@@ -171,6 +171,14 @@ Each distinct Gate API key/secret gets its own trade DB and account state:
   the follower's configured name. Each real account card carries Follow /
   multiplier controls and its own History button; the close confirmation names
   the specific account.
+- **External orders master gate** (`[control] external_orders_enabled` /
+  `set_external_orders`): every real stack — the primary and each follower —
+  starts with the gate closed. The startup External orders confirmation and
+  the dashboard External orders switch arm or disarm all of them together;
+  follower stacks no longer force the gate open in `RealAccountRuntime`. A
+  follower that connects after the operator's choice receives it
+  automatically. Per-account Follow switches remain the separate
+  executor-level control.
 - **`test_account` control method**: builds a throwaway Gate REST client from
   the supplied key/secret using the engine's network/proxy settings and
   queries `cfd`, `futures` or `spot` account endpoints; returns

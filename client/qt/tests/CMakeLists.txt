@@ -138,6 +138,7 @@ add_test(NAME goldtraders COMMAND tst_goldtraders)
 # model it owns.
 qt_add_executable(tst_enginecontroller
     tst_enginecontroller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/engine/AccountControllers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/engine/EngineController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/market/MarketStream.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/market/CandleAggregator.cpp

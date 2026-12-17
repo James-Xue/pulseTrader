@@ -136,7 +136,13 @@ TEST(RealAccountRuntimeTest, StartsServesStatusAndScopesItsTradeDb)
     const nlohmann::json status = runtime.services()->status();
     EXPECT_EQ("acct-test", status.value("account_id", ""));
     EXPECT_EQ("live", status.value("mode", ""));
-    EXPECT_TRUE(status.value("external_orders_enabled", false));
+    // Followers inherit the primary [control] default (false) instead of
+    // forcing the gate open: the operator's External orders confirmation must
+    // arm primary and followers alike (2026-12-17).
+    EXPECT_FALSE(status.value("external_orders_enabled", true));
+    runtime.services()->setExternalOrdersEnabled(true);
+    EXPECT_TRUE(runtime.services()->status().value(
+        "external_orders_enabled", false));
 
     const auto positions = runtime.services()->positions(/*reconcile=*/false);
     EXPECT_TRUE(positions.contains("positions"));

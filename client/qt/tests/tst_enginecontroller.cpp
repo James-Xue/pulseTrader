@@ -13,8 +13,10 @@
 #include <QTimeZone>
 #include <QVector>
 
+#include "engine/AccountControllers.hpp"
 #include "engine/EngineController.hpp"
 
+using pulse::client::AccountControllers;
 using pulse::client::EngineController;
 
 /// Gold Traders wiring, end to end through the real RPC transport.
@@ -40,6 +42,7 @@ private slots:
     void freshnessAndPerKindErrors();
     void closePositionSendsFullClose();
     void externalOrdersGateRoundTrip();
+    void accountControllersFanOutExternalOrders();
     void dailyPnlRollup();
     void autoConnectCanBeDisabled();
 
@@ -1602,6 +1605,178 @@ void TestEngineController::externalOrdersGateRoundTrip()
     QTRY_VERIFY_WITH_TIMEOUT(!controller.externalOrdersEnabled(), 5000);
 
     controller.disconnectFromEngine();
+}
+
+void TestEngineController::accountControllersFanOutExternalOrders()
+{
+    // 1. Two scripted follower stacks. Each answers get_status with its own
+    //    mutable gate flag and records every set_external_orders request, so
+    //    the test proves the client arms and disarms followers together and
+    //    rejects the old "follower is always open" shortcut.
+    struct FollowerSocket
+    {
+        QTcpServer server;
+        bool gate{ false };
+        QList<QJsonObject> gateRequests;
+        QHash<QTcpSocket*, QByteArray> buffers;
+    };
+
+    QObject context;
+    const auto serveFollower = [&context](FollowerSocket& follower)
+    {
+        QObject::connect(&follower.server, &QTcpServer::newConnection,
+                         &context, [&follower, &context]()
+        {
+            while (follower.server.hasPendingConnections())
+            {
+                QTcpSocket* peer = follower.server.nextPendingConnection();
+                follower.buffers.insert(peer, QByteArray{});
+                QObject::connect(peer, &QTcpSocket::readyRead, &context,
+                                 [peer, &follower]()
+                {
+                    QByteArray& buffer = follower.buffers[peer];
+                    buffer.append(peer->readAll());
+
+                    int newline = buffer.indexOf('\n');
+                    while (newline >= 0)
+                    {
+                        const QByteArray line = buffer.left(newline);
+                        buffer.remove(0, newline + 1);
+                        newline = buffer.indexOf('\n');
+                        if (line.trimmed().isEmpty())
+                        {
+                            continue;
+                        }
+
+                        const QJsonObject request =
+                            QJsonDocument::fromJson(line).object();
+                        const QString method =
+                            request.value(QStringLiteral("method")).toString();
+                        QJsonObject reply;
+                        reply[QStringLiteral("jsonrpc")] = QStringLiteral("2.0");
+                        reply[QStringLiteral("id")] =
+                            request.value(QStringLiteral("id"));
+
+                        if (QStringLiteral("set_external_orders") == method)
+                        {
+                            follower.gateRequests.append(request);
+                            follower.gate =
+                                request.value(QStringLiteral("params"))
+                                    .toObject()
+                                    .value(QStringLiteral("enabled"))
+                                    .toBool();
+                            reply[QStringLiteral("result")] = QJsonObject{
+                                { QStringLiteral("external_orders_enabled"),
+                                  follower.gate },
+                            };
+                        }
+                        else
+                        {
+                            QJsonValue result;
+                            if (resultFor(request, result, follower.gate))
+                            {
+                                reply[QStringLiteral("result")] = result;
+                            }
+                            else
+                            {
+                                reply[QStringLiteral("error")] = QJsonObject{
+                                    { QStringLiteral("code"), -32601 },
+                                    { QStringLiteral("message"),
+                                      QStringLiteral("method not found: ")
+                                          + method },
+                                };
+                            }
+                        }
+                        peer->write(QJsonDocument(reply).toJson(
+                                        QJsonDocument::Compact) + '\n');
+                        peer->flush();
+                    }
+                });
+            }
+        });
+    };
+
+    FollowerSocket first;
+    FollowerSocket second;
+    QVERIFY(first.server.listen(QHostAddress::LocalHost, 0));
+    QVERIFY(second.server.listen(QHostAddress::LocalHost, 0));
+    serveFollower(first);
+    serveFollower(second);
+
+    QVariantMap firstAccount;
+    firstAccount[QStringLiteral("id")] = QStringLiteral("acct-first");
+    firstAccount[QStringLiteral("name")] = QStringLiteral("First");
+    firstAccount[QStringLiteral("port")] = first.server.serverPort();
+    QVariantMap secondAccount;
+    secondAccount[QStringLiteral("id")] = QStringLiteral("acct-second");
+    secondAccount[QStringLiteral("name")] = QStringLiteral("Second");
+    secondAccount[QStringLiteral("port")] = second.server.serverPort();
+
+    AccountControllers controllers;
+    controllers.sync(QVariantList{ firstAccount, secondAccount });
+    QCOMPARE(controllers.controllers().size(), 2);
+
+    auto* firstController = qobject_cast<EngineController*>(
+        controllers.controllerFor(QStringLiteral("acct-first")));
+    auto* secondController = qobject_cast<EngineController*>(
+        controllers.controllerFor(QStringLiteral("acct-second")));
+    QVERIFY(firstController != nullptr);
+    QVERIFY(secondController != nullptr);
+
+    controllers.connectAll();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        firstController->connectionState() == EngineController::ConnectionState::Ready, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        secondController->connectionState() == EngineController::ConnectionState::Ready, 5000);
+
+    // 2. Followers start with the engine gate closed; the combined property
+    //    is false until every follower is armed.
+    QVERIFY(!first.gate);
+    QVERIFY(!second.gate);
+    QVERIFY(!controllers.externalOrdersEnabled());
+
+    // 3. One master call arms both followers.
+    controllers.setExternalOrdersEnabled(true);
+    QTRY_VERIFY_WITH_TIMEOUT(first.gate && second.gate, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(controllers.externalOrdersEnabled(), 5000);
+    QCOMPARE(first.gateRequests.size(), 1);
+    QCOMPARE(second.gateRequests.size(), 1);
+    QCOMPARE(first.gateRequests.first()
+                 .value(QStringLiteral("params")).toObject()
+                 .value(QStringLiteral("enabled")).toBool(),
+             true);
+
+    // 4. One master call disarms both followers again.
+    controllers.setExternalOrdersEnabled(false);
+    QTRY_VERIFY_WITH_TIMEOUT(!first.gate && !second.gate, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!controllers.externalOrdersEnabled(), 5000);
+    QCOMPARE(first.gateRequests.size(), 2);
+    QCOMPARE(second.gateRequests.size(), 2);
+
+    // 5. A choice made while followers are disconnected is remembered: no
+    //    request is sent until each follower is Ready, then it is armed
+    //    automatically (this is what happens when the operator confirms the
+    //    startup prompt before the follower sockets finish attaching).
+    controllers.disconnectAll();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        firstController->connectionState() == EngineController::ConnectionState::Disconnected,
+        5000);
+    QTRY_VERIFY_WITH_TIMEOUT(
+        secondController->connectionState() == EngineController::ConnectionState::Disconnected,
+        5000);
+    const int beforeFirst = first.gateRequests.size();
+    const int beforeSecond = second.gateRequests.size();
+    controllers.setExternalOrdersEnabled(true);
+    QCOMPARE(first.gateRequests.size(), beforeFirst);
+    QCOMPARE(second.gateRequests.size(), beforeSecond);
+
+    controllers.connectAll();
+    QTRY_VERIFY_WITH_TIMEOUT(first.gate && second.gate, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(controllers.externalOrdersEnabled(), 5000);
+    QCOMPARE(first.gateRequests.size(), beforeFirst + 1);
+    QCOMPARE(second.gateRequests.size(), beforeSecond + 1);
+
+    controllers.disconnectAll();
 }
 
 void TestEngineController::dailyPnlRollup()
