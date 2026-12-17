@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Pulse.Client
 
-/// Account overview: the live CFD account beside the paper CFD account.
+/// Account overview: the simulated CFD account beside the live CFD account.
 ///
 /// The operator is trading gold CFD exclusively for now, so this page
 /// deliberately drops the per-market tab bar and the spot/futures legs.
@@ -231,11 +231,11 @@ Flickable {
         }
     }
 
-    /// Per-account cards for the positions grid: LIVE, SIM, then followers.
+    /// Per-account cards for the positions grid: SIM, LIVE, then followers.
     function positionCards() {
         const cards = [
-            { controller: root.liveController, title: qsTr("LIVE"), tone: "live" },
-            { controller: root.paperController, title: qsTr("SIM"), tone: "paper" }
+            { controller: root.paperController, title: qsTr("SIM"), tone: "paper" },
+            { controller: root.liveController, title: qsTr("LIVE"), tone: "live" }
         ]
         if (!root.ethPaperActive) {
             const followers = root.followerControllers
@@ -431,17 +431,34 @@ Flickable {
             }
         }
 
-        // -- Live vs paper, CFD only -----------------------------------------
+        // -- Simulated vs live, CFD only -------------------------------------
         //
         // The engine side has always allowed a live engine (8081) and a paper
         // engine (8082) to run together — they take different lock files.
         // The client attaches to the primary engine and mirrors the other
-        // port, so both CFD accounts are visible at once.
+        // port, so both CFD accounts are visible at once. SIM leads because
+        // the simulated stack is the one running the strategies; LIVE sits
+        // beside it for account comparison, with followers below.
         GridLayout {
             Layout.fillWidth: true
             columns: root.width < 760 ? 1 : 2
             columnSpacing: Style.gap
             rowSpacing: Style.gap
+
+            AccountSnapshotCard {
+                Layout.fillWidth: true
+                controller: root.paperController
+                market: root.cardMarket(root.paperController)
+                title: qsTr("SIM")
+                tone: "paper"
+                endpoint: "127.0.0.1:8082"
+                hint: root.ethPaperActive
+                      ? qsTr("ETH futures simulation on 127.0.0.1:8082.")
+                      : qsTr("Runs inside the live engine on port 8082.")
+                onHistoryRequested: root.openHistory(root.paperController,
+                                                     qsTr("SIM"), "paper",
+                                                     "127.0.0.1:8082")
+            }
 
             AccountSnapshotCard {
                 Layout.fillWidth: true
@@ -464,21 +481,6 @@ Flickable {
                 onHistoryRequested: root.openHistory(root.liveController,
                                                      qsTr("LIVE"), "live",
                                                      "127.0.0.1:8081")
-            }
-
-            AccountSnapshotCard {
-                Layout.fillWidth: true
-                controller: root.paperController
-                market: root.cardMarket(root.paperController)
-                title: qsTr("SIM")
-                tone: "paper"
-                endpoint: "127.0.0.1:8082"
-                hint: root.ethPaperActive
-                      ? qsTr("ETH futures simulation on 127.0.0.1:8082.")
-                      : qsTr("Runs inside the live engine on port 8082.")
-                onHistoryRequested: root.openHistory(root.paperController,
-                                                     qsTr("SIM"), "paper",
-                                                     "127.0.0.1:8082")
             }
 
             Repeater {
@@ -585,12 +587,14 @@ Flickable {
         //
         // The cards above answer "how much money"; these tables answer "what
         // is open". Each engine gets its own table because the two accounts
-        // are deliberately compared side by side. The only write action is the
-        // per-row Close button, which closes the whole position on the card's
-        // own engine after confirmation. The rows come from the controller's
-        // CFD-filtered positions model, so they cost no extra request, and the
-        // count is only shown once get_positions has replied (a dash means
-        // "not known yet", never "flat").
+        // are deliberately compared side by side. The grid keeps the same
+        // account order as the cards above: SIM first, then LIVE, followers
+        // after. The only write action is the per-row Close button, which
+        // closes the whole position on the card's own engine after
+        // confirmation. The rows come from the controller's CFD-filtered
+        // positions model, so they cost no extra request, and the count is
+        // only shown once get_positions has replied (a dash means "not known
+        // yet", never "flat").
         GridLayout {
             Layout.fillWidth: true
             // Two columns only when a full position row fits inside one card.

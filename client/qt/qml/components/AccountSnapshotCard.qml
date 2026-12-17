@@ -3,8 +3,8 @@ import QtQuick.Layouts
 import Pulse.Client
 
 /// One engine's account at a glance: equity, unrealised PnL, open positions
-/// and margin used. The dashboard renders two of these side by side, live and
-/// paper, both read-only.
+/// and margin used. The dashboard renders two of these side by side, simulated
+/// and live, both read-only.
 ///
 /// Presence is explicit: a disconnected engine shows dashes, never 0.00, so
 /// "no paper engine running" cannot be mistaken for "a flat paper account".

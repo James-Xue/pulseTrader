@@ -51,7 +51,7 @@ medium, 43 low. The recurring themes were:
    confirmation and authority live. The UI instead makes read-only status
    actionable and copyable. **SPC exception (2026-12-09):** the
    `refactor/single-process-client` dashboard adds one confirmed, per-row
-   **Close** button for CFD positions on both the LIVE and SIM cards; every
+   **Close** button for CFD positions on both the SIM and LIVE cards; every
    other mutation still belongs to the CLI/MCP.
 
 ## 3. Design system changes
@@ -109,7 +109,7 @@ field and combo box already show an accent border).
 
 ## 5. Page changes
 
-- **Dashboard**: two CFD account cards, LIVE (8081) and PAPER (8082), show
+- **Dashboard**: two CFD account cards, SIM (8082) first then LIVE (8081), show
   equity, unrealised PnL, open positions and margin side by side. The page is
   scoped to CFD while the gold desk is the only active business line: no
   market tabs and no spot/futures legs — positions, orders and engine
@@ -120,7 +120,7 @@ field and combo box already show an accent border).
   report the CFD leg says so instead of showing a flat account.
 - **Settings → Paper engine**: starts/stops a simulated engine the client owns
   (`EngineLauncher::startPaper`, `trading.paper.toml`, no live credentials) and
-  reports whether the dashboard's PAPER card is attached.
+  reports whether the dashboard's SIM card is attached.
 - **Positions**: totals row, leverage / SL / TP / liquidation columns, a
   row detail dialog with copyable `position_id`, explicit states.
 - **Orders**: headline figures come from the engine's authoritative summary,

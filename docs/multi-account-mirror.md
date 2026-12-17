@@ -165,7 +165,7 @@ Each distinct Gate API key/secret gets its own trade DB and account state:
   from the generated config at engine startup. Follow switches and
   multipliers write `control.json` and apply live (subject to the global
   direction switches).
-- **Dashboard**: one card and one positions table per account (LIVE, SIM, then
+- **Dashboard**: one card and one positions table per account (SIM, LIVE, then
   followers). Each real account card carries Follow / multiplier controls and
   its own History button; the close confirmation names the specific account.
 - **`test_account` control method**: builds a throwaway Gate REST client from

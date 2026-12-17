@@ -99,7 +99,7 @@ stack has no live placer at all, so a misrouted sim order fails closed with
 
 ### 4.1 Shared market data (2026-12-10)
 
-The dashboard renders the LIVE (8081) and SIM (8082) accounts side by side.
+The dashboard renders the SIM (8082) and LIVE (8081) accounts side by side.
 Each stack used to poll Gate's CFD ticker independently, so the two cards'
 prices and floating PnL drifted apart by a poll phase. The live engine now
 owns the only CFD ticker poll:
@@ -117,7 +117,7 @@ owns the only CFD ticker poll:
    200 ms; the exchange sync alone only re-marks every ~10 s.
 
 The Qt client additionally phase-locks the two controllers' poll timers
-(`EngineController::alignPolling`). Result: the LIVE and SIM cards update on
+(`EngineController::alignPolling`). Result: the SIM and LIVE cards update on
 the same tick and show identical market prices.
 
 ## 5. Configuration

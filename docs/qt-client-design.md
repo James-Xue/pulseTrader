@@ -52,7 +52,7 @@ Contents: [1 Goals](#1-goals--non-goals) · [2 Wire contract](#2-wire-contract-s
 `refactor/single-process-client` is a separate product line (see
 [single-process-client.md](single-process-client.md)). On that branch the
 dashboard exposes exactly one write action: a per-row **Close** button for CFD
-positions in both the LIVE (8081) and SIM (8082) cards. It calls
+positions in both the SIM (8082) and LIVE (8081) cards. It calls
 `close_position` with the engine `position_id` and no quantity (full close),
 behind a destructive confirmation dialog that names the account. Open orders,
 cancellation, parameter writes, grid and trigger control remain out of scope;

@@ -738,7 +738,7 @@ ApplicationWindow {
                         objectName: "pagesStack"
                         anchors.fill: parent
                         // Land on the Dashboard: the operator opens the
-                        // client to see the live and simulated accounts at a
+                        // client to see the simulated and live accounts at a
                         // glance. Any later navigation (sidebar, Ctrl+N)
                         // assigns this property as usual.
                         currentIndex: 0
