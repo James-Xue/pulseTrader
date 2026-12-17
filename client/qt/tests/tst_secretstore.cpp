@@ -202,6 +202,11 @@ void TestSecretStore::configMainnet()
     QVERIFY(rooted.contains(
         QStringLiteral("dbPath = \"/repo/data/trades.db\"")));
     QVERIFY(rooted.contains(QStringLiteral("markets = [\"cfd\"]")));
+    // The live aggregate stop-risk gate must match the deliberate 12% setting
+    // (2026-12-17: Main follower equity ~47.8 USD; 10% cap rejected a 4.97
+    // USD-stop mirror open).
+    QVERIFY(rooted.contains(
+        QStringLiteral("maxAggregateStopRiskFraction = 0.12")));
 }
 
 void TestSecretStore::configEmitsFollowAccounts()

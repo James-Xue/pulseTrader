@@ -413,8 +413,13 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
             // so the 5 USD-stop upgraded members could not mirror at all.
             // 10% admits one 5.5 USD stop; a 10 USD-stop member is still
             // rejected, and two consecutive stops approach the 20% breaker.
-            // Raise the fraction deliberately, never silently.
-            << "maxAggregateStopRiskFraction = 0.10\n"
+            // 2026-12-17: raised to 12% after the Main follower's equity fell
+            // to ~47.8 USD — its 10% cap (4.78) rejected the 4.97 USD stop of
+            // xau_supertrend_1m and silently skipped a mirror open. This is a
+            // single shared [risk] envelope (followers inherit it), so all
+            // real accounts move together. Raise the fraction deliberately,
+            // never silently.
+            << "maxAggregateStopRiskFraction = 0.12\n"
             << "maxSameDirectionPositions = 1\n"
             << "protective_exit_enabled = false\n"
             << "maxOrdersPerSec = 5\n";
