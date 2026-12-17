@@ -748,6 +748,7 @@ ApplicationWindow {
                             liveController: root.liveController
                             paperController: root.paperController
                             accountControllers: accountControllers
+                            primaryAccountName: accounts.profileName
                             ethPaperActive: engine.paperMode
                                             && engine.paperProfile === "eth"
                             monitorLauncher: monitorLauncher

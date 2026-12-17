@@ -166,8 +166,11 @@ Each distinct Gate API key/secret gets its own trade DB and account state:
   multipliers write `control.json` and apply live (subject to the global
   direction switches).
 - **Dashboard**: one card and one positions table per account (SIM, LIVE, then
-  followers). Each real account card carries Follow / multiplier controls and
-  its own History button; the close confirmation names the specific account.
+  followers). The primary real account uses the vault profile's account name
+  as its title when set (falling back to LIVE); follower cards and tables use
+  the follower's configured name. Each real account card carries Follow /
+  multiplier controls and its own History button; the close confirmation names
+  the specific account.
 - **`test_account` control method**: builds a throwaway Gate REST client from
   the supplied key/secret using the engine's network/proxy settings and
   queries `cfd`, `futures` or `spot` account endpoints; returns

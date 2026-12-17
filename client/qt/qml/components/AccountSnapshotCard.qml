@@ -24,8 +24,10 @@ Rectangle {
     /// One line telling the operator how to start this engine.
     property string hint: ""
     /// Show the account's own title even after the engine reports its mode.
-    /// Follower ([[real_accounts]]) stacks report mode "live" like the primary,
-    /// so their card uses the operator-facing account name instead of "LIVE".
+    /// Real-account cards (the primary live account and [[real_accounts]]
+    /// followers) report mode "live" alike, so they use the operator-facing
+    /// remark name instead of the generic "LIVE" label; an empty remark keeps
+    /// the LIVE fallback.
     property bool preferTitle: false
     /// Per-account follow controls (real accounts only; hidden by default).
     property bool showFollow: false

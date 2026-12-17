@@ -25,6 +25,18 @@ Flickable {
     property var accountControllers
     readonly property var followerControllers:
         root.accountControllers ? root.accountControllers.controllers : []
+    /// Operator-facing remark of the primary (live) account, from the vault
+    /// profile. Main.qml binds it from AccountService::profileName so renaming
+    /// the account on the Accounts page updates the dashboard live. Empty
+    /// keeps the historical LIVE label (older vaults never set a name).
+    property string primaryAccountName: ""
+    /// Card and positions-table title for the primary real account: its remark
+    /// when configured, otherwise LIVE. Real follower cards already show
+    /// their account name, so the primary account must not be the odd one out.
+    readonly property string primaryTitle: {
+        const name = root.primaryAccountName.trim()
+        return name.length > 0 ? name : qsTr("LIVE")
+    }
     /// Pending close request while the confirmation dialog is open. Stored as
     /// a plain object so the dialog still describes the row if the positions
     /// model refreshes underneath it.
@@ -235,7 +247,8 @@ Flickable {
     function positionCards() {
         const cards = [
             { controller: root.paperController, title: qsTr("SIM"), tone: "paper" },
-            { controller: root.liveController, title: qsTr("LIVE"), tone: "live" }
+            { controller: root.liveController, title: root.primaryTitle,
+              tone: "live" }
         ]
         if (!root.ethPaperActive) {
             const followers = root.followerControllers
@@ -464,7 +477,10 @@ Flickable {
                 Layout.fillWidth: true
                 controller: root.liveController
                 market: root.cardMarket(root.liveController)
-                title: qsTr("LIVE")
+                // The primary real account leads with its vault remark name
+                // (falling back to LIVE), mirroring the follower cards.
+                title: root.primaryTitle
+                preferTitle: true
                 tone: "live"
                 endpoint: "127.0.0.1:8081"
                 hint: root.ethPaperActive
@@ -476,10 +492,10 @@ Flickable {
                 followEnabled: root.followEnabledFor("live")
                 lotMultiplier: root.followMultiplierFor("live")
                 onFollowToggled: function(enabled) {
-                    root.requestFollow("live", qsTr("LIVE"), enabled)
+                    root.requestFollow("live", root.primaryTitle, enabled)
                 }
                 onHistoryRequested: root.openHistory(root.liveController,
-                                                     qsTr("LIVE"), "live",
+                                                     root.primaryTitle, "live",
                                                      "127.0.0.1:8081")
             }
 
