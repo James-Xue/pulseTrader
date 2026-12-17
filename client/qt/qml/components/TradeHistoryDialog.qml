@@ -453,7 +453,7 @@ Dialog {
             return root.isClosed(row) ? root.rowTime(row.exit_time_ms)
                                     : Format.dash
         case "side":
-            return root.sideLabel(row.side)
+            return row.orphan ? Format.dash : root.sideLabel(row.side)
         case "status":
             return root.isClosed(row) ? qsTr("Closed") : qsTr("Open")
         case "pnl":
@@ -464,7 +464,7 @@ Dialog {
             return root.isClosed(row)
                    ? Format.signed(root.rowNetPnl(row)) : Format.dash
         case "entry":
-            return Format.price(row.entry_price)
+            return row.orphan ? Format.dash : Format.price(row.entry_price)
         case "exit":
             return root.isClosed(row) ? Format.price(row.exit_price)
                                     : Format.dash

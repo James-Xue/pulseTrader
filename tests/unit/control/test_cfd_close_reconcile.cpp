@@ -266,13 +266,23 @@ class CfdCloseReconcileTest : public ::testing::Test
             });
     }
 
-    trade_recorder::TradeRecord singleTradeRow() const
+    /// Find a persisted row by order id; fails the test when absent.
+    trade_recorder::TradeRecord rowByOrderId(const std::string &order_id) const
     {
         const auto trades = m_recorder->getTrades("XAUUSD");
         EXPECT_TRUE(ok(trades));
-        const auto &rows = value(trades);
-        EXPECT_EQ(1u, rows.size());
-        return rows.empty() ? trade_recorder::TradeRecord{} : rows.front();
+        if (ok(trades))
+        {
+            for (const auto &row : value(trades))
+            {
+                if (row.order_id == order_id)
+                {
+                    return row;
+                }
+            }
+        }
+        ADD_FAILURE() << "missing trade row " << order_id;
+        return trade_recorder::TradeRecord{};
     }
 
     /// Persist an engine-style CFD entry row (fee booked on the entry leg).
@@ -344,19 +354,30 @@ TEST_F(CfdCloseReconcileTest, ClosePositionRecordsVenueFillPrice)
     ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
     EXPECT_FALSE(m_positionMgr->getPosition(pos_id).has_value());
 
-    const auto &row = singleTradeRow();
-    EXPECT_EQ(std::string("close_") + kTicket, row.order_id);
+    // The manual/synced position had no entry row: the close path now writes
+    // a synthetic opening leg from the venue history, so the pair renders
+    // with its true open time/price/side (2026-12-17).
+    ASSERT_EQ(2u, allTradeRows().size());
+    const auto row = rowByOrderId(std::string("close_") + kTicket);
     EXPECT_EQ("buy", row.side);
     // Venue close_price 3671.87, NOT the last mark 3672.39.
     EXPECT_DOUBLE_EQ(3671.87, row.avg_fill_price);
     EXPECT_NEAR(3.14, row.pnl, 1e-6);
-    // No entry row exists in this fixture (manual/synced position), so the
-    // exit row carries the venue's one-time commission.
+    // The exit row still carries the venue's one-time commission.
     EXPECT_DOUBLE_EQ(0.06, row.fees);
     EXPECT_EQ(1797296642000000000LL, row.timestamp_ns);
     EXPECT_EQ(std::string(kTicket), row.exchange_position_id);
     EXPECT_EQ("filled", row.final_status);
     EXPECT_EQ("cfd", row.market_type);
+
+    const auto entry_row = rowByOrderId(std::string("ext_open_") + kTicket);
+    EXPECT_EQ("sell", entry_row.side);
+    EXPECT_DOUBLE_EQ(3675.01, entry_row.avg_fill_price);
+    EXPECT_DOUBLE_EQ(0.0, entry_row.fees);
+    EXPECT_DOUBLE_EQ(0.0, entry_row.pnl);
+    EXPECT_EQ(1797296527000000000LL, entry_row.timestamp_ns);
+    EXPECT_EQ(std::string(kTicket), entry_row.exchange_position_id);
+    EXPECT_EQ(std::string("close_") + kTicket, entry_row.strategy_name);
 
     const auto reports = m_cfdTracker->recentReports(1);
     ASSERT_EQ(1u, reports.size());
@@ -400,9 +421,11 @@ TEST_F(CfdCloseReconcileTest, ClosePositionRetriesUntilHistoryShowsTheFill)
         nlohmann::json{ { "position_id", pos_id } });
     ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
     EXPECT_GE(history_calls->load(), 2);
-    EXPECT_DOUBLE_EQ(3671.87, singleTradeRow().avg_fill_price);
-    EXPECT_NEAR(3.14, singleTradeRow().pnl, 1e-6);
-    EXPECT_DOUBLE_EQ(0.06, singleTradeRow().fees);
+    const auto row = rowByOrderId(std::string("close_") + kTicket);
+    EXPECT_DOUBLE_EQ(3671.87, row.avg_fill_price);
+    EXPECT_NEAR(3.14, row.pnl, 1e-6);
+    EXPECT_DOUBLE_EQ(0.06, row.fees);
+    EXPECT_EQ(2u, allTradeRows().size()); // synthetic entry + exit
 }
 
 TEST_F(CfdCloseReconcileTest, ClosePositionFallsBackToMarkWhenHistoryMissing)
@@ -414,9 +437,13 @@ TEST_F(CfdCloseReconcileTest, ClosePositionFallsBackToMarkWhenHistoryMissing)
         nlohmann::json{ { "position_id", pos_id } });
     ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
 
-    const auto &row = singleTradeRow();
+    ASSERT_EQ(2u, allTradeRows().size()); // local-Position entry + mark exit
+    const auto row = rowByOrderId(std::string("close_") + kTicket);
     EXPECT_DOUBLE_EQ(3672.39, row.avg_fill_price);
     EXPECT_NEAR(2.62, row.pnl, 1e-9);
+    const auto entry_row = rowByOrderId(std::string("ext_open_") + kTicket);
+    EXPECT_EQ("sell", entry_row.side);
+    EXPECT_DOUBLE_EQ(3675.01, entry_row.avg_fill_price);
 
     int history_calls = 0;
     for (const auto &req : m_server.requests())
@@ -441,16 +468,27 @@ TEST_F(CfdCloseReconcileTest, GhostPruneRecordsVenueFillPrice)
     EXPECT_EQ(1, summary.value("pruned", 0));
     EXPECT_TRUE(m_positionMgr->getAllPositions().empty());
 
-    const auto &row = singleTradeRow();
-    EXPECT_EQ(std::string("ext_close_") + kTicket, row.order_id);
+    // The ghost close writes both the synthetic opening leg (from the venue
+    // history) and the exit leg, so the history pairs open and close.
+    ASSERT_EQ(2u, allTradeRows().size());
+    const auto row = rowByOrderId(std::string("ext_close_") + kTicket);
     EXPECT_EQ("buy", row.side);
     // Venue close_price 3671.87, NOT the last mark 3672.39.
     EXPECT_DOUBLE_EQ(3671.87, row.avg_fill_price);
     EXPECT_NEAR(3.14, row.pnl, 1e-6);
-    // Exit-only row (no entry in trades.db): carries the venue commission.
+    // Exit row carries the venue commission; the entry leg is pnl/fee-free.
     EXPECT_DOUBLE_EQ(0.06, row.fees);
     EXPECT_EQ(1797296642000000000LL, row.timestamp_ns);
     EXPECT_EQ(std::string(kTicket), row.exchange_position_id);
+
+    const auto entry_row = rowByOrderId(std::string("ext_open_") + kTicket);
+    EXPECT_EQ("sell", entry_row.side);
+    EXPECT_DOUBLE_EQ(3675.01, entry_row.avg_fill_price);
+    EXPECT_DOUBLE_EQ(0.0, entry_row.fees);
+    EXPECT_DOUBLE_EQ(0.0, entry_row.pnl);
+    EXPECT_EQ(1797296527000000000LL, entry_row.timestamp_ns);
+    EXPECT_EQ(std::string(kTicket), entry_row.exchange_position_id);
+    EXPECT_EQ(std::string("ext_close_") + kTicket, entry_row.strategy_name);
 }
 
 TEST_F(CfdCloseReconcileTest, GhostPruneFallsBackToMarkWhenHistoryMissing)
@@ -464,10 +502,15 @@ TEST_F(CfdCloseReconcileTest, GhostPruneFallsBackToMarkWhenHistoryMissing)
     const auto summary = m_services->syncPositions();
     EXPECT_EQ(1, summary.value("pruned", 0));
 
-    const auto &row = singleTradeRow();
-    EXPECT_EQ(std::string("ext_close_") + kTicket, row.order_id);
+    ASSERT_EQ(2u, allTradeRows().size());
+    const auto row = rowByOrderId(std::string("ext_close_") + kTicket);
     EXPECT_DOUBLE_EQ(3672.39, row.avg_fill_price);
     EXPECT_NEAR(2.62, row.pnl, 1e-9);
+    // Without a venue history row the opening leg falls back to the imported
+    // Position's own open_time / entry_price.
+    const auto entry_row = rowByOrderId(std::string("ext_open_") + kTicket);
+    EXPECT_EQ("sell", entry_row.side);
+    EXPECT_DOUBLE_EQ(3675.01, entry_row.avg_fill_price);
 }
 
 TEST_F(CfdCloseReconcileTest, OfflineClosedEntryIsReconciledOnStartupSync)

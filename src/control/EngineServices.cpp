@@ -575,6 +575,102 @@ bool EngineServices::hasBookedCfdEntry(const std::string &symbol,
     return false;
 }
 
+bool EngineServices::recordManualEntryLeg(const risk::Position &pos,
+                                          const std::string &exit_order_id,
+                                          std::int64_t venue_open_ms,
+                                          double venue_open_price,
+                                          double leverage,
+                                          double quanto_multiplier)
+{
+#ifdef PULSE_ENABLE_SQLITE
+    if (nullptr == m_tradeRecorder || MarketType::Cfd != pos.market_type
+        || pos.quantity <= 0.0)
+    {
+        return false;
+    }
+    const std::string ref = pos.exchange_position_id.empty()
+                                ? pos.position_id
+                                : pos.exchange_position_id;
+    if (ref.empty())
+    {
+        return false;
+    }
+    // Engine-opened positions already have their entry leg. Only a manual /
+    // exchange-synced position needs the synthetic opening row.
+    if (hasBookedCfdEntry(pos.symbol, ref, pos.exchange_position_id,
+                          pos.strategy_id))
+    {
+        return false;
+    }
+    // 1. True opening time: the venue's history row first (authoritative,
+    //    survives restarts and manual app opens), then the imported Position.
+    const Timestamp open_time =
+        venue_open_ms > 0 ? execution::cfdTimestampFromMs(venue_open_ms)
+                          : pos.open_time;
+    if (open_time.time_since_epoch().count() <= 0)
+    {
+        PULSE_LOG_WARN("app",
+            "manual entry leg skipped for {}: no opening time available", ref);
+        return false;
+    }
+    // 2. Opening price: venue price_open first, then the imported entry price.
+    const double entry_price =
+        venue_open_price > 0.0 ? venue_open_price : pos.entry_price;
+    if (entry_price <= 0.0)
+    {
+        PULSE_LOG_WARN("app",
+            "manual entry leg skipped for {}: no opening price available",
+            ref);
+        return false;
+    }
+    // 3. Build the entry leg. Its order_id is not a close prefix, so the
+    //    history merge pairs it with ext_close_*/close_* by the shared
+    //    exchange_position_id. The exit row keeps the realised PnL and (for
+    //    manual positions) the venue commission.
+    execution::ExecutionReport entry;
+    entry.order_id            = "ext_open_" + ref;
+    entry.client_order_id     = exit_order_id;
+    entry.symbol              = pos.symbol;
+    entry.side                = pos.side;
+    entry.type                = OrderType::Market;
+    entry.requested_qty       = pos.quantity;
+    entry.filled_qty          = pos.quantity;
+    entry.avg_fill_price      = entry_price;
+    entry.submit_mid_price    = entry_price;
+    entry.slippage_bps        = 0.0;
+    entry.fees                = 0.0;
+    entry.latency             = std::chrono::milliseconds{ 0 };
+    entry.submit_time         = open_time;
+    entry.fill_time           = open_time;
+    entry.final_status        = OrderStatus::Filled;
+    entry.exchange_position_id = ref;
+    const auto recorded = m_tradeRecorder->recordTrade(
+        entry, 0.0, exit_order_id, MarketType::Cfd, leverage,
+        quanto_multiplier, /*position_id=*/std::string{});
+    if (!ok(recorded))
+    {
+        PULSE_LOG_WARN("app", "manual entry leg {} not recorded: {}",
+                       entry.order_id, error(recorded).message);
+        return false;
+    }
+    PULSE_LOG_INFO("app",
+        "Recorded manual entry leg: id={} {} {} {:.6f} @ {:.2f} "
+        "(exit {})",
+        entry.order_id, entry.symbol,
+        (Side::Buy == entry.side) ? "BUY" : "SELL",
+        entry.filled_qty, entry.avg_fill_price, exit_order_id);
+    return true;
+#else
+    (void)pos;
+    (void)exit_order_id;
+    (void)venue_open_ms;
+    (void)venue_open_price;
+    (void)leverage;
+    (void)quanto_multiplier;
+    return false;
+#endif
+}
+
 double EngineServices::spotPriceUsdt(const std::string &currency)
 {
     // 1. USDT is the quote currency, so its value is exactly 1.0.
@@ -2853,6 +2949,14 @@ EngineServices::closePosition(const nlohmann::json &params)
         report.exchange_position_id = exchange_pid;
         report.mfe_usd = mfe_usd;
         report.mae_usd = mae_usd;
+        // Synced/manual position closed through the engine: write its missing
+        // opening leg first (after the fee decision above) so the history
+        // merge pairs entry and exit instead of reusing the close row.
+        (void)recordManualEntryLeg(
+            pos, report.order_id,
+            venue_fill.has_value() ? venue_fill->time_create_ms : 0,
+            venue_fill.has_value() ? venue_fill->price_open : 0.0,
+            pos.leverage, pos.quanto_multiplier);
         m_orderFlow.recordCfdClose(report, realized, pos.leverage,
                                    pos.quanto_multiplier);
 
@@ -4476,6 +4580,14 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
     report.fill_time         = fill_time;
     report.final_status      = OrderStatus::Filled;
     report.exchange_position_id = pos.exchange_position_id;
+    // A position opened in the Gate app has no entry row: write one now from
+    // the venue history row (or the imported Position) so the history table
+    // shows the true open time/price/side instead of duplicating the close.
+    (void)recordManualEntryLeg(
+        pos, report.order_id,
+        venue_fill.has_value() ? venue_fill->time_create_ms : 0,
+        venue_fill.has_value() ? venue_fill->price_open : 0.0,
+        pos.leverage, pos.quanto_multiplier);
     m_orderFlow.recordExternalClose(report, realized, pos.market_type,
                                     pos.leverage, pos.quanto_multiplier,
                                     exit_estimated);

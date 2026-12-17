@@ -980,6 +980,13 @@ void TestEngineController::mergedHistoryPairsLegs()
              QStringLiteral("closed"));
     QCOMPARE(orphan.value(QStringLiteral("exit_time_ms")).toLongLong(),
              static_cast<qint64>(30000));
+    // The close row must not be reused as the entry: no open time, entry
+    // price or side is known for an orphan exit (2026-12-17 manual trades).
+    QVERIFY(orphan.value(QStringLiteral("orphan")).toBool());
+    QCOMPARE(orphan.value(QStringLiteral("entry_time_ms")).toLongLong(),
+             static_cast<qint64>(0));
+    QCOMPARE(orphan.value(QStringLiteral("entry_price")).toDouble(), 0.0);
+    QVERIFY(orphan.value(QStringLiteral("side")).toString().isEmpty());
 
     // A partial reduce-only close (4 of 10) stays open: the remaining six
     // lots must not disappear behind a fabricated close time.

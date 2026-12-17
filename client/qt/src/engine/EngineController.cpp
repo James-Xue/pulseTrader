@@ -1128,9 +1128,14 @@ QVariantList EngineController::mergedTradeHistory() const
                 entry = leg;
             }
         }
-        if (entry.isEmpty())
+        const bool orphanEntry = entry.isEmpty();
+        if (orphanEntry)
         {
-            // An orphan exit: the earliest leg is the display anchor.
+            // An orphan exit: the earliest leg is the display anchor for the
+            // symbol/strategy fields, but its time, price and side must NOT
+            // be presented as the entry's (2026-12-17: manual app trades
+            // rendered Open time = Close time and the exit side/price as the
+            // entry because this row was reused wholesale).
             entry = legs.first().toMap();
         }
 
@@ -1217,19 +1222,26 @@ QVariantList EngineController::mergedTradeHistory() const
         }
 
         const qint64 entryMs =
-            entry.value(QStringLiteral("time_ms")).toLongLong();
+            orphanEntry
+                ? 0
+                : entry.value(QStringLiteral("time_ms")).toLongLong();
         QVariantMap order;
         order[QStringLiteral("key")] = group.first;
         order[QStringLiteral("symbol")] =
             entry.value(QStringLiteral("symbol"));
-        order[QStringLiteral("side")] = entry.value(QStringLiteral("side"));
+        order[QStringLiteral("side")] =
+            orphanEntry ? QString() : entry.value(QStringLiteral("side"));
         order[QStringLiteral("quantity")] =
             entry.value(QStringLiteral("quantity"));
         order[QStringLiteral("entry_price")] =
-            entry.value(QStringLiteral("price"));
+            orphanEntry ? 0.0 : entry.value(QStringLiteral("price"));
         order[QStringLiteral("entry_time_ms")] = entryMs;
         order[QStringLiteral("exit_price")] = exitPrice;
         order[QStringLiteral("exit_time_ms")] = exitMs;
+        // True when the entry leg was never recorded (a manual app trade or a
+        // pre-window fill): the UI renders the missing entry fields as "—"
+        // instead of echoing the close row.
+        order[QStringLiteral("orphan")] = orphanEntry;
         // pnl stays the realised price PnL (gross) for the expanded exit leg;
         // the collapsed "Net PnL" column uses net_pnl, which subtracts both
         // legs' fees so the row reconciles with the Fees column (2026-12-13).

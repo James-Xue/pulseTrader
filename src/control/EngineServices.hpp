@@ -759,6 +759,23 @@ class EngineServices
                                          const std::string &ticket,
                                          const std::string &client_order_id)
         const;
+
+    /// Record the missing opening leg for a synced/manual CFD position whose
+    /// exit is being traced (2026-12-17). Positions opened in the Gate app
+    /// have no engine entry row; without one the history merge reuses the
+    /// close row as the entry and shows open time = close time, with the
+    /// entry side/price taken from the exit. Prefers the venue's
+    /// positions/history time_create / price_open, falling back to the local
+    /// Position's open_time / entry_price. No-op when an entry row already
+    /// exists or no opening time is known. Returns true when a row was
+    /// written. The exit row keeps the realised PnL and (for manual positions)
+    /// the venue commission, so the synthetic leg carries pnl = fees = 0.
+    [[nodiscard]] bool recordManualEntryLeg(const risk::Position &pos,
+                                            const std::string &exit_order_id,
+                                            std::int64_t venue_open_ms,
+                                            double venue_open_price,
+                                            double leverage,
+                                            double quanto_multiplier);
 };
 
 } // namespace pulse::control

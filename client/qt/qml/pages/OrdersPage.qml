@@ -1329,9 +1329,11 @@ ColumnLayout {
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[1])
                                 }
                                 SelectableText {
-                                    text: root.sideLabel(order.side)
-                                    color: "buy" === String(order.side)
-                                           ? Style.upColor : Style.downColor
+                                    text: order.orphan ? Format.dash : root.sideLabel(order.side)
+                                    color: order.orphan
+                                           ? Style.secondaryText
+                                           : ("buy" === String(order.side)
+                                              ? Style.upColor : Style.downColor)
                                     font.pixelSize: Style.fontSizeSmall
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[2])
                                 }
@@ -1367,11 +1369,16 @@ ColumnLayout {
                                 SelectableText {
                                     // Closed round trips show both prices so
                                     // the move is explicit; an open trip only
-                                    // has its entry price.
-                                    text: order.status === "closed"
-                                          ? Format.price(order.entry_price)
-                                            + " → " + Format.price(order.exit_price)
-                                          : Format.price(order.entry_price)
+                                    // has its entry price. An orphan exit has
+                                    // no known entry: show "— → exit" rather
+                                    // than echoing the close price as entry.
+                                    text: order.orphan
+                                          ? Format.dash + " → "
+                                            + Format.price(order.exit_price)
+                                          : (order.status === "closed"
+                                             ? Format.price(order.entry_price)
+                                               + " → " + Format.price(order.exit_price)
+                                             : Format.price(order.entry_price))
                                     color: Style.text
                                     font.pixelSize: Style.fontSizeSmall
                                     font.family: Style.monoFamily

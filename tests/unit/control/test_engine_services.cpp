@@ -2673,10 +2673,30 @@ TEST_F(PaperEngineServicesTest, ClosePositionRecordsTheVenueFee)
     const auto trades = m_recorder->getTrades("XAUUSD");
     ASSERT_TRUE(ok(trades)) << error(trades).message;
     const auto &rows = value(trades);
-    ASSERT_EQ(1u, rows.size());
-    EXPECT_EQ("close_" + pid, rows[0].order_id);
-    EXPECT_NEAR(-3.77, rows[0].pnl, 1e-9);
-    EXPECT_NEAR(0.06, rows[0].fees, 1e-9);
+    // Manual/synced close writes the synthetic opening leg plus the exit row
+    // (2026-12-17: without the entry leg the history reused the close row).
+    ASSERT_EQ(2u, rows.size());
+    const trade_recorder::TradeRecord *exit_row = nullptr;
+    const trade_recorder::TradeRecord *entry_row = nullptr;
+    for (const auto &row : rows)
+    {
+        if (row.order_id == "close_" + pid)
+        {
+            exit_row = &row;
+        }
+        else if (row.order_id == "ext_open_" + pid)
+        {
+            entry_row = &row;
+        }
+    }
+    ASSERT_NE(nullptr, exit_row);
+    ASSERT_NE(nullptr, entry_row);
+    EXPECT_NEAR(-3.77, exit_row->pnl, 1e-9);
+    EXPECT_NEAR(0.06, exit_row->fees, 1e-9);
+    EXPECT_EQ("sell", entry_row->side);
+    EXPECT_DOUBLE_EQ(3621.38, entry_row->avg_fill_price);
+    EXPECT_NEAR(0.0, entry_row->pnl, 1e-12);
+    EXPECT_NEAR(0.0, entry_row->fees, 1e-12);
     EXPECT_TRUE(m_positionMgr->getAllPositions().empty());
 }
 
