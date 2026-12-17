@@ -137,6 +137,12 @@ struct Position
     std::string exchange_position_id; ///< Exchange-side position id (TradFi CFD
                                       ///< only — the close endpoint requires it;
                                       ///< the internal position_id is engine-local).
+    /// Opening order ticket for CFD positions this engine opened. Gate's close
+    /// endpoint keys on the opening order id, which can differ from the
+    /// position-record id in exchange_position_id. Empty for synced/manual
+    /// imports; closePosition resolves it from order history in that case.
+    /// Internal hint only — never serialized to snapshots.
+    std::string opening_ticket;
 
     // Exchange-native protective stops (TradFi CFD only, from the position's
     // price_sl / price_tp). 0.0 = none attached. Refreshed by position sync
@@ -172,6 +178,7 @@ struct Position
         , liquidation_price{ 0.0 }
         , quanto_multiplier{ 1.0 }
         , exchange_position_id{}
+        , opening_ticket{}
         , sl_price{ 0.0 }
         , tp_price{ 0.0 }
         , mfe_usd{ 0.0 }

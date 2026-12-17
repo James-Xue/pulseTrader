@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 
 namespace pulse::control
 {
@@ -572,7 +574,17 @@ OrderFlowExecutor::placeOrder(const execution::OrderRequest &req,
     //    Gate.io sets leverage at the position level, not per order, so the
     //    account's current setting (e.g. 200x) would silently apply instead
     //    of the strategy's configured multiple.
-    std::lock_guard rest_lock(m_restMutex);
+    //
+    //    Latency instrumentation (2026-12-17): time the mutex wait, the REST
+    //    placement and the immediate fill poll separately so a slow
+    //    open_order can be attributed without a profiler. One INFO line is
+    //    emitted per placed order (orders are sparse; ticker traffic is not).
+    const auto timing_start = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> rest_lock(m_restMutex);
+    const auto locked_at = std::chrono::steady_clock::now();
+    const auto lock_wait_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            locked_at - timing_start).count();
     if (MarketType::Futures == order_req.market_type && order_req.leverage > 0.0)
     {
         auto lev = placer->setLeverage(order_req.symbol, order_req.leverage);
@@ -601,6 +613,10 @@ OrderFlowExecutor::placeOrder(const execution::OrderRequest &req,
     }
 
     auto &resp = value(result);
+    const auto placed_at = std::chrono::steady_clock::now();
+    const auto place_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            placed_at - locked_at).count();
     log_app->info("Order PLACED: id={} status={}",
                   resp.order_id,
                   static_cast<int>(resp.status));
@@ -638,6 +654,7 @@ OrderFlowExecutor::placeOrder(const execution::OrderRequest &req,
     }
 
     // 6. Track order lifecycle via WS + REST polling fallback.
+    std::int64_t poll_ms = 0;
     if (tracker)
     {
         tracker->trackOrder(resp.order_id,
@@ -668,7 +685,10 @@ OrderFlowExecutor::placeOrder(const execution::OrderRequest &req,
             || (OrderType::Market == order_req.type);
         if (needs_immediate_poll)
         {
+            const auto poll_start = std::chrono::steady_clock::now();
             auto poll = tracker->pollOrderStatus(resp.order_id);
+            poll_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - poll_start).count();
             if (!ok(poll))
             {
                 log_app->warn("Order {} filled on exchange but status poll failed: {}",
@@ -676,6 +696,16 @@ OrderFlowExecutor::placeOrder(const execution::OrderRequest &req,
             }
         }
     }
+
+    // Latency summary (one line per placed order): the three components map
+    // directly to the measured stalls — mutex contention (wait), REST POST
+    // (place), and the synchronous fill poll (poll). total includes the
+    // small bookkeeping between them.
+    log_app->info(
+        "Open timing: id={} wait_ms={} place_ms={} poll_ms={} total_ms={}",
+        resp.order_id, lock_wait_ms, place_ms, poll_ms,
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - timing_start).count());
 
     return result;
 }
@@ -964,6 +994,16 @@ void OrderFlowExecutor::onOrderComplete(
                 // (the internal position_id is engine-local).
                 m_positionMgr.setExchangePositionId(
                     value(open_result), report.exchange_position_id);
+            }
+            if (MarketType::Cfd == mt && !report.order_id.empty()
+                && !report.exchange_position_id.empty())
+            {
+                // The fill report's order id is the opening ticket Gate's
+                // close endpoint expects. Remember it so close_position can
+                // skip the 0.4-0.9 s order-history lookup; synced/manual
+                // positions have no ticket and keep the resolver fallback.
+                m_positionMgr.setOpeningTicket(value(open_result),
+                                               report.order_id);
             }
         }
     }

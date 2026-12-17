@@ -139,16 +139,22 @@ class OrderFlowTest : public ::testing::Test
     /// Simulate a CFD list-poll fill (state=2/finished=1 + the fill fields
     /// pollCfdOrderStatus synthesizes from the positions fallback) through
     /// the CFD tracker — same completion-callback path as live fills.
-    void completeCfdOrder(const std::string &order_id, double qty, double price)
+    void completeCfdOrder(const std::string &order_id, double qty, double price,
+                          const std::string &exchange_id = "")
     {
-        m_cfdTracker->testSimulateCfdPoll(nlohmann::json{
+        nlohmann::json update{
             { "order_id", order_id },
             { "state", 2 },
             { "finished", 1 },
             { "filled_volume", std::to_string(qty) },
             { "fill_price", std::to_string(price) },
             { "fee", "-0.06" },
-        });
+        };
+        if (!exchange_id.empty())
+        {
+            update["exchange_position_id"] = exchange_id;
+        }
+        m_cfdTracker->testSimulateCfdPoll(update);
     }
 
     /// Simulate a cancelled (or partially-filled-then-cancelled) order report.
@@ -666,10 +672,18 @@ TEST_F(OrderFlowTest, OrderUpdateCallbackReportsTheReportingTrackersMarket)
 
     const auto result = m_flow->placeOrder(req);
     ASSERT_TRUE(ok(result)) << error(result).message;
-    completeCfdOrder(value(result).order_id, 0.01, 4400.0);
+    const auto cfd_order_id = value(result).order_id;
+    completeCfdOrder(cfd_order_id, 0.01, 4400.0, "exchange-123");
 
     EXPECT_EQ(1, calls);
     EXPECT_EQ(MarketType::Cfd, seen);
+
+    // The engine-opened CFD position remembers its opening order ticket so
+    // close_position can skip the order-history lookup.
+    const auto positions = m_positionMgr->getAllPositions();
+    ASSERT_EQ(1u, positions.size());
+    EXPECT_EQ("exchange-123", positions[0].exchange_position_id);
+    EXPECT_EQ(cfd_order_id, positions[0].opening_ticket);
 }
 
 TEST_F(OrderFlowTest, ThrowingOrderUpdateCallbackDoesNotBreakBookkeeping)

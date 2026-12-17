@@ -397,6 +397,17 @@ void PositionManager::setExchangePositionId(
     }
 }
 
+void PositionManager::setOpeningTicket(const std::string &position_id,
+                                       const std::string &opening_ticket)
+{
+    std::unique_lock<std::shared_mutex> write_lock(m_mutex);
+    auto it = m_positions.find(position_id);
+    if (m_positions.end() != it)
+    {
+        it->second.opening_ticket = opening_ticket;
+    }
+}
+
 void PositionManager::setOrigin(const std::string &position_id,
                                 const std::string &origin)
 {

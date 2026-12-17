@@ -171,6 +171,13 @@ class PositionManager
     void setExchangePositionId(const std::string &position_id,
                                const std::string &exchange_position_id);
 
+    /// Record the opening order ticket for an engine-opened CFD position.
+    /// closePosition uses it before falling back to the 0.4-0.9 s
+    /// order-history lookup; an empty ticket (synced/manual imports) keeps the
+    /// historical resolver path. Thread-safe; a missing id is a no-op.
+    void setOpeningTicket(const std::string &position_id,
+                          const std::string &opening_ticket);
+
     /// Record where a position came from ("strategy" / "manual" / "external"
     /// / "hedge")
     /// so the exit-owning layers can tell a caller-authoritative position

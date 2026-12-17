@@ -173,19 +173,37 @@ GateRestClient::GateRestClient(const ExchangeConfig &config, MarketType market_t
     ensureCurlInit();
 }
 
-GateRestClient::~GateRestClient() = default;
+GateRestClient::~GateRestClient()
+{
+    if (nullptr != m_curl)
+    {
+        curl_easy_cleanup(static_cast<CURL *>(m_curl));
+        m_curl = nullptr;
+    }
+}
 
 GateRestClient::GateRestClient(GateRestClient &&other) noexcept
     : m_config(std::move(other.m_config))
     , m_marketType(other.m_marketType)
     , m_abortRequested(other.m_abortRequested.load(std::memory_order_acquire))
 {
+    std::lock_guard<std::mutex> lock(other.m_curlMutex);
+    m_curl = other.m_curl;
+    other.m_curl = nullptr;
 }
 
 GateRestClient &GateRestClient::operator=(GateRestClient &&other) noexcept
 {
     if (this != &other)
     {
+        std::scoped_lock lock(m_curlMutex, other.m_curlMutex);
+        if (nullptr != m_curl)
+        {
+            curl_easy_cleanup(static_cast<CURL *>(m_curl));
+            m_curl = nullptr;
+        }
+        m_curl = other.m_curl;
+        other.m_curl = nullptr;
         m_config = std::move(other.m_config);
         m_marketType = other.m_marketType;
         m_abortRequested.store(other.m_abortRequested.load(std::memory_order_acquire),
@@ -208,12 +226,13 @@ void GateRestClient::cancelRequests()
 // doRequest — single HTTP request, no retry
 //
 // Steps:
-//   1. Create a curl easy handle
+//   1. Reuse the client's persistent curl easy handle (or create it lazily)
+//      and reset its per-request options while keeping its connection cache
 //   2. Set URL, headers (Content-Type + auth), write callback
 //   3. Configure method-specific options (POST body, DELETE custom request)
 //   4. Set timeout from config
 //   5. Execute and collect response
-//   6. Clean up handle and return
+//   6. Free the per-request header list (the handle stays alive for reuse)
 // ---------------------------------------------------------------------------
 HttpResponse GateRestClient::doRequest(
         const std::string &method,
@@ -221,16 +240,32 @@ HttpResponse GateRestClient::doRequest(
         const std::string &sign_header_key,
         const std::string &sign_header_sign,
         const std::string &sign_header_timestamp,
-        const std::string &body)
+        const std::string &body,
+        bool non_idempotent_post)
 {
     HttpResponse response;
 
-    CURL *curl = curl_easy_init();
+    // One request at a time per client: the handle is not thread-safe, and
+    // callers normally serialize via rest_mutex already. The lock also makes
+    // incidental single-threaded callers safe.
+    std::lock_guard<std::mutex> curl_lock(m_curlMutex);
+    if (nullptr == m_curl)
+    {
+        m_curl = curl_easy_init();
+    }
+    CURL *curl = static_cast<CURL *>(m_curl);
     if (nullptr == curl)
     {
         response.body = "curl_easy_init failed";
         return response;
     }
+    // Reset all options (method, POST body, headers, callbacks, timeouts)
+    // while keeping live connections, the DNS cache and TLS session state.
+    curl_easy_reset(curl);
+    const auto request_started_at = std::chrono::steady_clock::now();
+    const bool recently_used =
+        m_lastRequestAt.time_since_epoch().count() != 0
+        && request_started_at - m_lastRequestAt < std::chrono::seconds(1);
 
     // 1. Build HTTP headers
     struct curl_slist *headers = nullptr;
@@ -251,6 +286,21 @@ HttpResponse GateRestClient::doRequest(
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(m_config.restTimeoutMs));
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 5000L);
+    // Keep-alive policy: proactive keepalive probes and a bounded connection
+    // age so a long-idle cached socket is not picked up indefinitely. A dead
+    // reused connection on a GET is handled by the normal retry loop.
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 10L);
+    curl_easy_setopt(curl, CURLOPT_MAXAGE_CONN, 300L);
+    if (non_idempotent_post && !recently_used)
+    {
+        // Non-idempotent POSTs must not ride a stale idle keep-alive socket
+        // that died silently (libcurl could resend); force a fresh connect
+        // unless this client just completed a request (e.g. the balance
+        // preflight or order-history GET immediately before this write).
+        curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
+    }
 
     // Abort callback — cancelRequests() sets m_abortRequested, and the progress
     // callback fires every ~1 s during transfer.  Returning 1 aborts curl_easy_perform.
@@ -305,17 +355,25 @@ HttpResponse GateRestClient::doRequest(
     if (CURLE_OK == res)
     {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status_code);
+        // A completed transfer leaves a warm connection for a follow-up
+        // write within the reuse window.
+        m_lastRequestAt = std::chrono::steady_clock::now();
     }
     else
     {
         // Transport-level failure (DNS, TCP, TLS, timeout, etc.)
         response.status_code = 0;
         response.body = "curl error " + std::to_string(static_cast<int>(res)) + ": " + curl_easy_strerror(res);
+        // The cached socket may be dead: make the next non-idempotent POST
+        // start from a fresh connection.
+        m_lastRequestAt = {};
     }
 
-    // 6. Clean up
+    // 6. Clear per-request options (method, URL, callbacks, header pointer)
+    //    while keeping the live connection cache, then free the request's
+    //    header list. The handle stays alive for the next request.
+    curl_easy_reset(curl);
     curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
 
     return response;
 }
@@ -377,10 +435,23 @@ Result<nlohmann::json> GateRestClient::request(
     //    GET/DELETE keep retrying — they are safe to repeat.
     const std::uint32_t max_attempts = retry ? (m_config.maxRetries + 1) : 1;
     HttpResponse response;
+    // Non-idempotent writes (order/close/transfer POSTs): doRequest decides
+    // whether the keep-alive socket is warm enough to reuse safely.
+    const bool non_idempotent_post = !retry && "POST" == method;
+    // Latency instrumentation (2026-12-17): time every attempt and carry the
+    // method/path + duration into the existing retry and failure log lines.
+    // This makes transport stalls (status=0) and the 403 flood attributable
+    // to specific endpoints without adding new log volume.
+    const auto request_start = std::chrono::steady_clock::now();
 
     for (std::uint32_t attempt = 1; attempt <= max_attempts; ++attempt)
     {
-        response = doRequest(method, url, m_config.apiKey, sign, timestamp, body);
+        const auto attempt_start = std::chrono::steady_clock::now();
+        response = doRequest(method, url, m_config.apiKey, sign, timestamp,
+                             body, non_idempotent_post);
+        const auto attempt_ms = std::chrono::duration_cast<
+            std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - attempt_start).count();
 
         // Success — break out of retry loop
         if (response.status_code >= 200 && response.status_code < 300)
@@ -395,10 +466,14 @@ Result<nlohmann::json> GateRestClient::request(
             {
                 const auto backoff_ms = std::chrono::milliseconds(100 * (1u << (attempt - 1)));
                 PULSE_LOG_WARN("exchange",
-                        "attempt {}/{} failed (status={}), retrying in {}ms",
+                        "attempt {}/{} failed (status={}) after {}ms on {} {}, "
+                        "retrying in {}ms",
                         attempt,
                         max_attempts,
                         response.status_code,
+                        attempt_ms,
+                        method,
+                        path,
                         backoff_ms.count());
                 std::this_thread::sleep_for(backoff_ms);
                 continue;
@@ -409,10 +484,14 @@ Result<nlohmann::json> GateRestClient::request(
         break;
     }
 
+    const auto request_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - request_start).count();
+
     // 4. Check transport-level failure (curl error, no HTTP status)
     if (0 == response.status_code)
     {
-        PULSE_LOG_ERROR("exchange", "request failed: {}", response.body);
+        PULSE_LOG_ERROR("exchange", "{} {} failed after {}ms: {}",
+                        method, path, request_ms, response.body);
         return PulseError{ErrorCode::NetworkDisconnected, response.body};
     }
 
@@ -421,7 +500,7 @@ Result<nlohmann::json> GateRestClient::request(
     {
         const ErrorCode code = classifyHttpError(response.status_code);
         std::string msg = "HTTP " + std::to_string(response.status_code) + ": " + response.body;
-        PULSE_LOG_WARN("exchange", "{} {} → {}", method, path, msg);
+        PULSE_LOG_WARN("exchange", "{} {} → {} ({}ms)", method, path, msg, request_ms);
         return PulseError{code, std::move(msg)};
     }
 

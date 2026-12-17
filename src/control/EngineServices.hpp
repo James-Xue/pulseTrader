@@ -577,6 +577,13 @@ class EngineServices
     exchange::GateRestClient *m_spotRest;
     exchange::GateRestClient *m_futuresRest;
     exchange::GateRestClient *m_cfdRest;
+    /// Only the markets this stack is actually wired for are polled by
+    /// account()/syncPositions(). A CFD-only live profile still creates
+    /// balance-only futures/spot clients, but querying them returns HTTP 403
+    /// (~0.4-0.7 s per call) while holding m_restMutex every account/sync
+    /// poll. An empty wiring leaves both enabled (legacy history).
+    bool m_spotRestEnabled{ true };
+    bool m_futuresRestEnabled{ true };
     execution::IOrderTracker *m_spotTracker;
     execution::IOrderTracker *m_futuresTracker;
     execution::IOrderTracker *m_cfdTracker;

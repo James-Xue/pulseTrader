@@ -176,6 +176,39 @@ def _is_ambiguous_open_error(exc: BaseException) -> bool:
     return isinstance(data_code, int) and OUTCOME_UNKNOWN_CODE == data_code
 
 
+# Engine/venue verdicts where retrying the identical call cannot change the
+# outcome. The close path uses these to fall back to a position-book lookup or
+# an immediate id-adopting retry instead of burning a reconnect attempt.
+_DEFINITIVE_MIRROR_ERRORS = (
+    "position not found",
+    "Record not found",
+    "position is no longer open",
+    "already closed",
+    "manual hedge",
+)
+
+
+def _is_definitive_mirror_error(exc: BaseException) -> bool:
+    """True when a failed real call has a definitive engine/venue verdict.
+
+    Transport errors, client timeouts and the engine's outcome-unknown 9107
+    stay retryable: the request may have reached the venue. Everything else
+    whose message carries a definitive not-found / closed / hedge verdict is
+    not helped by reconnecting and resending.
+    """
+    if isinstance(exc, TimeoutError):
+        return False
+    code = getattr(exc, "code", None)
+    if OUTCOME_UNKNOWN_CODE == code:
+        return False
+    data = getattr(exc, "data", None)
+    data_code = data.get("code") if isinstance(data, dict) else None
+    if OUTCOME_UNKNOWN_CODE == data_code:
+        return False
+    text = str(exc)
+    return any(marker in text for marker in _DEFINITIVE_MIRROR_ERRORS)
+
+
 def _member_of_strategy(strategy_id: str) -> str:
     """GT team member named by ``xau_team:<member>[:<seq>]``.
 
@@ -722,7 +755,11 @@ class XauPackExecutor:
             except Exception as exc:  # noqa: BLE001 - reported to the caller
                 log.error("real mirror call failed (attempt %d): %s",
                           attempt + 1, exc)
-                if attempt == 1:
+                # A definitive engine/venue verdict (e.g. "position not
+                # found" after a stale id, or gate "Record not found") will
+                # not change on a new socket. Return at once; callers inspect
+                # the real book / adopt the rebuilt id and retry deliberately.
+                if attempt == 1 or _is_definitive_mirror_error(exc):
                     return False, None
                 self._discard_real_client()
                 client = self.connect_real(force=True)
@@ -2087,14 +2124,21 @@ class XauPackExecutor:
                 return True
             new_id = str(current.get("position_id") or "")
             if new_id and new_id != real_id:
-                # The engine rebuilt its local id across a restart: retry the
-                # close against the id the book carries now.
+                # The engine rebuilt its local id across a restart. Retry the
+                # close immediately against the id the book carries now
+                # instead of deferring 5 s (2026-12-17: the defer doubled the
+                # end-to-end mirror-close latency after every restart).
                 log.warning("account real mirror %s -> %s after restart",
                             real_id, new_id)
                 rec["real_position_id"] = new_id
                 rec["real_exchange_position_id"] = (
                     str(current.get("exchange_position_id") or "")
                     or exchange_id)
+                ok_retry, _ = self._call_real(
+                    lambda client: client.close_position(new_id))
+                if ok_retry:
+                    log.warning("account REAL mirror close %s", new_id)
+                    return True
         self._account_defer(rec)
         return False
 

@@ -10,8 +10,10 @@
 //   4. curl_global_init/cleanup are managed via a process-wide RAII guard
 //
 // Thread safety:
-//   - A single GateRestClient instance is NOT thread-safe (libcurl easy handles are per-thread)
-//   - Multiple instances can coexist; each creates its own curl easy handle per request
+//   - Each GateRestClient owns one persistent libcurl easy handle guarded by
+//     an internal mutex; concurrent request() calls on the same instance are
+//     serialized (and normally already serialized by the caller's rest_mutex)
+//   - Multiple instances can coexist; each keeps its own connection cache
 //   - curl_global_init is called exactly once per process via std::call_once
 
 #include "core/config.hpp"
@@ -21,6 +23,8 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <string>
 
 namespace pulse::exchange
@@ -38,10 +42,16 @@ struct HttpResponse
 };
 
 // ---------------------------------------------------------------------------
-// GateRestClient — stateless-ish REST client for Gate.io v4 API
+// GateRestClient — REST client for Gate.io v4 API
 //
-// "Stateless-ish" because it stores credentials and config, but each request
-// creates and destroys its own curl easy handle. No persistent connections.
+// Keeps one curl easy handle for the lifetime of the client and calls
+// curl_easy_reset() between requests, so the connection cache (and the TLS
+// session through the HTTP proxy) is reused across calls. Non-idempotent
+// POSTs (retry=false order/close/transfer writes) reuse the socket only when
+// this client just completed another request (<1 s ago, e.g. the balance
+// preflight or order-history GET immediately before them); an idle or failed
+// client forces a fresh connection so libcurl cannot resend them over a
+// silently-dead keep-alive socket.
 // ---------------------------------------------------------------------------
 class GateRestClient
 {
@@ -376,14 +386,28 @@ class GateRestClient
     /// When set to true, in-flight curl requests abort at the next progress tick.
     std::atomic<bool> m_abortRequested{ false };
 
+    /// Persistent curl easy handle (opaque CURL*). Reused across requests so
+    /// the connection cache survives; guarded by m_curlMutex so a client can
+    /// be shared by incidental callers without data races.
+    void *m_curl{ nullptr };
+    std::mutex m_curlMutex;
+    /// When this client last completed a request; a non-idempotent POST uses
+    /// the keep-alive connection only while this is fresh (<1 s). Cleared on
+    /// a transport failure so the next write starts from a new socket.
+    std::chrono::steady_clock::time_point m_lastRequestAt{};
+
     /// Perform a single HTTP request (no retry). Returns raw HttpResponse.
+    /// non_idempotent_post forces a fresh connection unless this client just
+    /// completed a request, so a dead idle keep-alive socket cannot make
+    /// libcurl resend a write the caller marked retry=false.
     [[nodiscard]] HttpResponse doRequest(
             const std::string &method,
             const std::string &url,
             const std::string &sign_header_key,
             const std::string &sign_header_sign,
             const std::string &sign_header_timestamp,
-            const std::string &body);
+            const std::string &body,
+            bool non_idempotent_post = false);
 };
 
 } // namespace pulse::exchange

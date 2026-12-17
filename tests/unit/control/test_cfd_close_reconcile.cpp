@@ -1051,3 +1051,438 @@ TEST_F(CfdCloseReconcileTest, MissingHedgeVenueRowDoesNotBlockUnrelatedAdoption)
     ASSERT_TRUE(entry.has_value());
     EXPECT_EQ(hedge_venue, entry->exchange_position_id);
 }
+
+TEST_F(CfdCloseReconcileTest, CfdOnlyProfileSkipsFuturesAndSpotRest)
+{
+    // A CFD-only live profile still constructs balance-only futures/spot REST
+    // clients (main.cpp), but account()/syncPositions() must not query them:
+    // every call returns HTTP 403 (~0.4-0.7 s) while holding m_restMutex,
+    // contending with opens and closes on the primary stack.
+    m_server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/users/assets" == req.path)
+            {
+                return { 200,
+                         R"({"data":{"equity":"60.0","margin_free":"60.0"}})" };
+            }
+            if ("/api/v4/tradfi/positions" == req.path
+                || "/api/v4/tradfi/positions/history" == req.path
+                || "/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if ("/api/v4/futures/usdt/accounts" == req.path)
+            {
+                return { 200,
+                         R"({"currency":"USDT","total":"100","available":"100",)"
+                         R"("unrealised_pnl":"0","position_margin":"0","order_margin":"0"})" };
+            }
+            if ("/api/v4/futures/usdt/positions" == req.path)
+            {
+                return { 200, "[]" };
+            }
+            if ("/api/v4/spot/accounts" == req.path)
+            {
+                return { 200,
+                         R"([{"currency":"USDT","available":"100","locked":"0"}])" };
+            }
+            return { 404, "{}" };
+        });
+
+    auto spot_rest =
+        std::make_unique<GateRestClient>(m_exchangeCfg, MarketType::Spot);
+    auto futures_rest =
+        std::make_unique<GateRestClient>(m_exchangeCfg, MarketType::Futures);
+
+    PulseConfig cfd_only = m_cfg;
+    cfd_only.execution.markets = { "cfd" };
+    cfd_only.strategy.strategies.clear();
+    cfd_only.gold_trader.enabled = false;
+
+    EngineServices services(
+        "test", m_start, cfd_only, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr, spot_rest.get(), futures_rest.get(),
+        m_restClient.get(), nullptr, nullptr, m_cfdTracker.get(), *m_flow,
+        *m_board, m_restMutex, nullptr, nullptr, nullptr, m_recorder.get(),
+        nullptr, m_hedges.get());
+
+    const auto acct = services.account();
+    EXPECT_TRUE(acct.contains("cfd"));
+    const auto summary = services.syncPositions();
+
+    auto paths = [this]()
+    {
+        std::vector<std::string> out;
+        for (const auto &req : m_server.requests())
+        {
+            out.push_back(req.path);
+        }
+        return out;
+    }();
+    const auto contains = [&paths](const std::string &path)
+    { return std::find(paths.begin(), paths.end(), path) != paths.end(); };
+
+    EXPECT_TRUE(contains("/api/v4/tradfi/users/assets"));
+    EXPECT_TRUE(contains("/api/v4/tradfi/positions"));
+    EXPECT_FALSE(contains("/api/v4/futures/usdt/accounts"));
+    EXPECT_FALSE(contains("/api/v4/futures/usdt/positions"));
+    EXPECT_FALSE(contains("/api/v4/spot/accounts"));
+    EXPECT_EQ(0, summary.value("futures_synced", -1));
+
+    // Legacy compatibility: an explicit-empty wiring keeps querying every
+    // client that exists (the pre-2026-12-17 behaviour).
+    m_server.clearRequests();
+    PulseConfig legacy_cfg = m_cfg;
+    legacy_cfg.execution.markets.clear();
+    legacy_cfg.strategy.strategies.clear();
+    legacy_cfg.gold_trader.enabled = false;
+    EngineServices legacy(
+        "test", m_start, legacy_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr, spot_rest.get(), futures_rest.get(),
+        m_restClient.get(), nullptr, nullptr, m_cfdTracker.get(), *m_flow,
+        *m_board, m_restMutex, nullptr, nullptr, nullptr, m_recorder.get(),
+        nullptr, m_hedges.get());
+    (void)legacy.account();
+    const auto legacy_paths = m_server.requests();
+    bool saw_futures_accounts = false;
+    bool saw_spot_accounts = false;
+    for (const auto &req : legacy_paths)
+    {
+        saw_futures_accounts =
+            saw_futures_accounts
+            || "/api/v4/futures/usdt/accounts" == req.path;
+        saw_spot_accounts =
+            saw_spot_accounts || "/api/v4/spot/accounts" == req.path;
+    }
+    EXPECT_TRUE(saw_futures_accounts);
+    EXPECT_TRUE(saw_spot_accounts);
+}
+
+TEST_F(CfdCloseReconcileTest, NullCfdPositionsResponseIsSkipped)
+{
+    // Regression for the 18:39 crash: a transient 200 with {"data": null}
+    // reached data.value("list") and threw nlohmann type_error.306.
+    m_server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, R"({"data":null})" };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path
+                || "/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            return { 404, "{}" };
+        });
+
+    const auto summary = m_services->syncPositions();
+    EXPECT_EQ(0, summary.value("cfd_synced", -1));
+    EXPECT_EQ(0, summary.value("pruned", -1));
+}
+
+TEST_F(CfdCloseReconcileTest, ClosePositionUsesOpeningTicketWithoutOrderHistory)
+{
+    // Engine-opened positions know their opening order ticket; a close must
+    // POST directly to it and skip the 0.4-0.9 s order-history lookup.
+    const std::string venue_ticket = "72057594059499999";
+    const std::string pos_id = openShort(3675.01, 3672.39);
+    m_positionMgr->setOpeningTicket(pos_id, venue_ticket);
+
+    m_server.setHandler(
+        [venue_ticket](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 500, R"({"message":"order history must be skipped"})" };
+            }
+            if (endsWith(req.path, "/close") && "POST" == req.method)
+            {
+                return { 200, R"({"data":{}})" };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(
+                    nlohmann::json::array({ closedHistoryRow(venue_ticket) })) };
+            }
+            return { 404, "{}" };
+        });
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+    EXPECT_FALSE(m_positionMgr->getPosition(pos_id).has_value());
+
+    bool saw_order_history = false;
+    std::string close_path;
+    for (const auto &req : m_server.requests())
+    {
+        if ("/api/v4/tradfi/orders/history" == req.path)
+        {
+            saw_order_history = true;
+        }
+        if (endsWith(req.path, "/close") && "POST" == req.method)
+        {
+            close_path = req.path;
+        }
+    }
+    EXPECT_FALSE(saw_order_history);
+    EXPECT_NE(std::string::npos,
+              close_path.find(venue_ticket + "/close"));
+}
+
+TEST_F(CfdCloseReconcileTest, ClosePositionTracesExternalCloseWhenVenueAlreadyFlat)
+{
+    // The venue's native TP/SL closed the position first. The close POST
+    // returns 400 Record not found; the engine confirms the position is absent
+    // from the open book, traces the external close from positions/history and
+    // reports success instead of leaving the mirror to retry and defer 5 s.
+    const std::string pos_id = openShort(3675.01, 3672.39);
+
+    m_server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if (endsWith(req.path, "/close") && "POST" == req.method)
+            {
+                return { 400,
+                         R"({"data":null,"label":"","message":"Record not found","timestamp":1797502801540})" };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(
+                    nlohmann::json::array({ closedHistoryRow() })) };
+            }
+            return { 404, "{}" };
+        });
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+    EXPECT_FALSE(m_positionMgr->getPosition(pos_id).has_value());
+
+    int close_posts = 0;
+    for (const auto &req : m_server.requests())
+    {
+        if (endsWith(req.path, "/close") && "POST" == req.method)
+        {
+            ++close_posts;
+        }
+    }
+    EXPECT_EQ(1, close_posts);
+
+    const auto exit_row = rowByOrderId(std::string("ext_close_") + kTicket);
+    EXPECT_DOUBLE_EQ(3671.87, exit_row.avg_fill_price);
+    EXPECT_NEAR(3.14, exit_row.pnl, 1e-6);
+    EXPECT_DOUBLE_EQ(0.06, exit_row.fees);
+    const auto entry_row = rowByOrderId(std::string("ext_open_") + kTicket);
+    EXPECT_EQ("sell", entry_row.side);
+    EXPECT_DOUBLE_EQ(3675.01, entry_row.avg_fill_price);
+    EXPECT_DOUBLE_EQ(0.0, entry_row.fees);
+}
+
+TEST_F(CfdCloseReconcileTest, ClosePositionKeepsPositionWhenVenueStillHoldsIt)
+{
+    // A 400 Record not found with the position still in the open book is the
+    // record-id-vs-ticket case (2026-12-10). It must NOT be mistaken for an
+    // already-closed position: the local row stays and the error is returned.
+    const std::string pos_id = openShort(3675.01, 3672.39);
+
+    m_server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if (endsWith(req.path, "/close") && "POST" == req.method)
+            {
+                return { 400,
+                         R"({"data":null,"label":"","message":"Record not found","timestamp":1797502801540})" };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array(
+                                      { openPositionRow(
+                                          kTicket, "Short", 0.01, 3675.01,
+                                          3672.39, 1797296527) })) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            return { 404, "{}" };
+        });
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    EXPECT_FALSE(ok(closed));
+    EXPECT_TRUE(m_positionMgr->getPosition(pos_id).has_value());
+    EXPECT_TRUE(allTradeRows().empty());
+}
+
+TEST_F(CfdCloseReconcileTest, StaleOpeningTicketFallsBackToOrderHistory)
+{
+    // If a remembered ticket is stale while the position is still open, the
+    // close must resolve the opening ticket from order history and retry once.
+    const std::string stale_ticket = "72057594059400001";
+    const std::string pos_id = openShort(3675.01, 3672.39);
+    const auto opened = m_positionMgr->getPosition(pos_id);
+    ASSERT_TRUE(opened.has_value());
+    const auto open_s = std::chrono::duration_cast<std::chrono::seconds>(
+        opened->open_time.time_since_epoch()).count();
+    m_positionMgr->setOpeningTicket(pos_id, stale_ticket);
+
+    m_server.setHandler(
+        [&stale_ticket, open_s](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array({
+                    nlohmann::json{
+                        { "order_id", std::strtoll(kTicket, nullptr, 10) },
+                        { "symbol", "XAUUSD" },
+                        { "side", 1 },
+                        { "volume", "0.01" },
+                        { "time_setup", open_s },
+                        { "order_opt_type", 1 },
+                        { "state", 4 },
+                    } })) };
+            }
+            if (endsWith(req.path, "/close") && "POST" == req.method)
+            {
+                if (std::string::npos != req.path.find(stale_ticket))
+                {
+                    return { 400,
+                             R"({"data":null,"label":"","message":"Record not found","timestamp":1797502801540})" };
+                }
+                return { 200, R"({"data":{}})" };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array(
+                                      { openPositionRow(
+                                          kTicket, "Short", 0.01, 3675.01,
+                                          3672.39, 1797296527) })) };
+            }
+            if ("/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, listBody(
+                    nlohmann::json::array({ closedHistoryRow() })) };
+            }
+            return { 404, "{}" };
+        });
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+    EXPECT_FALSE(m_positionMgr->getPosition(pos_id).has_value());
+    bool retried_with_ticket = false;
+    for (const auto &req : m_server.requests())
+    {
+        if (endsWith(req.path, "/close") && "POST" == req.method
+            && std::string::npos != req.path.find(kTicket))
+        {
+            retried_with_ticket = true;
+        }
+    }
+    EXPECT_TRUE(retried_with_ticket);
+}
+
+TEST(GateRestClientKeepAliveTest, TwoGetsReuseOneConnection)
+{
+    pulse::test::HttpMockServer server;
+    server.setKeepAlive(true);
+    server.setHandler(
+        [](const pulse::test::HttpMockRequest &)
+            -> pulse::test::HttpMockResponse
+        { return { 200, R"({"data":{"equity":"60.0","margin_free":"60.0"}})" }; });
+
+    ExchangeConfig cfg;
+    cfg.apiKey = "test-key";
+    cfg.apiSecret = "test-secret";
+    cfg.restBaseUrl = server.baseUrl();
+    cfg.proxyUrl.clear();
+    cfg.proxyUrlExplicit = true;
+    cfg.maxRetries = 0;
+    cfg.restTimeoutMs = 3000;
+
+    {
+        GateRestClient client(cfg, MarketType::Cfd);
+        const auto first = client.getCfdAssets();
+        const auto second = client.getCfdAssets();
+        ASSERT_TRUE(ok(first)) << error(first).message;
+        ASSERT_TRUE(ok(second)) << error(second).message;
+        EXPECT_EQ(2u, server.requests().size());
+        EXPECT_EQ(1, server.acceptedConnections());
+    }
+}
+
+TEST(GateRestClientKeepAliveTest, NonIdempotentPostReusePolicy)
+{
+    pulse::test::HttpMockServer server;
+    server.setKeepAlive(true);
+    server.setHandler(
+        [](const pulse::test::HttpMockRequest &)
+            -> pulse::test::HttpMockResponse
+        { return { 200, R"({"data":{}})" }; });
+
+    ExchangeConfig cfg;
+    cfg.apiKey = "test-key";
+    cfg.apiSecret = "test-secret";
+    cfg.restBaseUrl = server.baseUrl();
+    cfg.proxyUrl.clear();
+    cfg.proxyUrlExplicit = true;
+    cfg.maxRetries = 0;
+    cfg.restTimeoutMs = 3000;
+
+    {
+        GateRestClient client(cfg, MarketType::Cfd);
+        // 1. A GET opens connection #1. A retry=false POST immediately after
+        //    it (the real open/close pattern: balance preflight or order
+        //    history, then POST) reuses that warm socket.
+        const auto first = client.getCfdAssets();
+        ASSERT_TRUE(ok(first)) << error(first).message;
+        ASSERT_EQ(1, server.acceptedConnections());
+        const auto closed = client.postCfdPositionClose("72057594059499999", 2,
+                                                        0.01);
+        ASSERT_TRUE(ok(closed)) << error(closed).message;
+        EXPECT_EQ(1, server.acceptedConnections());
+
+        // 2. After the reuse window an idle client forces a fresh connection
+        //    (#2) for the next non-idempotent POST so a silently dead
+        //    keep-alive socket cannot make libcurl resend the write.
+        ::usleep(1200000);
+        const auto closed_idle = client.postCfdPositionClose(
+            "72057594059488888", 2, 0.01);
+        ASSERT_TRUE(ok(closed_idle)) << error(closed_idle).message;
+        EXPECT_EQ(2, server.acceptedConnections());
+
+        const auto requests = server.requests();
+        ASSERT_EQ(3u, requests.size());
+        EXPECT_EQ("GET", requests[0].method);
+        EXPECT_EQ("POST", requests[1].method);
+        EXPECT_NE(std::string::npos,
+                  requests[1].path.find("/positions/72057594059499999/close"));
+        EXPECT_FALSE(requests[1].body.empty());
+        EXPECT_EQ("POST", requests[2].method);
+        EXPECT_NE(std::string::npos,
+                  requests[2].path.find("/positions/72057594059488888/close"));
+        EXPECT_FALSE(requests[2].body.empty());
+    }
+}

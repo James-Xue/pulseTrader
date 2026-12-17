@@ -7,7 +7,11 @@
 #include "logging/Logger.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <functional>
+#include <utility>
 
 namespace pulse::execution
 {
@@ -52,6 +56,39 @@ std::string orderIdToString(const nlohmann::json &id_value)
     }
     return id_value.get<std::string>();
 }
+
+/// Elapsed milliseconds since a steady-clock timestamp (latency measurement).
+std::int64_t elapsedMs(std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+}
+
+/// Run a callback when leaving the enclosing scope, including early returns.
+/// Used by the latency instrumentation to emit one summary line per poll
+/// instead of threading logging calls through every return path.
+class ScopeExitLog
+{
+public:
+    explicit ScopeExitLog(std::function<void()> fn)
+        : m_fn{ std::move(fn) }
+    {
+    }
+
+    ~ScopeExitLog()
+    {
+        if (m_fn)
+        {
+            m_fn();
+        }
+    }
+
+    ScopeExitLog(const ScopeExitLog &) = delete;
+    ScopeExitLog &operator=(const ScopeExitLog &) = delete;
+
+private:
+    std::function<void()> m_fn;
+};
 
 } // anonymous namespace
 
@@ -215,7 +252,36 @@ Result<OrderStatus> OrderTracker::pollOrderStatus(const std::string &order_id)
 
 Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id)
 {
+    // Latency instrumentation (2026-12-17): emit one summary line when the
+    // poll returns, attributing wall time to each REST call so a slow mirror
+    // open/close can be diagnosed from the engine log without attaching a
+    // debugger. The scope-exit form also covers the early error returns.
+    const auto timing_start = std::chrono::steady_clock::now();
+    std::int64_t timing_orders_ms = 0;
+    std::int64_t timing_positions_ms = 0;
+    std::int64_t timing_history_ms = 0;
+    int timing_positions_calls = 0;
+    int timing_history_calls = 0;
+    bool timing_orders_ok = false;
+    bool timing_positions_ok = false;
+    bool timing_history_ok = false;
+    ScopeExitLog timing_log(
+        [&]()
+        {
+            PULSE_LOG_INFO("execution",
+                "CFD poll timing: order={} orders_ms={} ok={} "
+                "positions_ms={} calls={} ok={} history_ms={} calls={} "
+                "ok={} total_ms={}",
+                order_id, timing_orders_ms, timing_orders_ok,
+                timing_positions_ms, timing_positions_calls,
+                timing_positions_ok, timing_history_ms, timing_history_calls,
+                timing_history_ok, elapsedMs(timing_start));
+        });
+
+    const auto orders_start = std::chrono::steady_clock::now();
     auto list_result = m_restClient.getCfdOrders();
+    timing_orders_ms = elapsedMs(orders_start);
+    timing_orders_ok = ok(list_result);
     if (!ok(list_result))
     {
         return error(list_result);
@@ -317,8 +383,12 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
             order_id);
 
         bool matched_fill = false;
+        ++timing_positions_calls;
+        const auto positions_start = std::chrono::steady_clock::now();
         auto pos_result = m_restClient.getCfdPositions();
+        timing_positions_ms += elapsedMs(positions_start);
         const bool positions_ok = ok(pos_result);
+        timing_positions_ok = positions_ok;
         if (positions_ok)
         {
             const auto &pos_data =
@@ -381,9 +451,13 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
             // the open-positions list. Before declaring it cancelled, check
             // the venue's position history for the fill (2026-12-11: a
             // 1-second SL fill was recorded as cancelled at 0 lots).
+            const auto history_start = std::chrono::steady_clock::now();
             const auto history =
                 m_restClient.getCfdPositionHistory(tracked->symbol);
+            timing_history_ms += elapsedMs(history_start);
+            ++timing_history_calls;
             history_ok = ok(history);
+            timing_history_ok = history_ok;
             if (history_ok)
             {
                 auto row = findCfdPositionHistoryRow(value(history), order_id);
@@ -556,8 +630,19 @@ void OrderTracker::reconcileAll(std::mutex &rest_mutex)
         // offer. The completion callback (PositionManager, trades.db) runs
         // inside this section, consistently with the immediate poll that
         // order placement performs after a market fill.
+        const auto wait_start = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lock(rest_mutex);
+        const auto locked_at = std::chrono::steady_clock::now();
         auto result = pollOrderStatus(order_id);
+        // Instrumentation: get_positions/get_orders trigger this path, so a
+        // long lock wait here is how a paused control RPC shows up in the log
+        // (2026-12-17: one 10.5 s get_positions sample).
+        PULSE_LOG_INFO("execution",
+            "reconcile poll: order={} lock_wait_ms={} poll_ms={}",
+            order_id,
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                locked_at - wait_start).count(),
+            elapsedMs(locked_at));
         if (!ok(result))
         {
             PULSE_LOG_DEBUG("execution", "reconcile order {} failed: {}",

@@ -478,6 +478,19 @@ std::optional<execution::CfdPositionHistoryRow> closedCfdRowFromHistory(
     return row;
 }
 
+/// True when Gate's CFD close rejected the id because the position no longer
+/// exists (the venue-native TP/SL fired first, or the operator closed it in
+/// the app). Used only to enter the verified already-closed path, which still
+/// confirms the position is absent from the open-positions book first.
+bool isCfdCloseNotFound(const PulseError &err)
+{
+    const auto &message = err.message;
+    return message.find("Record not found") != std::string::npos
+        || message.find("position not found") != std::string::npos
+        || message.find("Position not found") != std::string::npos
+        || message.find("already closed") != std::string::npos;
+}
+
 /// Run a cleanup callback on scope exit (in-flight close mark, etc.).
 class ScopeExit
 {
@@ -824,6 +837,63 @@ EngineServices::EngineServices(
         [this](const execution::OrderRequest &placed,
                const execution::OrderResponse &resp)
         { publishOrderSubmitted(placed, resp); });
+
+    // Resolve which REST markets this stack is wired for. The generated live
+    // profile requests only CFD yet main.cpp still creates balance-only
+    // futures/spot clients; calling those endpoints on a CFD-only key returns
+    // HTTP 403 (median ~0.41 s, p90 ~0.69 s) while holding m_restMutex on every
+    // account/sync poll. Gate them on the same wiring main.cpp uses for its
+    // heartbeat (enabled strategies + [execution].markets + gold trader). If
+    // nothing is wired explicitly, keep the historical behaviour of querying
+    // every client that exists.
+    {
+        bool wired_spot = false;
+        bool wired_futures = false;
+        bool wired_cfd = false;
+        for (const auto &inst : cfg.strategy.strategies)
+        {
+            if (!inst.enabled)
+            {
+                continue;
+            }
+            switch (inst.market_type)
+            {
+            case MarketType::Futures:
+                wired_futures = true;
+                break;
+            case MarketType::Cfd:
+                wired_cfd = true;
+                break;
+            default:
+                wired_spot = true;
+                break;
+            }
+        }
+        if (cfg.gold_trader.enabled)
+        {
+            wired_cfd = true;
+        }
+        for (const auto &market : cfg.execution.markets)
+        {
+            if ("spot" == market)
+            {
+                wired_spot = true;
+            }
+            else if ("futures" == market)
+            {
+                wired_futures = true;
+            }
+            else if ("cfd" == market)
+            {
+                wired_cfd = true;
+            }
+        }
+        if (wired_spot || wired_futures || wired_cfd)
+        {
+            m_spotRestEnabled = wired_spot;
+            m_futuresRestEnabled = wired_futures;
+        }
+    }
 }
 
 market::MarketFeed *EngineServices::feedFor(MarketType mt) const
@@ -1050,8 +1120,10 @@ nlohmann::json EngineServices::account(bool include_spot_balances)
 
     std::lock_guard lock(m_restMutex);
 
-    // Futures account (primary for futures strategies).
-    if (m_futuresRest)
+    // Futures account (primary for futures strategies). Skipped on a stack
+    // that is not wired for futures: its 403 would otherwise hold m_restMutex
+    // for ~0.4-0.7 s on every get_account poll.
+    if (m_futuresRest && m_futuresRestEnabled)
     {
         auto fut = m_futuresRest->getFuturesAccountBalance();
         if (ok(fut))
@@ -1067,8 +1139,9 @@ nlohmann::json EngineServices::account(bool include_spot_balances)
         }
     }
 
-    // Spot account (USDT portion).
-    if (m_spotRest)
+    // Spot account (USDT portion). Skipped on a stack not wired for spot for
+    // the same reason as the futures block above.
+    if (m_spotRest && m_spotRestEnabled)
     {
         auto spot = m_spotRest->getSpotAccounts();
         if (ok(spot))
@@ -1097,16 +1170,19 @@ nlohmann::json EngineServices::account(bool include_spot_balances)
     if (m_cfdRest)
     {
         auto cfd = m_cfdRest->getCfdAssets();
-        if (ok(cfd))
+        if (ok(cfd) && value(cfd).is_object())
         {
-            const auto &data = value(cfd).value("data", nlohmann::json::object());
-            j["cfd"] = {
-                { "total",    safeParseDouble(data.value("equity", "0")).value_or(0.0) },
-                { "available", safeParseDouble(data.value("margin_free", "0")).value_or(0.0) },
-                { "margin",   safeParseDouble(data.value("margin", "0")).value_or(0.0) },
-                { "unrealised_pnl", safeParseDouble(data.value("unrealized_pnl", "0")).value_or(0.0) },
-                { "currency", "USD" },
-            };
+            const auto data = value(cfd).value("data", nlohmann::json::object());
+            if (data.is_object())
+            {
+                j["cfd"] = {
+                    { "total",    safeParseDouble(data.value("equity", "0")).value_or(0.0) },
+                    { "available", safeParseDouble(data.value("margin_free", "0")).value_or(0.0) },
+                    { "margin",   safeParseDouble(data.value("margin", "0")).value_or(0.0) },
+                    { "unrealised_pnl", safeParseDouble(data.value("unrealized_pnl", "0")).value_or(0.0) },
+                    { "currency", "USD" },
+                };
+            }
         }
     }
 
@@ -2132,20 +2208,43 @@ EngineServices::cfdBalanceForPreflight() const
 
     // 2. Refresh outside the cache lock: the REST client serialises through
     //    the shared rest_mutex, so the cache mutex is never held across it.
+    //    Instrumentation (2026-12-17): a cold cache is on the open_order
+    //    critical path, so split mutex wait from the REST fetch.
     double equity = 0.0;
     double margin_free = 0.0;
     bool fetched = false;
     {
+        const auto lock_start = std::chrono::steady_clock::now();
         std::lock_guard rest_lock(m_restMutex);
+        const auto locked_at = std::chrono::steady_clock::now();
+        const auto fetch_start = std::chrono::steady_clock::now();
         auto cfd = m_cfdRest->getCfdAssets();
-        if (ok(cfd))
+        const auto fetched_at = std::chrono::steady_clock::now();
+        const bool fetch_ok = ok(cfd);
+        PULSE_LOG_INFO("control",
+            "CFD balance preflight: lock_wait_ms={} fetch_ms={} ok={}",
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                locked_at - lock_start).count(),
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                fetched_at - fetch_start).count(),
+            fetch_ok);
+        if (fetch_ok)
         {
-            const auto &data =
-                value(cfd).value("data", nlohmann::json::object());
-            equity = safeParseDouble(data.value("equity", "")).value_or(0.0);
-            margin_free =
-                safeParseDouble(data.value("margin_free", "0")).value_or(0.0);
-            fetched = true;
+            // Defensive: Gate occasionally answers 200 with JSON null or
+            // {"data": null}; calling .value() on a null json throws
+            // type_error.306 and terminates the whole client (2026-12-17).
+            const auto data =
+                value(cfd).is_object()
+                    ? value(cfd).value("data", nlohmann::json::object())
+                    : nlohmann::json::object();
+            if (data.is_object())
+            {
+                equity =
+                    safeParseDouble(data.value("equity", "")).value_or(0.0);
+                margin_free =
+                    safeParseDouble(data.value("margin_free", "0")).value_or(0.0);
+                fetched = true;
+            }
         }
     }
 
@@ -2742,6 +2841,30 @@ EngineServices::closePosition(const nlohmann::json &params)
                       "by id)" };
         }
         const double close_qty = params.value("quantity", pos.quantity);
+        // Latency instrumentation (2026-12-17): one summary line per CFD close
+        // (success or early failure). open_hist = opening-ticket lookup,
+        // post = close endpoint, conf = post-close positions/history polls
+        // (including their mutex waits, excluding the 150 ms retry sleeps).
+        const auto close_timing_start = std::chrono::steady_clock::now();
+        std::int64_t close_lock_wait_ms = 0;
+        std::int64_t close_open_hist_ms = 0;
+        std::int64_t close_post_ms = 0;
+        std::int64_t close_conf_ms = 0;
+        int close_conf_calls = 0;
+        ScopeExit log_close_timing(
+            [&]()
+            {
+                PULSE_LOG_INFO("app",
+                    "Close timing: pos={} ticket={} lock_wait_ms={} "
+                    "open_hist_ms={} post_ms={} conf_ms={} conf_calls={} "
+                    "total_ms={}",
+                    position_id, exchange_pid, close_lock_wait_ms,
+                    close_open_hist_ms, close_post_ms, close_conf_ms,
+                    close_conf_calls,
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - close_timing_start)
+                        .count());
+            });
         // A concurrent ~10 s sync must not ghost-prune this position while
         // the close POST and its positions/history fill lookup are in flight
         // (the venue position disappears from the open list immediately after
@@ -2780,35 +2903,200 @@ EngineServices::closePosition(const nlohmann::json &params)
             // the positions list reports a position-record id (probed
             // 2026-12-10: an open position rejected the record id with HTTP
             // 400 "Record not found" and was later closed by its exchange
-            // SL/TP). Resolve the ticket from the recent order history; fall
-            // back to the record id when no unambiguous open order matches.
+            // SL/TP). Engine-opened positions carry that ticket on the
+            // Position; synced/manual imports resolve it from recent order
+            // history and fall back to the record id when no match is found.
             std::string close_id = exchange_pid;
+            const bool ticket_from_hint = !pos.opening_ticket.empty();
+            if (ticket_from_hint)
+            {
+                close_id = pos.opening_ticket;
+            }
+
+            // Resolve the opening ticket from recent order history. The
+            // caller must hold m_restMutex.
+            const auto resolve_opening_ticket_locked = [&]() -> std::string
+            {
+                const auto history =
+                    m_cfdRest->getCfdOrderHistory(pos.symbol);
+                if (!ok(history))
+                {
+                    return {};
+                }
+                const auto open_ms = std::chrono::duration_cast<
+                    std::chrono::milliseconds>(
+                    pos.open_time.time_since_epoch()).count();
+                return resolveCfdOpeningTicket(
+                    value(history), pos.symbol,
+                    (Side::Buy == pos.side) ? "buy" : "sell",
+                    pos.quantity, open_ms);
+            };
+
+            std::string resolved_ticket;
             Result<nlohmann::json> res;
             {
+                const auto lock_start = std::chrono::steady_clock::now();
                 std::lock_guard lock(m_restMutex);
-                if (const auto history = m_cfdRest->getCfdOrderHistory(pos.symbol);
-                    ok(history))
+                close_lock_wait_ms = std::chrono::duration_cast<
+                    std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - lock_start).count();
+                if (!ticket_from_hint)
                 {
-                    const auto open_ms = std::chrono::duration_cast<
+                    const auto hist_start = std::chrono::steady_clock::now();
+                    const auto ticket = resolve_opening_ticket_locked();
+                    close_open_hist_ms = std::chrono::duration_cast<
                         std::chrono::milliseconds>(
-                        pos.open_time.time_since_epoch()).count();
-                    const auto ticket = resolveCfdOpeningTicket(
-                        value(history), pos.symbol,
-                        (Side::Buy == pos.side) ? "buy" : "sell",
-                        pos.quantity, open_ms);
+                        std::chrono::steady_clock::now() - hist_start).count();
                     if (!ticket.empty())
                     {
                         close_id = ticket;
+                        resolved_ticket = ticket;
                     }
                 }
+                const auto post_start = std::chrono::steady_clock::now();
                 res = m_cfdRest->postCfdPositionClose(close_id, close_type,
                                                       close_qty);
+                close_post_ms = std::chrono::duration_cast<
+                    std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - post_start).count();
             }
+            if (!resolved_ticket.empty())
+            {
+                // Cache the confirmed ticket for retries and partial closes.
+                m_positionMgr.setOpeningTicket(position_id, resolved_ticket);
+            }
+
             if (!ok(res))
             {
-                return PulseError{ error(res).code,
-                                   "CFD close failed for " + position_id + ": "
-                                       + error(res).message };
+                const auto original = error(res);
+                if (isCfdCloseNotFound(original))
+                {
+                    // A "Record not found" close can mean two very different
+                    // things: (a) the position is already gone (venue TP/SL
+                    // or an app close) while our local book still has it, or
+                    // (b) the id was a position-record id and the position is
+                    // still open. Confirm against the venue's open book first.
+                    bool presence_known = false;
+                    bool venue_has_position = false;
+                    {
+                        std::lock_guard lock(m_restMutex);
+                        const auto live = m_cfdRest->getCfdPositions();
+                        if (ok(live) && value(live).is_object())
+                        {
+                            const auto body = value(live);
+                            const auto data = body.value(
+                                "data", nlohmann::json::object());
+                            if (data.is_object())
+                            {
+                                const auto list = data.value(
+                                    "list", nlohmann::json::array());
+                                if (list.is_array())
+                                {
+                                    presence_known = true;
+                                    for (const auto &row : list)
+                                    {
+                                        if (!row.is_object())
+                                        {
+                                            continue;
+                                        }
+                                        const auto id = cfdIdString(
+                                            row.value("position_id",
+                                                      nlohmann::json{}));
+                                        if (id == exchange_pid
+                                            || id == close_id)
+                                        {
+                                            venue_has_position = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (presence_known && !venue_has_position)
+                    {
+                        // Already flat on the venue. Trace the external close
+                        // through the shared record pipeline (venue history
+                        // fill, PnL, fees, entry leg) and report success so
+                        // the mirror drops the record immediately instead of
+                        // retrying the rejected POST or waiting for the next
+                        // ghost-prune pass.
+                        PULSE_LOG_WARN("app",
+                            "close_position: {} close id {} rejected ({}); "
+                            "venue position is already gone — tracing "
+                            "external close",
+                            position_id, close_id, original.message);
+                        (void)traceExternalGhostClose(pos);
+                        execution::OrderResponse closed;
+                        closed.order_id = position_id;
+                        closed.status = OrderStatus::Filled;
+                        closed.submit_time = now();
+                        return closed;
+                    }
+                    if (presence_known && venue_has_position
+                        && ticket_from_hint)
+                    {
+                        // The cached ticket was stale while the position is
+                        // still open: fall back to the order-history resolver
+                        // and retry the POST once.
+                        std::string fallback_ticket;
+                        {
+                            std::lock_guard lock(m_restMutex);
+                            const auto hist_start =
+                                std::chrono::steady_clock::now();
+                            fallback_ticket = resolve_opening_ticket_locked();
+                            close_open_hist_ms += std::chrono::duration_cast<
+                                std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - hist_start)
+                                    .count();
+                        }
+                        if (!fallback_ticket.empty()
+                            && fallback_ticket != close_id)
+                        {
+                            close_id = fallback_ticket;
+                            m_positionMgr.setOpeningTicket(position_id,
+                                                           close_id);
+                            const auto retry_start =
+                                std::chrono::steady_clock::now();
+                            {
+                                std::lock_guard lock(m_restMutex);
+                                res = m_cfdRest->postCfdPositionClose(
+                                    close_id, close_type, close_qty);
+                            }
+                            close_post_ms += std::chrono::duration_cast<
+                                std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - retry_start)
+                                    .count();
+                            if (!ok(res))
+                            {
+                                return PulseError{
+                                    error(res).code,
+                                    "CFD close failed for " + position_id
+                                        + ": " + error(res).message };
+                            }
+                        }
+                        else
+                        {
+                            return PulseError{
+                                original.code,
+                                "CFD close failed for " + position_id + ": "
+                                    + original.message };
+                        }
+                    }
+                    else
+                    {
+                        return PulseError{
+                            original.code,
+                            "CFD close failed for " + position_id + ": "
+                                + original.message };
+                    }
+                }
+                else
+                {
+                    return PulseError{ original.code,
+                                       "CFD close failed for " + position_id
+                                           + ": " + original.message };
+                }
             }
 
             // A 2xx TradFi body can still be a business rejection
@@ -2840,9 +3128,14 @@ EngineServices::closePosition(const nlohmann::json &params)
                         std::this_thread::sleep_for(
                             std::chrono::milliseconds{ 150 });
                     }
+                    const auto conf_start = std::chrono::steady_clock::now();
                     std::lock_guard lock(m_restMutex);
                     const auto history =
                         m_cfdRest->getCfdPositionHistory(pos.symbol);
+                    close_conf_ms += std::chrono::duration_cast<
+                        std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - conf_start).count();
+                    ++close_conf_calls;
                     if (!ok(history))
                     {
                         PULSE_LOG_WARN("app",
@@ -3890,7 +4183,30 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
             return 0;
         }
         const auto &resp = value(result);
+        // Gate can transiently answer 200 with `null` or `{"data": null}`;
+        // .value() on a null json throws type_error.306 and terminates the
+        // client, so treat a non-object payload as a failed sync pass.
+        if (!resp.is_object())
+        {
+            PULSE_LOG_WARN("app",
+                "Position sync (CFD) skipped: unexpected non-object response");
+            if (pruned_out)
+            {
+                *pruned_out = 0;
+            }
+            return 0;
+        }
         data = resp.value("data", nlohmann::json::object());
+        if (!data.is_object())
+        {
+            PULSE_LOG_WARN("app",
+                "Position sync (CFD) skipped: response data is not an object");
+            if (pruned_out)
+            {
+                *pruned_out = 0;
+            }
+            return 0;
+        }
     }
 
     const auto &list = data.value("list", nlohmann::json::array());
@@ -4492,6 +4808,13 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
         {
             venue_fill = closedCfdRowFromHistory(
                 value(history), pos.exchange_position_id, {});
+            if (!venue_fill.has_value() && !pos.opening_ticket.empty())
+            {
+                // Engine-opened positions already know their opening ticket;
+                // skip the extra order-history round trip when it matches.
+                venue_fill = closedCfdRowFromHistory(
+                    value(history), pos.opening_ticket, {});
+            }
             if (!venue_fill.has_value())
             {
                 // Older rows stored the position-record id instead of the
@@ -4991,7 +5314,7 @@ nlohmann::json EngineServices::syncPositions()
         return summary;
     }
 
-    if (m_futuresRest)
+    if (m_futuresRest && m_futuresRestEnabled)
     {
         summary["futures_synced"] = syncFuturesPositionsFromExchange();
     }
