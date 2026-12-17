@@ -37,6 +37,12 @@ ApplicationWindow {
     color: "transparent"
     flags: Qt.Window | Qt.FramelessWindowHint
 
+    /// Capture-only theme overrides (`--light` / `--dark`) are transient:
+    /// main.cpp sets this before flipping Style.dark for a screenshot, and the
+    /// persistence binding below skips the write-back while it is true. A
+    /// capture must never overwrite the operator's saved colour scheme.
+    property bool captureThemeOverride: false
+
     /// Controls inherit this palette, so TextField/CheckBox/Switch follow the
     /// colour scheme instead of staying light in dark mode.
     palette.window: Style.windowBackground
@@ -430,7 +436,12 @@ ApplicationWindow {
 
     Connections {
         target: Style
-        function onDarkChanged() { appearance.dark = Style.dark }
+        function onDarkChanged() {
+            // Only an operator toggle persists; capture overrides are transient.
+            if (!root.captureThemeOverride) {
+                appearance.dark = Style.dark
+            }
+        }
     }
 
     // Resize zones sit above the content so a click near an edge never lands

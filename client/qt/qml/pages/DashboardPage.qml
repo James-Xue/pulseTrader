@@ -460,6 +460,7 @@ Flickable {
 
             AccountSnapshotCard {
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 controller: root.paperController
                 market: root.cardMarket(root.paperController)
                 title: qsTr("SIM")
@@ -475,6 +476,7 @@ Flickable {
 
             AccountSnapshotCard {
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 controller: root.liveController
                 market: root.cardMarket(root.liveController)
                 // The primary real account leads with its vault remark name
@@ -504,6 +506,7 @@ Flickable {
 
                 delegate: AccountSnapshotCard {
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
                     controller: modelData
                     market: "cfd"
                     title: modelData.accountName

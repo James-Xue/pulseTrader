@@ -126,9 +126,16 @@ int main(int argc, char* argv[])
 
     // 6. Theme override for captures. Main.qml restores the saved preference in
     //    Component.onCompleted, which has already run by now, so an explicit
-    //    flag wins without being overwritten.
+    //    flag wins without being overwritten. Mark the window first so the
+    //    capture-only flip does not write back to the saved appearance setting;
+    //    otherwise a light-mode screenshot would silently switch the operator's
+    //    next launch to light.
     if (parser.isSet(darkOption) || parser.isSet(lightOption))
     {
+        for (QObject* rootObject : engine.rootObjects())
+        {
+            rootObject->setProperty("captureThemeOverride", true);
+        }
         if (auto* style = engine.singletonInstance<QObject*>(
                 QStringLiteral("Pulse.Client"), QStringLiteral("Style")))
         {

@@ -320,6 +320,7 @@ Rectangle {
             visible: root.showFollow
 
             MacButton {
+                id: followButton
                 text: root.followEnabled ? qsTr("Following") : qsTr("Paused")
                 primary: root.followEnabled
                 onClicked: root.followToggled(!root.followEnabled)
@@ -341,6 +342,17 @@ Rectangle {
                 font.pixelSize: Style.fontSizeSmall
                 elide: Text.ElideRight
             }
+        }
+
+        // Reserve the follow-row height when the controls are absent (the SIM
+        // card is the follow source and has no follow row). Without this
+        // placeholder the SIM card is one MacButton row shorter than every
+        // real-account card and the dashboard grid looks ragged. The bound
+        // height follows the same MacButton that sets the visible row height.
+        Item {
+            Layout.fillWidth: true
+            visible: !root.showFollow
+            implicitHeight: followButton.implicitHeight
         }
 
         RowLayout {
