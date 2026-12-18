@@ -151,6 +151,41 @@
       ]
     },
     {
+      "name": "xau_15m_trend_v2",
+      "strategy": "app.strategies.xau_15m_trend_v2:Xau15mTrendV2",
+      "enabled": false,
+      "weight": 0.5,
+      "budget_usdt": 5000.0,
+      "risk_per_trade_usdt": 8.0,
+      "max_open_positions": 1,
+      "priority": 2,
+      "params": {
+        "bar_ms": 900000,
+        "ema_fast": 12,
+        "ema_slow": 48,
+        "atr_period": 14,
+        "breakout_bars": 12,
+        "warmup_bars": 60,
+        "min_atr_bp": 10.0,
+        "stop_atr": 2.0,
+        "take_profit_atr": 4.0,
+        "max_hold_bars": 96,
+        "max_trades_per_day": 6,
+        "max_session_loss_usdt": 2.0,
+        "lots": 0.01
+      },
+      "description": "15m 趋势突破 V2（修复 v1 突破窗口包含当前 bar 的 bug，v1 保留）：EMA12/48 方向过滤 + ATR(14) 10bp 成本闸 + 前 12 根（不含当前 bar）高低点突破；2×ATR 止损、4×ATR 止盈；最长持有 24 小时；每日最多 6 次入场意图（含被 leader 拒绝）。默认禁用，待操作员决定。",
+      "summary": "15m EMA12/48 趋势突破 V2（正确的前 12 根突破窗口），2×ATR 止损 / 4×ATR 止盈。",
+      "details": "1m K 线聚合为 15m；EMA12 > EMA48 且收盘突破前 12 根已完成 15m bar（不含当前 bar）的高点做多（反向做空）；ATR(14) 10bp 成本闸；止损 2×ATR、止盈 4×ATR；最长持有 24 小时；每日最多 6 次入场意图（计数含被 leader 拒绝的意图，继承 v1 语义）；0.01 手、单仓。与 v1 规则相同，仅修复突破窗口自包含 bug。",
+      "indicators": [
+        "15m EMA12/48",
+        "ATR14",
+        "12 根高低点（不含当前 bar）",
+        "2×ATR SL",
+        "4×ATR TP"
+      ]
+    },
+    {
       "name": "xau_sunny_5m_1m",
       "strategy": "app.strategies.xau_sunny:XauSunny",
       "enabled": true,
