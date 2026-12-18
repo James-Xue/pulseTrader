@@ -210,12 +210,24 @@ class PositionManager
     void updateExchangeStops(const std::string &position_id,
                              double sl_price, double tp_price);
 
+    /// Mark a tracked position as absent from the exchange snapshot while the
+    /// ghost-prune grace window protects it from removal.
+    ///
+    /// While set, `updatePrice` keeps refreshing the mark and unrealized PnL
+    /// but stops folding them into MFE/MAE: if the venue really closed the
+    /// position, every later mark is post-close noise that would otherwise
+    /// inflate the recorded excursions. A later sync that lists the row again
+    /// clears the flag (see `syncPositionFromExchange`). Missing ids are a
+    /// no-op. Thread-safe (exclusive lock).
+    void markVenueAbsent(const std::string &position_id);
+
     /// Update mark price for a position (called on each tick for PnL recalculation).
     ///
     /// Recalculates:
     ///   1. current_price = new price
     ///   2. unrealized_pnl = (current - entry) * qty * direction
-    ///   3. mfe_usd / mae_usd = running max / min of unrealized_pnl
+    ///   3. mfe_usd / mae_usd = running max / min of unrealized_pnl (skipped
+    ///      while `venue_absent` is set)
     ///   4. notional_value = abs(qty * current_price)
     void updatePrice(const std::string &position_id, Price current_price);
 

@@ -1434,3 +1434,52 @@ TEST(PositionManager, TracksAndExportsExcursions)
     EXPECT_DOUBLE_EQ(20.0, mfe);
     EXPECT_DOUBLE_EQ(-10.0, mae);
 }
+
+TEST(PositionManager, VenueAbsentFreezesExcursions)
+{
+    // A position omitted from the exchange snapshot while the ghost-prune
+    // grace window runs must not fold post-close marks into MFE/MAE. Re-syncing
+    // the row clears the freeze and tracking resumes.
+    PositionManager pm(make_config(20000.0, 5, 20000.0));
+    const auto opened = pm.openPosition(
+        "XAUUSD", Side::Sell, 0.01, 3652.78, "manual", MarketType::Cfd,
+        1000.0, MarginMode::Cross, 100.0, 0.0);
+    ASSERT_TRUE(ok(opened));
+    const std::string id = value(opened);
+    pm.setExchangePositionId(id, "ticket-freeze-1");
+
+    pm.updatePrice(id, 3652.66);
+    auto pos = pm.getPosition(id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_NEAR(0.12, pos->mfe_usd, 1e-9);
+    EXPECT_DOUBLE_EQ(0.0, pos->mae_usd);
+    EXPECT_FALSE(pos->exchange_confirmed);
+
+    // First omission: the grace window keeps the position, and the freeze
+    // stops the 3648.87 post-close mark (+3.91 here, +19.55 on 0.05 lots)
+    // from polluting the excursions.
+    pm.markVenueAbsent(id);
+    pm.updatePrice(id, 3648.87);
+    pos = pm.getPosition(id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_NEAR(0.12, pos->mfe_usd, 1e-9);
+    EXPECT_DOUBLE_EQ(0.0, pos->mae_usd);
+    EXPECT_NEAR(3.91, pos->unrealized_pnl, 1e-9);
+
+    // The row reappears in an exchange snapshot: it is confirmed, the freeze
+    // clears, and the sync mark resumes tracking.
+    pm.syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.01, 3652.78, 3650.0, MarketType::Cfd,
+        1000.0, MarginMode::Cross, 100.0, 0.0, 0.0, Timestamp{}, 0.0, 0.0,
+        "ticket-freeze-1");
+    pos = pm.getPosition(id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_TRUE(pos->exchange_confirmed);
+    EXPECT_FALSE(pos->venue_absent);
+    EXPECT_NEAR(2.78, pos->mfe_usd, 1e-9);
+
+    pm.updatePrice(id, 3649.0);
+    pos = pm.getPosition(id);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_NEAR(3.78, pos->mfe_usd, 1e-9);
+}

@@ -4731,7 +4731,28 @@ int EngineServices::pruneGhostPositions(
         }
         if (pos.open_time > cutoff)
         {
-            continue; // Too fresh — likely a fill that has not appeared yet.
+            if (!pos.exchange_confirmed)
+            {
+                // Never listed on the exchange yet — likely a local fill
+                // still propagating into the venue list. Hold it through the
+                // grace window, but freeze its MFE/MAE: if the venue really
+                // closed it, later live marks are post-close noise.
+                m_positionMgr.markVenueAbsent(pos.position_id);
+                continue;
+            }
+            if (!pos.venue_absent)
+            {
+                // A venue-confirmed position is absent for the first time
+                // while still fresh. One more snapshot confirms it (guards
+                // against a transient omission) and the freeze stops
+                // post-close marks from inflating MFE/MAE in the meantime
+                // (2026-12-18: a 12 s YSB manual short recorded 19.55 USD
+                // MFE from marks 48 s after its real close).
+                m_positionMgr.markVenueAbsent(pos.position_id);
+                continue;
+            }
+            // Second consecutive omission of a confirmed fresh position:
+            // fall through and prune it.
         }
         // A registered manual hedge that vanished was closed by the operator
         // in the Gate app. Remove it silently: no synthetic external close,
@@ -5304,7 +5325,21 @@ int EngineServices::pruneGhostFuturesByContract(
         }
         if (pos.open_time > cutoff)
         {
-            continue; // too fresh — likely a fill that has not appeared yet.
+            if (!pos.exchange_confirmed)
+            {
+                // Never listed yet — wait out the grace window, but freeze
+                // MFE/MAE against post-close marks (same rule as CFD).
+                m_positionMgr.markVenueAbsent(pos.position_id);
+                continue;
+            }
+            if (!pos.venue_absent)
+            {
+                // First omission of a confirmed fresh fill: one more snapshot
+                // confirms it, with excursions frozen meanwhile.
+                m_positionMgr.markVenueAbsent(pos.position_id);
+                continue;
+            }
+            // Second consecutive omission — prune below.
         }
         pruned += traceExternalGhostClose(pos);
     }

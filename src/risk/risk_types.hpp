@@ -158,6 +158,17 @@ struct Position
     double mfe_usd;  ///< Max favourable excursion (peak unrealized PnL).
     double mae_usd;  ///< Max adverse excursion (trough unrealized PnL).
 
+    // Exchange-reconciliation flags (internal — not serialized in snapshots).
+    // exchange_confirmed is set once any exchange position snapshot has
+    // listed this position: a later snapshot that omits it is then evidence
+    // the venue closed it, not a fill that has not appeared yet. venue_absent
+    // is set while the ghost-prune grace window protects such an omission;
+    // live mark updates stop folding into MFE/MAE until the row is confirmed
+    // again, so post-close prices cannot inflate the excursions (2026-12-18:
+    // a 12 s YSB manual short recorded 19.55 USD MFE from a 60 s grace ghost).
+    bool exchange_confirmed;
+    bool venue_absent;
+
     Position()
         : position_id{}
         , symbol{}
@@ -183,6 +194,8 @@ struct Position
         , tp_price{ 0.0 }
         , mfe_usd{ 0.0 }
         , mae_usd{ 0.0 }
+        , exchange_confirmed{ false }
+        , venue_absent{ false }
     {
     }
 };

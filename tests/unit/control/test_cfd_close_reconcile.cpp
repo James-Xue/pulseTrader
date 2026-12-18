@@ -513,6 +513,69 @@ TEST_F(CfdCloseReconcileTest, GhostPruneFallsBackToMarkWhenHistoryMissing)
     EXPECT_DOUBLE_EQ(3675.01, entry_row.avg_fill_price);
 }
 
+TEST_F(CfdCloseReconcileTest, FreshConfirmedGhostFreezesExcursionsUntilSecondOmission)
+{
+    // 2026-12-18 17:17:03 YSB manual short 0.05 @ 3652.78 closed at 17:17:15.
+    // The 60 s open_time grace kept the ghost alive until 17:18:08 and the
+    // 17:18:03 tick 3648.87 inflated its recorded MFE to 19.55 USD. A
+    // venue-confirmed fresh position must freeze excursions on the first
+    // omission and prune on the next snapshot instead of waiting out the
+    // grace window.
+    installGhostMock(closedHistoryRow());
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.01, 3675.01, 3672.39, MarketType::Cfd,
+        1000.0, MarginMode::Cross, 100.0, 0.0, 0.0,
+        now() - std::chrono::seconds(5), 0.0, 0.0, kTicket);
+
+    // First omission of the fresh venue-confirmed row: held for one more
+    // snapshot, and live marks stop folding into MFE/MAE.
+    auto summary = m_services->syncPositions();
+    EXPECT_EQ(0, summary.value("pruned", 0));
+    auto pos = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_TRUE(pos->exchange_confirmed);
+    EXPECT_TRUE(pos->venue_absent);
+    const double frozen_mfe = pos->mfe_usd;
+    const double frozen_mae = pos->mae_usd;
+    m_positionMgr->updatePrice("XAUUSD_Sell_sync", 3648.87);
+    pos = m_positionMgr->getPosition("XAUUSD_Sell_sync");
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_DOUBLE_EQ(frozen_mfe, pos->mfe_usd);
+    EXPECT_DOUBLE_EQ(frozen_mae, pos->mae_usd);
+
+    // Second consecutive omission: pruned and traced from venue history.
+    summary = m_services->syncPositions();
+    EXPECT_EQ(1, summary.value("pruned", 0));
+    EXPECT_TRUE(m_positionMgr->getAllPositions().empty());
+    const auto row = rowByOrderId(std::string("ext_close_") + kTicket);
+    EXPECT_DOUBLE_EQ(3671.87, row.avg_fill_price);
+    ASSERT_TRUE(row.mfe_usd.has_value());
+    EXPECT_LT(*row.mfe_usd, 5.0); // realized 3.14, not the 19.55 ghost mark
+}
+
+TEST_F(CfdCloseReconcileTest, FreshUnconfirmedLocalFillWaitsOutGraceWithFrozenExcursions)
+{
+    // A local fill the exchange has not listed yet is held through the grace
+    // window, but its excursion tracking freezes on the first absent snapshot
+    // so a venue close cannot inflate MFE/MAE meanwhile.
+    installGhostMock(nlohmann::json{}, /*has_history=*/false);
+    const std::string code = openShort(3652.78, 3652.66);
+    auto pos = m_positionMgr->getPosition(code);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_FALSE(pos->exchange_confirmed);
+    const double before_mfe = pos->mfe_usd;
+
+    const auto summary = m_services->syncPositions();
+    EXPECT_EQ(0, summary.value("pruned", 0));
+    pos = m_positionMgr->getPosition(code);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_TRUE(pos->venue_absent);
+    m_positionMgr->updatePrice(code, 3648.87);
+    pos = m_positionMgr->getPosition(code);
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_DOUBLE_EQ(before_mfe, pos->mfe_usd);
+}
+
 TEST_F(CfdCloseReconcileTest, OfflineClosedEntryIsReconciledOnStartupSync)
 {
     // The original incident (2026-12-15 08:36 XAUUSD_Sell_28): the entry row

@@ -147,6 +147,10 @@ void PositionManager::syncPositionFromExchange(
         pos.unrealized_pnl = calculateUnrealizedPnl(
             side, entry_price, mark_price, synced_qty, leverage,
             quanto_multiplier);
+        // The row is in the exchange snapshot right now: it is confirmed and
+        // no longer a suspected ghost, so excursion tracking may resume.
+        pos.exchange_confirmed = true;
+        pos.venue_absent = false;
         pos.mfe_usd = std::max(pos.mfe_usd, pos.unrealized_pnl);
         pos.mae_usd = std::min(pos.mae_usd, pos.unrealized_pnl);
         pos.sl_price = sl_price;
@@ -208,6 +212,8 @@ void PositionManager::syncPositionFromExchange(
     pos.liquidation_price = liquidation_price;
     pos.unrealized_pnl = calculateUnrealizedPnl(
         side, entry_price, mark_price, synced_qty, leverage, quanto_multiplier);
+    // Imported from the exchange snapshot: confirmed on the venue from birth.
+    pos.exchange_confirmed = true;
     pos.mfe_usd = std::max(pos.mfe_usd, pos.unrealized_pnl);
     pos.mae_usd = std::min(pos.mae_usd, pos.unrealized_pnl);
     pos.sl_price = sl_price;
@@ -512,12 +518,27 @@ std::optional<double> PositionManager::closePosition(
     return realized_pnl;
 }
 
+void PositionManager::markVenueAbsent(const std::string &position_id)
+{
+    std::unique_lock<std::shared_mutex> write_lock(m_mutex);
+
+    auto it = m_positions.find(position_id);
+    if (m_positions.end() != it)
+    {
+        it->second.venue_absent = true;
+    }
+}
+
 void PositionManager::updatePrice(const std::string &position_id, Price current_price)
 {
     // Update mark price for a position:
     // 1. Acquire exclusive lock (modifying position state)
     // 2. Find position; return silently if not found
     // 3. Update current_price, recalculate unrealized_pnl and notional_value
+    // 4. Fold the new unrealized PnL into MFE/MAE — unless the position is
+    //    currently absent from the exchange snapshot (venue_absent): those
+    //    marks may be post-close noise while a ghost waits out the prune
+    //    grace window, and must not inflate the recorded excursions.
 
     std::unique_lock<std::shared_mutex> write_lock(m_mutex);
 
@@ -532,8 +553,11 @@ void PositionManager::updatePrice(const std::string &position_id, Price current_
     pos.unrealized_pnl = calculateUnrealizedPnl(
         pos.side, pos.entry_price, current_price, pos.quantity,
         pos.leverage, pos.quanto_multiplier);
-    pos.mfe_usd = std::max(pos.mfe_usd, pos.unrealized_pnl);
-    pos.mae_usd = std::min(pos.mae_usd, pos.unrealized_pnl);
+    if (!pos.venue_absent)
+    {
+        pos.mfe_usd = std::max(pos.mfe_usd, pos.unrealized_pnl);
+        pos.mae_usd = std::min(pos.mae_usd, pos.unrealized_pnl);
+    }
     pos.notional_value = std::abs(pos.quantity * current_price * pos.quanto_multiplier);
 }
 
