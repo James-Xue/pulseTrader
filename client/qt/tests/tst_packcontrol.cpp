@@ -131,6 +131,10 @@ class PackControlTest : public QObject
     void accountsDefaultsAndMigration();
     void accountsRoundTripAndPreserve();
     void accountsIgnoreInvalidEntries();
+    void mirrorArmedAccountsAndGlobals();
+    void mirrorArmedHonoursExplicitMembers();
+    void disarmMirrorTurnsEverythingOff();
+    void disarmMirrorCreatesExplicitLiveOff();
 
   private:
     QTemporaryDir *m_dir{ nullptr };
@@ -705,6 +709,137 @@ void PackControlTest::accountsIgnoreInvalidEntries()
     // Malformed "live" entry was dropped → legacy default (enabled).
     QVERIFY(pack.accountEnabled(QStringLiteral("live")));
     QVERIFY(!pack.accountEnabled(QStringLiteral("bad-enabled")));
+}
+
+void PackControlTest::mirrorArmedAccountsAndGlobals()
+{
+    // A legacy file without an accounts map leaves the primary enabled by
+    // default, so the global switch arms the mirror.
+    QVERIFY(!writeControlFile(*m_dir, false, true).isEmpty());
+    pulse::client::PackControl pack;
+    QVERIFY(pack.mirrorArmed());
+
+    // Every account disabled: nothing can mirror even with sync_real on.
+    pack.setAccountEnabled(QStringLiteral("live"), false);
+    QVERIFY(!pack.mirrorArmed());
+
+    // One enabled follower arms it again.
+    pack.setAccountEnabled(QStringLiteral("acct-1"), true);
+    QVERIFY(pack.mirrorArmed());
+
+    // With the global off and no explicit members, nothing is armed.
+    pack.setSyncReal(false);
+    QVERIFY(!pack.mirrorArmed());
+}
+
+void PackControlTest::mirrorArmedHonoursExplicitMembers()
+{
+    // Explicit per-member directions override the global pair (the executor
+    // effective-mode rule), so the effective state must report armed while
+    // both globals are off.
+    const QJsonObject members{
+        { QStringLiteral("m_sync"), QStringLiteral("sync") },
+        { QStringLiteral("m_off"), QStringLiteral("off") },
+    };
+    const QJsonObject enabled{};
+    QVERIFY(!writeControlFileFull(*m_dir, false, false, members, enabled)
+                 .isEmpty());
+
+    pulse::client::PackControl pack;
+    QVERIFY(pack.mirrorArmed()); // live default enabled + m_sync armed
+
+    // The member master switch suppresses its explicit direction.
+    pack.setMemberEnabled(QStringLiteral("m_sync"), false);
+    QVERIFY(!pack.mirrorArmed());
+
+    pack.setMemberEnabled(QStringLiteral("m_sync"), true);
+    QVERIFY(pack.mirrorArmed());
+
+    // Disabling every account makes the explicit member inert as well.
+    pack.setAccountEnabled(QStringLiteral("live"), false);
+    QVERIFY(!pack.mirrorArmed());
+
+    pack.setAccountEnabled(QStringLiteral("acct-1"), true);
+    QVERIFY(pack.mirrorArmed());
+}
+
+void PackControlTest::disarmMirrorTurnsEverythingOff()
+{
+    // Start fully armed: global sync + explicit member direction + two
+    // enabled real accounts (one with a non-default lot multiplier).
+    QJsonObject accounts;
+    accounts.insert(QStringLiteral("live"),
+                    QJsonObject{ { QStringLiteral("enabled"), true },
+                                 { QStringLiteral("lot_multiplier"), 1.5 } });
+    accounts.insert(QStringLiteral("acct-1"),
+                    QJsonObject{ { QStringLiteral("enabled"), true },
+                                 { QStringLiteral("lot_multiplier"), 2.0 } });
+    QJsonObject object;
+    object[QStringLiteral("schema")] = QStringLiteral("gt.xau_pack.control/5");
+    object[QStringLiteral("reverse")] = false;
+    object[QStringLiteral("sync_real")] = true;
+    object[QStringLiteral("members")] =
+        QJsonObject{ { QStringLiteral("m_sync"), QStringLiteral("sync") } };
+    object[QStringLiteral("members_enabled")] = QJsonObject();
+    object[QStringLiteral("accounts")] = accounts;
+    {
+        QFile file(m_path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(object).toJson());
+    }
+
+    pulse::client::PackControl pack;
+    QVERIFY(pack.mirrorArmed());
+
+    QVERIFY(pack.disarmMirror());
+    QVERIFY(!pack.mirrorArmed());
+    QVERIFY(!pack.syncReal());
+    QVERIFY(!pack.reverse());
+    QVERIFY(!pack.accountEnabled(QStringLiteral("live")));
+    QVERIFY(!pack.accountEnabled(QStringLiteral("acct-1")));
+    QCOMPARE(1.5, pack.accountLotMultiplier(QStringLiteral("live")));
+    QCOMPARE(2.0, pack.accountLotMultiplier(QStringLiteral("acct-1")));
+
+    const QJsonObject stored = readControlFile(m_path);
+    QVERIFY(!stored.value(QStringLiteral("sync_real")).toBool());
+    QVERIFY(!stored.value(QStringLiteral("reverse")).toBool());
+    QCOMPARE(stored.value(QStringLiteral("members")).toObject()
+                 .value(QStringLiteral("m_sync")).toString(),
+             QStringLiteral("sync"));
+    const QJsonObject storedAccounts =
+        stored.value(QStringLiteral("accounts")).toObject();
+    QVERIFY(!storedAccounts.value(QStringLiteral("live")).toObject()
+                 .value(QStringLiteral("enabled")).toBool());
+    QVERIFY(!storedAccounts.value(QStringLiteral("acct-1")).toObject()
+                 .value(QStringLiteral("enabled")).toBool());
+    QCOMPARE(1.5, storedAccounts.value(QStringLiteral("live")).toObject()
+                      .value(QStringLiteral("lot_multiplier")).toDouble());
+    QCOMPARE(2.0, storedAccounts.value(QStringLiteral("acct-1")).toObject()
+                      .value(QStringLiteral("lot_multiplier")).toDouble());
+
+    // A second call is an idempotent no-op success.
+    QVERIFY(pack.disarmMirror());
+    QVERIFY(!pack.mirrorArmed());
+}
+
+void PackControlTest::disarmMirrorCreatesExplicitLiveOff()
+{
+    // Legacy file with no accounts map: "live" defaults ON, so clearing only
+    // the globals would leave the primary armed. disarmMirror writes an
+    // explicit live:false entry.
+    QVERIFY(!writeControlFile(*m_dir, false, true).isEmpty());
+    pulse::client::PackControl pack;
+    QVERIFY(pack.mirrorArmed());
+
+    QVERIFY(pack.disarmMirror());
+    QVERIFY(!pack.mirrorArmed());
+    QVERIFY(!pack.accountEnabled(QStringLiteral("live")));
+
+    const QJsonObject storedAccounts =
+        readControlFile(m_path).value(QStringLiteral("accounts")).toObject();
+    QVERIFY(storedAccounts.contains(QStringLiteral("live")));
+    QVERIFY(!storedAccounts.value(QStringLiteral("live")).toObject()
+                 .value(QStringLiteral("enabled")).toBool());
 }
 
 QTEST_GUILESS_MAIN(PackControlTest)

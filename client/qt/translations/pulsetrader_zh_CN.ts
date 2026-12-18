@@ -1020,6 +1020,11 @@
         <source>Strategy</source>
         <translation>策略</translation>
     </message>
+    <message>
+        <location filename="../qml/pages/DashboardPage.qml" line="668"/>
+        <source>Per-member mirror switches are still on — see the Team page</source>
+        <translation>逐成员镜像开关仍处于开启状态 — 请查看 Team 页面</translation>
+    </message>
 </context>
 <context>
     <name>DateTimeWheel</name>

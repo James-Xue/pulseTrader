@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import Pulse.Client
 
 /// Account overview: the simulated CFD account beside the live CFD account.
@@ -14,6 +15,10 @@ import Pulse.Client
 /// dedicated pages.
 Flickable {
     id: root
+
+    /// Top-level window hosting this page, passed to the auxiliary
+    /// DialogWindows as their transient parent.
+    readonly property var hostWindow: Window.window
 
     property var controller
     /// The two sides of the comparison. Both may be connected at once; the
@@ -651,13 +656,22 @@ Flickable {
 
             // Both mirror modes are inert while any real account's gate is
             // closed; say so instead of promising real orders that will be
-            // refused on that account.
+            // refused on that account. `mirrorArmed` is the executor's
+            // effective state: explicit per-member directions can keep the
+            // mirror live even when both global boxes are unchecked.
             SelectableText {
-                visible: pack.syncReal || pack.reverse
+                visible: pack.mirrorArmed
                 text: root.externalOrdersAllActive
                       ? qsTr("Real orders will be placed")
                       : qsTr("External orders are OFF on at least one real account — mirror opens will be rejected")
                 color: Style.danger
+                font.pixelSize: Style.fontSizeSmall
+            }
+
+            SelectableText {
+                visible: pack.mirrorArmed && !pack.syncReal && !pack.reverse
+                text: qsTr("Per-member mirror switches are still on — see the Team page")
+                color: Style.warning
                 font.pixelSize: Style.fontSizeSmall
             }
 
@@ -960,11 +974,13 @@ Flickable {
 
     TradeHistoryDialog {
         id: historyDialog
+        parentWindow: root.hostWindow
     }
 
     /// The Team page as a separate window, opened from the dashboard header.
     TeamDialog {
         id: teamDialog
+        parentWindow: root.hostWindow
         controller: root.controller
     }
 

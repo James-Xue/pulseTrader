@@ -77,6 +77,7 @@ qt_add_qml_module(pulseTraderQt
         qml/components/SignalCard.qml
         qml/components/EmptyState.qml
         qml/components/TrafficLights.qml
+        qml/components/DialogWindow.qml
         qml/components/Sidebar.qml
         qml/components/WindowResizer.qml
         qml/components/ThemeToggle.qml

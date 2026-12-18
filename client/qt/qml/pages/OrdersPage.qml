@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import Pulse.Client
 
 /// Order monitoring: resting orders, recent execution reports, and the
@@ -28,6 +29,10 @@ ColumnLayout {
     /// One vertical rhythm for the header, the two toolbar rows and the views;
     /// the views own their internal spacing.
     spacing: Style.gapSmall
+
+    /// Top-level window hosting this page, passed to the auxiliary
+    /// DialogWindows as their transient parent.
+    readonly property var hostWindow: Window.window
 
     property var controller
 
@@ -1695,6 +1700,7 @@ ColumnLayout {
     /// every filter above (strategy, market, time window) already applied.
     DailyPnlDialog {
         id: dailyPnl
+        parentWindow: root.hostWindow
         controller: root.controller
         orders: root.filteredHistory
         scopeLabel: {

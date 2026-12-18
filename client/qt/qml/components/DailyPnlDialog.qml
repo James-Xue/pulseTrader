@@ -15,7 +15,7 @@ import Pulse.Client
 /// 2. `trades` counts closed round trips, `open` counts the rest;
 /// 3. `net` is realised P&L after both legs' fees; `fees` sums every trip
 ///    that day.
-Dialog {
+DialogWindow {
     id: root
 
     /// Live roll-up: while the window is open, refresh the inputs so a close
@@ -34,17 +34,10 @@ Dialog {
     property string scopeLabel: ""
 
     title: qsTr("Daily P&L · %1").arg(root.scopeLabel)
-    modal: false
-    popupType: Popup.Window
     width: 760
     height: 520
-    standardButtons: Dialog.NoButton
-
-    background: Rectangle {
-        color: Style.contentBackground
-        radius: Style.radius
-        border.color: Style.separator
-    }
+    minimumWidth: 520
+    minimumHeight: 340
 
     readonly property var days: root.controller
                                  ? root.controller.dailyPnl(root.orders) : []
@@ -91,7 +84,9 @@ Dialog {
         return (100 * Number(bucket.wins || 0) / trades).toFixed(1) + "%"
     }
 
-    contentItem: ColumnLayout {
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: Style.gap
         spacing: Style.gapSmall
 
         SelectableText {

@@ -55,6 +55,12 @@ class PackControl : public QObject
     /// entry means the primary "live" account is enabled and every follower
     /// stays off (the executor's fail-safe default).
     Q_PROPERTY(QVariantMap accounts READ accounts NOTIFY changed)
+    /// True when the executor would actually place real orders somewhere:
+    /// at least one account may follow AND either a global direction switch
+    /// is on or an explicit per-member direction is armed. Explicit member
+    /// entries override the globals (executor `_member_effective_mode`), so
+    /// checking `syncReal || reverse` alone under-reports an armed mirror.
+    Q_PROPERTY(bool mirrorArmed READ mirrorArmed NOTIFY changed)
     /// Absolute path of the control file (shown as a tooltip).
     Q_PROPERTY(QString path READ path CONSTANT)
     /// Last read/write error, empty when healthy.
@@ -98,6 +104,18 @@ class PackControl : public QObject
     Q_INVOKABLE void setAccountLotMultiplier(const QString &id, double multiplier);
     /// Remove one account's entry (when an account is deleted from the vault).
     Q_INVOKABLE void removeAccount(const QString &id);
+
+    /// Atomically disarm the whole real mirror: clear both global directions
+    /// and switch every account's follow flag off (creating an explicit
+    /// `live: {enabled:false}` entry when the file had none, so the primary's
+    /// legacy default cannot leave it armed). Per-account lot multipliers and
+    /// the member maps are preserved. Returns true only when the write landed
+    /// and the resulting effective state is disarmed.
+    Q_INVOKABLE bool disarmMirror();
+
+    /// Effective arming state as the executor computes it (see the
+    /// `mirrorArmed` property above).
+    [[nodiscard]] bool mirrorArmed() const;
 
     [[nodiscard]] QVariantMap accounts() const { return m_accounts; }
     [[nodiscard]] QString path() const { return m_path; }

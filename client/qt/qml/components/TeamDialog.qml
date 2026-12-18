@@ -14,25 +14,20 @@ import Pulse.Client
 /// The page is instantiated only while the dialog is open. TeamPage owns a
 /// 10 s trade-history refresh timer; a permanently created second instance
 /// would keep that timer running for a window nobody is looking at.
-Dialog {
+DialogWindow {
     id: root
 
     property var controller
 
     title: qsTr("Team")
-    modal: false
-    popupType: Popup.Window
     width: 1080
     height: 760
-    standardButtons: Dialog.NoButton
+    minimumWidth: 720
+    minimumHeight: 480
 
-    background: Rectangle {
-        color: Style.windowBackground
-        radius: Style.radius
-        border.color: Style.separator
-    }
-
-    contentItem: ColumnLayout {
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: Style.gap
         spacing: Style.gapSmall
 
         Loader {

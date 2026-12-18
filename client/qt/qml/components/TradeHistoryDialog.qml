@@ -16,7 +16,7 @@ import Pulse.Client
 /// and every row are generated from the same ratios, inside the same width, so
 /// a header label can never drift away from the values below it. Numeric
 /// columns use the tabular mono face for the same reason.
-Dialog {
+DialogWindow {
     id: root
 
     property var controller
@@ -32,21 +32,13 @@ Dialog {
 
     title: qsTr("%1 · %2 trade history")
            .arg(root.accountTitle).arg(root.marketLabel)
-    modal: false
-    /// Own top-level window. As an in-window popup, the dialog's Overlay
-    /// covered the frameless main window's 4 px resize zones and the operator
-    /// could not resize the client while it was open.
-    popupType: Popup.Window
+    /// Own top-level window (DialogWindow): frameless with the main window's
+    /// traffic lights, so the client's 4 px resize zones are never covered
+    /// and the window controls match the rest of the UI.
     width: 1000
     height: 600
-    padding: Style.gap
-    standardButtons: Dialog.NoButton
-
-    background: Rectangle {
-        color: Style.contentBackground
-        radius: Style.radius
-        border.color: Style.separator
-    }
+    minimumWidth: 720
+    minimumHeight: 420
 
     /// The window the dashboard dialog borrowed from the Orders page when it
     /// opened, restored on close so opening history here never leaves the
@@ -55,21 +47,22 @@ Dialog {
     property double savedToMs: 0
     property bool hasSavedRange: false
 
-    onOpened: {
-        if (!root.controller) return
-        root.savedFromMs = root.controller.historyFromMs
-        root.savedToMs = root.controller.historyToMs
-        root.hasSavedRange = true
-        // The dashboard dialog has no filter row of its own: show the whole
-        // loaded history for this account instead of silently inheriting
-        // whatever the Orders page happened to have selected.
-        if (root.savedFromMs > 0 || root.savedToMs > 0) {
-            root.controller.setHistoryRange(0, 0) // also triggers the fetch
-        } else {
-            root.controller.fetchTradeHistory()
+    onVisibleChanged: {
+        if (root.visible) {
+            if (!root.controller) return
+            root.savedFromMs = root.controller.historyFromMs
+            root.savedToMs = root.controller.historyToMs
+            root.hasSavedRange = true
+            // The dashboard dialog has no filter row of its own: show the
+            // whole loaded history for this account instead of silently
+            // inheriting whatever the Orders page happened to have selected.
+            if (root.savedFromMs > 0 || root.savedToMs > 0) {
+                root.controller.setHistoryRange(0, 0) // also triggers the fetch
+            } else {
+                root.controller.fetchTradeHistory()
+            }
+            return
         }
-    }
-    onClosed: {
         if (!root.controller || !root.hasSavedRange) return
         root.hasSavedRange = false
         if (root.controller.historyFromMs !== root.savedFromMs
@@ -85,24 +78,6 @@ Dialog {
         running: root.opened
         repeat: true
         onTriggered: if (root.controller) root.controller.fetchTradeHistory()
-    }
-
-    /// Bring this popup window back after the operator minimized it or sent
-    /// it behind another window. `open()` on an already-open Popup is a
-    /// no-op, so the dashboard calls this on every history click.
-    function bringToFront() {
-        const item = root.contentItem
-        const win = item ? item.Window.window : null
-        if (!win) {
-            return
-        }
-        // showNormal() restores a minimized window; raise/requestActivate
-        // then put it above the parent window and give it keyboard focus.
-        if (Window.Minimized === win.visibility) {
-            win.showNormal()
-        }
-        win.raise()
-        win.requestActivate()
     }
 
     // -- Data ---------------------------------------------------------------
@@ -523,7 +498,9 @@ Dialog {
 
     // -- Content ------------------------------------------------------------
 
-    contentItem: ColumnLayout {
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: Style.gap
         spacing: Style.gapSmall
 
         RowLayout {
@@ -1010,6 +987,7 @@ Dialog {
     /// strategy.
     DailyPnlDialog {
         id: dailyPnl
+        parentWindow: root
         controller: root.controller
         orders: root.filteredRows
         scopeLabel: root.accountTitle + " " + root.marketLabel

@@ -162,14 +162,14 @@ ApplicationWindow {
             return false
         }
 
-        packControl.syncReal = false
-        packControl.reverse = false
-
-        // The setters only adopt the new state after a successful write. If
-        // either switch is still on, the control file could not be updated;
-        // stopping the engine would leave the gold executor armed against a
-        // stack that no longer exists.
-        if (packControl.syncReal || packControl.reverse) {
+        // One atomic write flips both global directions AND every account
+        // follow switch off: explicit per-member overrides win over the
+        // globals, and a primary "live" entry missing from legacy files
+        // defaults ON, so clearing the two globals alone would leave the gold
+        // mirror armed when the client returns to gold. disarmMirror() only
+        // returns true after the write landed and the effective state is off;
+        // if anything is still armed, stop before killing the engine.
+        if (!packControl.disarmMirror() || packControl.mirrorArmed) {
             return false
         }
 

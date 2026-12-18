@@ -418,6 +418,110 @@ void PackControl::removeAccount(const QString &id)
     });
 }
 
+bool PackControl::mirrorArmed() const
+{
+    // 1. Would any account follow if a direction were armed? A missing
+    //    "live" entry defaults ON in the executor; missing followers default
+    //    OFF. A disabled account makes every member effectively "off".
+    bool anyAccount = !m_accounts.contains(QStringLiteral("live"))
+                      || m_accounts.value(QStringLiteral("live"))
+                             .toMap()
+                             .value(QStringLiteral("enabled"), false)
+                             .toBool();
+
+    if (!anyAccount)
+    {
+        for (auto it = m_accounts.constBegin(); it != m_accounts.constEnd();
+             ++it)
+        {
+            if (QStringLiteral("live") != it.key()
+                && it.value().toMap()
+                       .value(QStringLiteral("enabled"), false)
+                       .toBool())
+            {
+                anyAccount = true;
+                break;
+            }
+        }
+    }
+
+    if (!anyAccount)
+    {
+        return false;
+    }
+
+    // 2. A global direction arms every non-explicit member.
+    if (m_syncReal || m_reverse)
+    {
+        return true;
+    }
+
+    // 3. Explicit per-member directions override the globals; only an
+    //    explicit members_enabled=false suppresses them.
+    for (auto it = m_memberModes.constBegin(); it != m_memberModes.constEnd();
+         ++it)
+    {
+        const QString mode = it.value().toString();
+
+        if (QStringLiteral("sync") != mode
+            && QStringLiteral("reverse") != mode)
+        {
+            continue;
+        }
+
+        if (m_membersEnabled.value(it.key(), true).toBool())
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool PackControl::disarmMirror()
+{
+    // One atomic read-modify-write closes every real-order path: the global
+    // pair AND every account follow switch. Clearing only the globals was
+    // not enough when explicit member overrides or the primary's legacy
+    // default kept the mirror armed (the ETH weekend switch promises the
+    // mirror stays off until the operator re-enables it).
+    const bool written = commit([](QJsonObject &object)
+    {
+        object[QStringLiteral("sync_real")] = false;
+        object[QStringLiteral("reverse")] = false;
+
+        QJsonObject accounts =
+            object.value(QStringLiteral("accounts")).toObject();
+
+        for (auto it = accounts.begin(); it != accounts.end(); ++it)
+        {
+            QJsonObject entry = it.value().toObject();
+            entry.insert(QStringLiteral("enabled"), false);
+
+            if (!entry.contains(QStringLiteral("lot_multiplier")))
+            {
+                entry.insert(QStringLiteral("lot_multiplier"), 1.0);
+            }
+
+            accounts.insert(it.key(), entry);
+        }
+
+        // An absent "live" entry means the primary follows; write an
+        // explicit off so the disarmed state survives in the file.
+        if (!accounts.contains(QStringLiteral("live")))
+        {
+            QJsonObject live;
+            live.insert(QStringLiteral("enabled"), false);
+            live.insert(QStringLiteral("lot_multiplier"), 1.0);
+            accounts.insert(QStringLiteral("live"), live);
+        }
+
+        object[QStringLiteral("accounts")] = accounts;
+    });
+
+    return written && !mirrorArmed();
+}
+
 void PackControl::setError(const QString &message)
 {
     if (message == m_lastError)
