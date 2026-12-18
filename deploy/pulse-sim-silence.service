@@ -1,0 +1,45 @@
+# pulseTrader SPC sim-stack silence watchdog — systemd user service
+#
+# Tails the embedded GT runner log
+#   $XDG_RUNTIME_DIR/pulseTrader/logs/gt/gt.log
+# and alerts through the ntfy `alerts` channel (via ntfy-tunnel) when the
+# XAUUSD CFD market is open and no member signal or leader intent has appeared
+# for PULSE_SIM_SILENCE_MIN minutes (default 90). It also reports TEAM PAUSED
+# and TEAM KILL immediately.
+#
+# Read-only: it never places, closes or modifies an order.
+#
+# Install:
+#   cp deploy/pulse-sim-silence.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now pulse-sim-silence
+#   journalctl --user -u pulse-sim-silence -f
+#
+# Tune without editing the unit: create ~/.config/pulse-sim-silence.env with
+#   PULSE_SIM_SILENCE_MIN=90
+#   PULSE_SIM_SILENCE_REPEAT_MIN=0     # 0 = one alert per silence episode
+#   PULSE_SIM_SILENCE_DESKTOP=0        # 1 = also show a local notification
+#   PULSE_SIM_RECOVERY_ALERTS=0        # 1 = notify when activity resumes
+# then `systemctl --user restart pulse-sim-silence`.
+#
+# Test the notification path without waiting:
+#   python3 scripts/sim_silence_notify.py --test
+# Evaluate the current state without sending:
+#   python3 scripts/sim_silence_notify.py --status
+
+[Unit]
+Description=pulseTrader SPC sim-stack signal silence watchdog
+After=network-online.target ntfy-tunnel.service
+Wants=ntfy-tunnel.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/1_Code/09_pulseTrader/scripts/sim_silence_notify.py
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+Environment=PULSE_SIM_SILENCE_MIN=90
+EnvironmentFile=-%h/.config/pulse-sim-silence.env
+
+[Install]
+WantedBy=default.target

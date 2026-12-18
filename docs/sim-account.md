@@ -262,3 +262,44 @@ the live process.
 - **Operator cost**: the second control port is another surface; in P1 it is
   loopback plaintext (the Qt client's transport is plaintext too, and the live
   `[control]` token/TLS is not inherited). TLS/token parity is a follow-up.
+
+## 13. Signal silence watchdog
+
+A quiet sim account is normal when no strategy setup fires, but a dead
+runtime or a forgotten brake must not look the same. `scripts/sim_silence_notify.py`
+is a read-only watchdog that tails the embedded GT runner log
+(`$XDG_RUNTIME_DIR/pulseTrader/logs/gt/gt.log`) and counts member entry signals
+(`<member>: <reason> entry=...`) and leader intents (`OPEN xau_team ...` /
+`REJECT xau_team ...`).
+
+- **Silence alert**: when the XAUUSD CFD market is open and no signal/intent
+  has appeared for `PULSE_SIM_SILENCE_MIN` minutes (default **90**), it sends
+  one alert through the existing ntfy `alerts` channel. It re-arms on new
+  activity; `PULSE_SIM_SILENCE_REPEAT_MIN` > 0 repeats during a long episode.
+- **Market gate**: trades Sunday 18:00 ET through Friday 17:00 ET with the
+  daily 17:00–18:00 ET break (America/New_York, DST-aware). A session also
+  needs a fresh 1m bar (`PULSE_SIM_BAR_FRESH_SEC`, default 300 s), so
+  weekends, the daily break and holidays do not raise false silence alerts;
+  each reopen starts a fresh silence window.
+- **Brake alerts**: `TEAM PAUSED:` / `TEAM KILL:` lines are reported
+  immediately (with the reason); `TEAM RESUMED:` clears the pause state.
+  Silence alerts are suppressed while the team is paused.
+- **State**: `~/.local/state/pulse-sim-silence/state.json` remembers the last
+  activity/alert so a service restart does not duplicate an alert.
+- **Read-only**: it reads the log and calls only `get_market`,
+  `get_gt_status` and `get_status` on the sim control socket (8082). It never
+  places, closes or modifies an order.
+- **Service**: `deploy/pulse-sim-silence.service` (systemd user unit) runs the
+  loop every 15 s with `PULSE_SIM_SILENCE_MIN=90`. Override settings in
+  `~/.config/pulse-sim-silence.env` and restart the unit.
+
+```bash
+# inspect the current evaluation without sending anything
+python3 scripts/sim_silence_notify.py --status
+# send one test alert through ntfy
+python3 scripts/sim_silence_notify.py --test
+# install / operate the unit
+cp deploy/pulse-sim-silence.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now pulse-sim-silence
+journalctl --user -u pulse-sim-silence -f
+```
