@@ -3,6 +3,7 @@
   "symbol": "XAUUSD",
   "lots": 0.01,
   "leverage": 1000,
+  "price_tick": 0.01,
   "sim": {"host": "127.0.0.1", "port": 8082},
   "real": {"host": "127.0.0.1", "port": 8081},
   "toggles": {"reverse": false, "sync_real": false},

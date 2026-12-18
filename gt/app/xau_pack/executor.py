@@ -131,6 +131,34 @@ REAL_CFD_LEVERAGE = 1000.0
 # close one. The identity set is cached this long so the per-record sync path
 # does not issue one real-book request per mirrored leg per poll.
 REAL_HEDGE_TTL_MS = 5000
+# Price increment the real mirror quantizes its stop/target levels to. Gate
+# accepts off-tick prices on some endpoints and rejects the WHOLE position
+# modify with HTTP 400 INVALID_ARGUMENT when either price_sl or price_tp is
+# off-tick (observed 2026-12-18: raw ATR levels like 3702.8475 made every
+# follow-up modify fail). XAUUSD CFD trades on a 0.01 USD tick; the
+# ``price_tick`` key in xau_pack.json overrides the default for other symbols.
+DEFAULT_PRICE_TICK = 0.01
+# A transient open failure (rate limit / engine busy) is retried while the
+# simulated leg stays open. Back off exponentially from REAL_RETRY_INTERVAL_MS
+# so a throttled venue is not hammered every poll.
+ACCOUNT_OPEN_RETRY_MAX_MS = 60000
+# Engine error codes for failures that prove the venue did NOT receive the
+# order, yet the same call may succeed shortly:
+#   RateLimitExceeded = 2000 (Gate REST HTTP 429)
+#   RateLimitHit = 3003 (engine order token bucket empty)
+#   ControlBusy = 9108 (control-plane/idempotency backpressure)
+# Some venue throttles arrive as a generic 400/ExchangeError carrying a Gate
+# label instead of a dedicated code, so the message is checked too.
+_TRANSIENT_OPEN_CODES = frozenset({2000, 3003, 9108})
+_TRANSIENT_OPEN_MARKERS = (
+    "repeat_request",
+    "too many requests",
+    "too_many_requests",
+    "rate limit",
+    "rate_limit",
+    "ratelimit",
+    "http 429",
+)
 
 
 def _resolve(path: str) -> Path:
@@ -174,6 +202,52 @@ def _is_ambiguous_open_error(exc: BaseException) -> bool:
     data = getattr(exc, "data", None)
     data_code = data.get("code") if isinstance(data, dict) else None
     return isinstance(data_code, int) and OUTCOME_UNKNOWN_CODE == data_code
+
+
+def _error_codes(exc: BaseException) -> set[int]:
+    """Every engine error code carried by one control-transport failure.
+
+    The socket transport wraps a logical error in JSON-RPC -32603 and keeps
+    the engine code in ``error.data.code``; the embedded bridge raises the raw
+    code as ``error.code``. Both shapes are collected so the classification
+    below is transport-agnostic (same handling as ``_is_ambiguous_open_error``).
+    """
+    codes: set[int] = set()
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        codes.add(code)
+    data = getattr(exc, "data", None)
+    if isinstance(data, dict):
+        data_code = data.get("code")
+        if isinstance(data_code, int):
+            codes.add(data_code)
+    return codes
+
+
+def _is_transient_open_error(exc: BaseException) -> bool:
+    """True when an open failed transiently and may be retried.
+
+    Only failures that prove the venue did NOT receive the order qualify:
+    rate limits and engine backpressure. A timeout / dropped socket / 9107 is
+    ambiguous instead (``_is_ambiguous_open_error``) and keeps the correlation
+    id so a late fill can be adopted; risk-gate and validation verdicts are
+    definitive rejections and stay permanently ignored.
+    """
+    if _error_codes(exc) & _TRANSIENT_OPEN_CODES:
+        return True
+    text = str(exc).lower()
+    return any(marker in text for marker in _TRANSIENT_OPEN_MARKERS)
+
+
+def _parse_price_tick(raw: Any) -> float:
+    """Validate the configured price increment, falling back to the default."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_PRICE_TICK
+    if not math.isfinite(value) or value <= 0.0:
+        return DEFAULT_PRICE_TICK
+    return value
 
 
 # Engine/venue verdicts where retrying the identical call cannot change the
@@ -360,6 +434,7 @@ class PackConfig:
     symbol: str = "XAUUSD"
     lots: float = 0.01
     leverage: float = 1000.0
+    price_tick: float = DEFAULT_PRICE_TICK
     sim_host: str = "127.0.0.1"
     sim_port: int = 8082
     real_host: str = "127.0.0.1"
@@ -390,6 +465,8 @@ class PackConfig:
             symbol=str(data.get("symbol") or "XAUUSD"),
             lots=float(data.get("lots") or 0.01),
             leverage=float(data.get("leverage") or 1000.0),
+            price_tick=_parse_price_tick(
+                data.get("price_tick", DEFAULT_PRICE_TICK)),
             sim_host=str(sim.get("host") or "127.0.0.1"),
             sim_port=int(sim.get("port") or 8082),
             real_host=str(real.get("host") or "127.0.0.1"),
@@ -753,8 +830,8 @@ class XauPackExecutor:
             try:
                 return True, action(client)
             except Exception as exc:  # noqa: BLE001 - reported to the caller
-                log.error("real mirror call failed (attempt %d): %s",
-                          attempt + 1, exc)
+                log.error("real mirror call failed (attempt %d) [%s]: %s",
+                          attempt + 1, self.account_id, exc)
                 # A definitive engine/venue verdict (e.g. "position not
                 # found" after a stale id, or gate "Record not found") will
                 # not change on a new socket. Return at once; callers inspect
@@ -1195,6 +1272,8 @@ class XauPackExecutor:
                         self.account_id, view.strategy_id, view.lots)
             return "failed"
         side, stop, target = view.real_levels()
+        stop = self._round_price(stop)
+        target = self._round_price(target)
         client_id = (
             f"xau_pack:{view.strategy_id}:real:{seq}"
             if self.is_primary
@@ -1248,6 +1327,8 @@ class XauPackExecutor:
         if not view.real_position_id:
             return True
         _, stop, target = view.real_levels()
+        stop = self._round_price(stop)
+        target = self._round_price(target)
         ok, _ = self._call_real(
             lambda client: client.modify_sl_tp(view.real_position_id,
                                                sl_price=stop,
@@ -1591,26 +1672,46 @@ class XauPackExecutor:
         member = _member_of_strategy(str(row.get("strategy_id") or ""))
         return self._member_effective_mode(member)
 
-    @staticmethod
-    def _account_levels(row: dict[str, Any], reversed_: bool
+    def _round_price(self, price: float) -> float:
+        """Quantize one real-order price level to the symbol's price tick.
+
+        Strategy levels are raw floats (ATR multiples, reflected levels) that
+        Gate's position-modify endpoint rejects when off-tick — the whole
+        PUT fails with HTTP 400 INVALID_ARGUMENT, including a valid stop.
+        Rounding here (once, before the level is persisted or sent) keeps
+        order create, modify and the venue echo in agreement. A zero level is
+        the "no stop/target" sentinel and stays zero.
+        """
+        tick = self.config.price_tick
+        if (price == 0.0 or not math.isfinite(price)
+                or not math.isfinite(tick) or tick <= 0.0):
+            return price
+        steps = (Decimal(str(price)) / Decimal(str(tick))).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP)
+        return float(steps * Decimal(str(tick)))
+
+    def _account_levels(self, row: dict[str, Any], reversed_: bool
                         ) -> tuple[str, float, float]:
         """Real side/stop/target for one simulated position row.
 
         The simulated row already carries its native levels (``sl_price`` /
         ``tp_price``). Reversing opens the opposite side with both levels
         reflected around the entry — the same transformation the pack's own
-        mirror applies to its signals.
+        mirror applies to its signals. Levels are rounded to the price tick
+        so every real order carries venue-valid prices.
         """
         side = str(row.get("side") or "buy")
         entry = float(row.get("entry_price") or 0.0)
         sl = float(row.get("sl_price") or 0.0)
         tp = float(row.get("tp_price") or 0.0)
         if not reversed_:
-            return side, sl, tp
+            return side, self._round_price(sl), self._round_price(tp)
         return (
             "sell" if side == "buy" else "buy",
-            mapping.reflection(sl, entry) if sl > 0.0 else 0.0,
-            mapping.reflection(tp, entry) if tp > 0.0 else 0.0,
+            self._round_price(mapping.reflection(sl, entry))
+            if sl > 0.0 else 0.0,
+            self._round_price(mapping.reflection(tp, entry))
+            if tp > 0.0 else 0.0,
         )
 
     @staticmethod
@@ -1623,6 +1724,13 @@ class XauPackExecutor:
         """Back off a failed real action for REAL_RETRY_INTERVAL_MS."""
         rec["retry_next_ms"] = int(time.time() * 1000) + \
             REAL_RETRY_INTERVAL_MS
+
+    @staticmethod
+    def _account_defer_open(rec: dict[str, Any], attempt: int) -> None:
+        """Back off a transient open retry (5 s doubling, capped at 60 s)."""
+        delay_ms = min(ACCOUNT_OPEN_RETRY_MAX_MS,
+                       REAL_RETRY_INTERVAL_MS * (2 ** min(attempt, 4)))
+        rec["retry_next_ms"] = int(time.time() * 1000) + delay_ms
 
     @staticmethod
     def _is_manual_hedge_row(row: dict[str, Any]) -> bool:
@@ -1827,8 +1935,15 @@ class XauPackExecutor:
         return str(row.get("exchange_position_id")
                    or row.get("position_id") or "")
 
-    def _account_open(self, row: dict[str, Any]) -> dict[str, Any]:
-        """Place the real mirror for one pack-unowned simulated position."""
+    def _account_open(self, row: dict[str, Any], *,
+                      attempt: int = 0) -> dict[str, Any]:
+        """Place the real mirror for one pack-unowned simulated position.
+
+        ``attempt`` counts earlier transient failures for this same simulated
+        leg (0 = first try). A retry uses a fresh correlation id because the
+        engine's idempotency cache pins a rejected POST for its TTL; reusing
+        the id would replay the cached rejection instead of submitting.
+        """
         # Key the record and the correlation id by the STABLE identity: a
         # restart regenerates the engine position id, and a record keyed by
         # it would read the restored leg as closed and flatten a real
@@ -1858,15 +1973,15 @@ class XauPackExecutor:
             # Caller-authoritative CFD opens must carry an exchange-native
             # stop (protection floor); without one the engine refuses them,
             # so the mirror would only retry forever.
-            log.warning("account mirror %s skipped: no stop-loss to mirror",
-                        sim_id)
+            log.warning("account mirror %s skipped [%s]: no stop-loss to "
+                        "mirror", sim_id, self.account_id)
             rec["ignored"] = True
             return rec
         real_lots = self._real_lots(rec["lots"])
         if real_lots is None:
             reason = (f"lot_multiplier leaves {rec['lots']} lots below the "
                       "0.01 lot minimum")
-            log.warning("account mirror %s (%s) skipped: %s", sim_id,
+            log.warning("account mirror %s skipped [%s]: %s", sim_id,
                         self.account_id, reason)
             rec["ignored"] = True
             rec["ignore_reason"] = reason
@@ -1876,8 +1991,9 @@ class XauPackExecutor:
         if client is None:
             self._account_defer(rec)
             return rec
-        client_id = (f"sim_mirror:{sim_id}" if self.is_primary
-                     else f"sim_mirror:{self.account_id}:{sim_id}")
+        base_id = (f"sim_mirror:{sim_id}" if self.is_primary
+                   else f"sim_mirror:{self.account_id}:{sim_id}")
+        client_id = base_id if attempt <= 0 else f"{base_id}:r{attempt}"
         # Persist the id BEFORE sending: a lost response is recovered by
         # reconcile from the real position book, keyed on this id.
         rec["client_order_id"] = client_id
@@ -1909,28 +2025,44 @@ class XauPackExecutor:
                 attribution=rec.get("strategy_id") or None,
             )
         except Exception as exc:  # noqa: BLE001 - the sim must keep running
-            log.error("account REAL mirror open failed for %s (%s): %s",
-                      sim_id, rec.get("strategy_id"), exc)
+            log.error("account REAL mirror open failed for %s (%s) [%s]: %s",
+                      sim_id, rec.get("strategy_id"), self.account_id, exc)
             self._discard_real_client()
+            # A transport failure that may have been delivered (client
+            # timeout, dropped socket, or the engine's 9107) must defer so
+            # _account_resolve can adopt a late fill from the real book.
+            if _is_ambiguous_open_error(exc):
+                self._account_defer(rec)
+                return rec
+            # A rate limit / engine-busy verdict proves the order was NOT
+            # placed, yet the same call can succeed shortly. Keep the leg
+            # retryable while the simulated position stays open instead of
+            # permanently ignoring it (2026-12-18: Gate's HTTP 400
+            # REPEAT_REQUEST made the primary skip pp-1362 forever).
+            if _is_transient_open_error(exc):
+                rec.pop("client_order_id", None)
+                rec.pop("open_sent_ms", None)
+                rec.pop("resolve_deadline_ms", None)
+                rec["open_retry_count"] = attempt + 1
+                rec["ignore_reason"] = ""
+                self._account_defer_open(rec, attempt)
+                log.warning(
+                    "account REAL mirror %s deferred after transient error "
+                    "[%s]: %s", sim_id, self.account_id, exc)
+                return rec
             # Only a definitive engine verdict may ignore the record: the
             # order was NOT placed, and retro-opening an old simulated leg at
             # a moved price with stale SL/TP would violate the "only new
-            # opens" rule. A transport failure that may have been delivered
-            # (client timeout, dropped socket, or the engine's 9107) must
-            # defer instead so _account_resolve can adopt a late fill from
-            # the real book.
-            if not _is_ambiguous_open_error(exc):
-                rec["ignored"] = True
-                rec["ignore_reason"] = f"rejected by engine: {exc}"
-                log.warning("account REAL mirror %s ignored: %s",
-                            sim_id, exc)
-                return rec
-            self._account_defer(rec)
+            # opens" rule.
+            rec["ignored"] = True
+            rec["ignore_reason"] = f"rejected by engine: {exc}"
+            log.warning("account REAL mirror %s ignored [%s]: %s",
+                        sim_id, self.account_id, exc)
             return rec
         log.warning("account REAL mirror open %s %s lots=%s (sim %s) "
-                    "sl=%s tp=%s id=%s",
+                    "sl=%s tp=%s id=%s account=%s",
                     rec.get("strategy_id"), side, real_lots, rec["lots"],
-                    sl, tp, client_id)
+                    sl, tp, client_id, self.account_id)
         rec["applied_sl"] = sl
         rec["applied_tp"] = tp
         if "resolved" != self._account_resolve(rec):
@@ -1943,10 +2075,13 @@ class XauPackExecutor:
         changed = False
         if not rec.get("client_order_id") and not rec.get("real_position_id"):
             # The open never reached the real client (no connection at the
-            # time). Retry it, but only while this member's effective mode
-            # still asks for a real order.
+            # time) or failed transiently (rate limit / busy). Retry it, but
+            # only while this member's effective mode still asks for a real
+            # order. ``open_retry_count`` carries the backoff attempt across
+            # _account_open calls.
             if "off" != self._member_mode(row) and self._account_retry_due(rec):
-                fresh = self._account_open(row)
+                fresh = self._account_open(
+                    row, attempt=int(rec.get("open_retry_count") or 0))
                 rec.clear()
                 rec.update(fresh)
                 return True
@@ -1964,9 +2099,10 @@ class XauPackExecutor:
                 rec["ignored"] = True
                 rec["ignore_reason"] = "real order absent from the book"
                 log.warning(
-                    "account REAL mirror %s ignored: real order absent",
+                    "account REAL mirror %s ignored [%s]: real order absent",
                     rec.get("sim_exchange_position_id")
-                    or rec.get("strategy_id"))
+                    or rec.get("strategy_id"),
+                    self.account_id)
                 changed = True
         reversed_ = bool(rec.get("reversed", False))
         _, sl, tp = self._account_levels(row, reversed_)
@@ -2000,8 +2136,8 @@ class XauPackExecutor:
                                                tp_price=tp))
         if ok:
             rec["applied_sl"], rec["applied_tp"] = sl, tp
-            log.warning("account REAL mirror modify %s sl=%s tp=%s",
-                        real_id, sl, tp)
+            log.warning("account REAL mirror modify %s sl=%s tp=%s account=%s",
+                        real_id, sl, tp, self.account_id)
         else:
             # A 400 on modify is usually the venue's id/semantics, not a
             # stale engine id. Keeping the id avoids the 5 s resolve/modify
@@ -2214,7 +2350,20 @@ class XauPackExecutor:
                     # ``members_enabled`` entry counts as explicit policy so
                     # a disabled member is seeded when it is re-enabled.
                     continue
-                mirrors.setdefault(key, {"ignored": True})
+                rec = mirrors.get(key)
+                deferred = (rec is not None
+                            and not rec.get("ignored")
+                            and not rec.get("client_order_id")
+                            and not rec.get("real_position_id"))
+                if deferred:
+                    # A deferred open (client unreachable / transient
+                    # rejection) from the earlier on-window never reached the
+                    # account. Re-arming must not turn it into a real order
+                    # after the switch spent time off — the member path below
+                    # has the same rule.
+                    mirrors[key] = {"ignored": True}
+                else:
+                    mirrors.setdefault(key, {"ignored": True})
             self.state["account_mirror_armed"] = True
             changed = True
         elif not global_on and self.state.get("account_mirror_armed"):
