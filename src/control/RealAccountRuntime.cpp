@@ -326,6 +326,14 @@ void RealAccountRuntime::stop()
         m_tickThread.join();
     }
 
+    // Stop the reconcile worker before the control server: a completion
+    // callback can publish through m_server (declared after m_services, so
+    // implicit member destruction would destroy the server first).
+    if (m_services)
+    {
+        m_services->stopReconcileWorker();
+    }
+
     if (m_server)
     {
         m_server->stop();
@@ -424,7 +432,7 @@ void RealAccountRuntime::refreshDrawdown()
         // GateRestClient is not thread-safe: serialize with the order flow
         // and the EngineServices account queries on this stack.
         std::lock_guard lock(m_restMutex);
-        const auto assets = m_rest->getCfdAssets();
+        const auto assets = m_rest->getCfdAssets(/*bounded_read=*/true);
 
         if (!pulse::ok(assets))
         {
@@ -444,9 +452,25 @@ void RealAccountRuntime::refreshDrawdown()
                 assetTsMs = ts->get<std::int64_t>();
             }
 
-            const auto data = body.value("data", nlohmann::json::object());
-            equity =
-                pulse::safeParseDouble(data.value("equity", ""));
+            // Defensive shape handling: a transient 200 with {"data":null} or
+            // a null equity must read as a failed fetch, not throw out of this
+            // worker thread (an uncaught exception terminates the process).
+            const auto data = body.find("data");
+            if (data != body.end() && data->is_object())
+            {
+                const auto eq = data->find("equity");
+                if (eq != data->end())
+                {
+                    if (eq->is_number())
+                    {
+                        equity = eq->get<double>();
+                    }
+                    else if (eq->is_string())
+                    {
+                        equity = pulse::safeParseDouble(eq->get<std::string>());
+                    }
+                }
+            }
         }
 
         // External transfers move the CFD equity without trading PnL. Use the
@@ -456,7 +480,8 @@ void RealAccountRuntime::refreshDrawdown()
         if (equity.has_value() && std::isfinite(*equity) && assetTsMs > 1000)
         {
             const std::int64_t throughS = assetTsMs / 1000 - 1;
-            const auto transfers = m_rest->getCfdTransfers();
+            const auto transfers =
+                m_rest->getCfdTransfers(1, 100, /*bounded_read=*/true);
 
             if (pulse::ok(transfers))
             {

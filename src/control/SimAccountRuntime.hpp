@@ -145,6 +145,10 @@ class SimAccountRuntime
 
     std::shared_ptr<pulse::market::SymbolRegistry> m_registry;
     std::unique_ptr<pulse::exchange::GateRestClient> m_rest;
+    /// Dedicated public market-data client for m_feed (declared before it so
+    /// the feed thread stops before its client is destroyed). Nullptr mutex:
+    /// the feed's kline/ticker polls must never serialize with m_restMutex.
+    std::unique_ptr<pulse::exchange::GateRestClient> m_feedRest;
     std::unique_ptr<pulse::market::MarketFeed> m_feed;
 
     std::unique_ptr<pulse::execution::PaperAccount> m_account;

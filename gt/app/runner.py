@@ -155,14 +155,21 @@ class RunContext:
         """
         try:
             client = self._runner._require_client()
-            if getattr(self.strategy, "market_type", "") == "futures":
+            strategy = getattr(self._runner, "strategy", None)
+            if getattr(strategy, "market_type", "") == "futures":
                 # The paper engine reports the futures ledger through
                 # get_status.paper (equity_usdt); get_account's CFD leg is a
                 # separate book and would make the brakes read the wrong money.
                 status = client.call("get_status") or {}
                 paper = status.get("paper") or {}
                 equity = paper.get("equity_usdt")
-                return float(equity) if equity is not None else None
+                if equity is not None:
+                    return float(equity)
+                # A live futures engine has no `paper` block; fall back to its
+                # account total instead of reporting equity unavailable.
+                account = client.call("get_account") or {}
+                total = account.get("total")
+                return float(total) if total is not None else None
             account = client.call("get_account") or {}
             cfd = account.get("cfd") or {}
             total = cfd.get("total")

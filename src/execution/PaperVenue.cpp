@@ -232,7 +232,17 @@ void PaperVenue::trackOrder(const std::string &order_id,
     order.side = side;
     order.type = type;
     order.requested_qty = requested_qty;
-    order.submit_mid_price = submit_mid_price;
+    // Keep the mark captured by place() when the caller supplies a
+    // non-positive mid-price. OrderFlowExecutor forwards OrderRequest::price,
+    // which is 0 for market orders; overwriting the stored mark with 0 erased
+    // the slippage baseline and recorded slippage_bps == 0 for every paper
+    // market fill (2026-12-24). Positive values still overwrite, so explicit
+    // callers and limit orders (whose limit price is always > 0) behave as
+    // before.
+    if (submit_mid_price > 0.0)
+    {
+        order.submit_mid_price = submit_mid_price;
+    }
     if (!client_order_id.empty())
     {
         order.client_order_id = client_order_id;
@@ -530,6 +540,15 @@ double PaperVenue::feeFor(const PendingOrder &order,
 void PaperVenue::tick(std::int64_t now_ms)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    // Pass 1: exchange-native protective exits for every position.
+    //   1. Stop-loss gaps fill at the observed mark (gap-honest) plus adverse
+    //      slippage for the closing side.
+    //   2. Take-profit is a resting limit: it fills at its own price with no
+    //      slippage.
+    //   3. Futures keep the legacy per-position margin stop-out (pnl <=
+    //      -locked_margin) so the ETH paper path is unchanged; CFD no longer
+    //      stops out per position — pass 2 evaluates it cross-margin.
     for (auto it = m_positions.begin(); it != m_positions.end();)
     {
         PaperPosition &position = *it;
@@ -551,6 +570,7 @@ void PaperVenue::tick(std::int64_t now_ms)
         bool exit = false;
 
         const bool long_side = (Side::Buy == position.side);
+        const Side close_side = long_side ? Side::Sell : Side::Buy;
         if (position.sl_price > 0.0
             && ((long_side && mark_price <= position.sl_price)
                 || ((!long_side) && mark_price >= position.sl_price)))
@@ -558,7 +578,7 @@ void PaperVenue::tick(std::int64_t now_ms)
             // Gap-honest: the stop fills at the observed mark, not at the
             // stop level (a weekend gap must not be forgiven).
             exit = true;
-            fill_price = mark_price;
+            fill_price = applySlippage(mark_price, close_side);
             reason = PaperExitReason::StopLoss;
         }
         else if (position.tp_price > 0.0
@@ -570,11 +590,14 @@ void PaperVenue::tick(std::int64_t now_ms)
             fill_price = position.tp_price;
             reason = PaperExitReason::TakeProfit;
         }
-        else if (m_cfg.stop_out_enabled && position.locked_margin > 0.0
+        else if (MarketType::Futures == position.market_type
+                 && m_cfg.stop_out_enabled && position.locked_margin > 0.0
                  && pnl <= -position.locked_margin)
         {
+            // Futures leg: legacy single-position margin stop-out. CFD is
+            // cross-margin and handled by checkCfdStopOutLocked() below.
             exit = true;
-            fill_price = mark_price;
+            fill_price = applySlippage(mark_price, close_side);
             reason = PaperExitReason::StopOut;
         }
 
@@ -587,6 +610,115 @@ void PaperVenue::tick(std::int64_t now_ms)
         closePositionLocked(position, position.lots, fill_price,
                             std::chrono::system_clock::now(),
                             /*emit_exit=*/true, reason);
+        it = m_positions.erase(it);
+    }
+
+    // Pass 2: CFD cross-margin stop-out (after SL/TP, matching the venue
+    // branch order: stop-loss, take-profit, then cross-margin liquidation).
+    checkCfdStopOutLocked(now_ms);
+}
+
+double PaperVenue::applySlippage(double price, Side side) const
+{
+    if (m_cfg.slippage_bps <= 0.0 || price <= 0.0)
+    {
+        return price;
+    }
+    const double factor = m_cfg.slippage_bps / 10'000.0;
+    return (Side::Buy == side) ? price * (1.0 + factor)
+                               : price * (1.0 - factor);
+}
+
+void PaperVenue::checkCfdStopOutLocked(std::int64_t now_ms)
+{
+    // CFD cross-margin rule (2026-12-23):
+    //   1. Collect every CFD position and require a fresh mark for each. A
+    //      stale mark skips the whole check this tick rather than liquidating
+    //      on an old quote.
+    //   2. Sum locked margin and unrealized PnL across the CFD wallet.
+    //   3. Equity = cash + locked + unrealized (same definition as
+    //      PaperAccount, evaluated under m_mutex without re-locking).
+    //   4. Liquidate ALL CFD positions only when
+    //      equity <= cfd_stop_out_level * total_margin.
+    //   5. Each close uses its own fresh mark plus adverse slippage for the
+    //      closing side and emits a StopOut event.
+    if (!m_cfg.stop_out_enabled || m_cfg.cfd_stop_out_level <= 0.0)
+    {
+        return;
+    }
+
+    struct MarkedCfd
+    {
+        std::string exchange_position_id;
+        double mark_price{ 0.0 };
+    };
+    std::vector<MarkedCfd> marked;
+    double total_margin = 0.0;
+    double total_unrealized = 0.0;
+
+    for (const PaperPosition &position : m_positions)
+    {
+        if (MarketType::Cfd != position.market_type)
+        {
+            continue;
+        }
+        const auto mark =
+            freshMarkLocked(position.symbol, position.market_type, now_ms);
+        if (!mark.has_value())
+        {
+            return; // stale CFD quote: never stop out on an old mark
+        }
+        total_margin += position.locked_margin;
+        total_unrealized += core::fill_math::positionPnl(
+            position.side, position.entry_price, mark->price, position.lots,
+            position.quanto);
+        marked.push_back(
+            MarkedCfd{ position.exchange_position_id, mark->price });
+    }
+
+    if (total_margin <= 0.0 || marked.empty())
+    {
+        return;
+    }
+
+    const PaperAccountSnapshot snapshot =
+        m_account.snapshot(0.0, 0.0, total_unrealized);
+    const double cfd_equity = snapshot.cfd.cash_usdt
+        + snapshot.cfd.locked_margin_usdt
+        + snapshot.cfd.unrealized_pnl_usdt;
+    if (cfd_equity > m_cfg.cfd_stop_out_level * total_margin)
+    {
+        return;
+    }
+
+    PULSE_LOG_WARN(kLogModule,
+                   "paper CFD cross-margin stop-out: equity={:.2f} <= "
+                   "{:.2f} x margin={:.2f}; closing {} position(s)",
+                   cfd_equity, m_cfg.cfd_stop_out_level, total_margin,
+                   marked.size());
+
+    for (auto it = m_positions.begin(); it != m_positions.end();)
+    {
+        if (MarketType::Cfd != it->market_type)
+        {
+            ++it;
+            continue;
+        }
+        const auto found = std::find_if(
+            marked.begin(), marked.end(),
+            [&](const MarkedCfd &entry)
+            { return entry.exchange_position_id == it->exchange_position_id; });
+        if (found == marked.end())
+        {
+            ++it;
+            continue;
+        }
+        const Side close_side =
+            (Side::Buy == it->side) ? Side::Sell : Side::Buy;
+        const double fill_price = applySlippage(found->mark_price, close_side);
+        closePositionLocked(*it, it->lots, fill_price,
+                            std::chrono::system_clock::now(),
+                            /*emit_exit=*/true, PaperExitReason::StopOut);
         it = m_positions.erase(it);
     }
 }
@@ -728,13 +860,18 @@ PaperVenue::closeCfdPosition(const std::string &exchange_position_id,
 
         const double margin_before = position.locked_margin;
         const double fee_before = m_account.snapshot().cfd.fees_paid_usdt;
+        // Engine-initiated close crosses the spread: closing a long is a SELL
+        // (lower fill), closing a short is a BUY (higher fill).
+        const Side close_side =
+            (Side::Buy == position.side) ? Side::Sell : Side::Buy;
+        const double fill_price = applySlippage(mark->price, close_side);
         const double realized = closePositionLocked(
-            position, close_lots, mark->price,
+            position, close_lots, fill_price,
             std::chrono::system_clock::now(), /*emit_exit=*/false,
             PaperExitReason::StopLoss);
 
         PaperCfdClose result;
-        result.exit_price = mark->price;
+        result.exit_price = fill_price;
         result.realized_pnl = realized;
         result.margin_released = margin_before - position.locked_margin;
         result.fee =
@@ -907,12 +1044,11 @@ Result<OrderStatus> PaperVenue::fillMarketOrder(PendingOrder &order,
                            "paper venue: non-positive fill price" };
     }
 
-    // Directional slippage, in basis points.
-    if (m_cfg.slippage_bps > 0.0 && OrderType::Market == order.type)
+    // Directional slippage, in basis points. Limit/post-only fills keep
+    // their resting price; only marketable orders cross the spread.
+    if (OrderType::Market == order.type)
     {
-        const double factor = m_cfg.slippage_bps / 10'000.0;
-        fill_price *= (Side::Buy == order.side) ? (1.0 + factor)
-                                                : (1.0 - factor);
+        fill_price = applySlippage(fill_price, order.side);
     }
 
     // A reduce-only order is a close, not a new position. It is the futures

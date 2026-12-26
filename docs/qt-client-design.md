@@ -499,7 +499,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Widgets)
 
 # Sets CMAKE_AUTOMOC and enables QTP0001 (default QML resource prefix /qt/qml).
 qt_standard_project_setup(REQUIRES 6.5)
@@ -549,7 +549,7 @@ qt_add_qml_module(pulseTraderQt
 
 target_include_directories(pulseTraderQt PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(pulseTraderQt PRIVATE
-    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network)
+    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network Qt6::Widgets)
 
 set_target_properties(pulseTraderQt PROPERTIES
     WIN32_EXECUTABLE TRUE
@@ -880,7 +880,7 @@ The desktop client adds a local gate in front of the control socket:
 2. **Vault.** `~/.config/pulseTrader/vault.bin` (0600) holds `{username, profile}` encrypted with AES-256-GCM and a fresh 96-bit IV per save. A wrong password fails the GCM tag check, so no password hash exists on disk.
 3. **Profile.** The unlocked screen selects Gate.io, the network (mainnet/testnet) and the market (spot/futures/cfd), then collects the API key and secret. Gate.io testnet is futures-only, so the market is pinned to futures while testnet is selected.
 4. **Engine ownership.** Connect writes a per-run TOML into the user runtime directory (`$XDG_RUNTIME_DIR/pulseTrader`, tmpfs), spawns `pulsetrader --config <path>`, and deletes the config on stop. The generated config always sets `signal_only = true`: the desktop client streams signals and balances but never places orders.
-5. **Shutdown.** Sign-out or window close terminates the engine (SIGTERM, then SIGKILL after five seconds) and wipes the in-memory key with `OPENSSL_cleanse`.
+5. **Shutdown.** Sign-out, the tray context menu's Exit action, or window close on a desktop with no system tray terminates the engine (SIGTERM, then SIGKILL after five seconds) and wipes the in-memory key with `OPENSSL_cleanse`. On a desktop with a system tray, closing the main window hides it to the tray and keeps the engine running; only the tray's right-click Exit action performs a real shutdown (`client/qt/src/system/TrayController`).
 
 The control-socket token in 5.2 remains available for the `cli`/`mcp` clients and for a remote Qt client; the desktop client leaves it empty because the generated config is local and the socket stays on loopback.
 

@@ -30,6 +30,14 @@
 namespace pulse::execution
 {
 
+/// Convert a Gate CFD id field (JSON string or integer) to its exact decimal
+/// text. Returns "" for missing, null, non-numeric or float-encoded values.
+///
+/// CFD ids are ~7.2e16 (above 2^53), so a float has already lost low bits and
+/// is refused instead of rounding to a neighbouring position. Shared by the
+/// history parser and the tracker's positions-first fill matcher.
+[[nodiscard]] std::string cfdIdText(const nlohmann::json &value);
+
 /// One parsed row of GET /api/v4/tradfi/positions/history (`data.list[]`).
 struct CfdPositionHistoryRow
 {
@@ -43,7 +51,9 @@ struct CfdPositionHistoryRow
     double fee{ 0.0 };         ///< Commission as a positive cost.
     std::int64_t time_create_ms{ 0 };
     std::int64_t time_close_ms{ 0 }; ///< 0 while still open.
-    bool closed{ false };            ///< position_status == 1.
+    /// position_status == 1 (closed normally) or 2 (stop-out/liquidation);
+    /// falls back to time_close_ms > 0 when the status is missing.
+    bool closed{ false };
 };
 
 /// Parse one history row; nullopt when it is not an object, has no usable id,

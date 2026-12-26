@@ -93,7 +93,7 @@ std::string paperConfig(const fs::path &root, int port)
         << "fill_ratio = 1.0\n"
         << "max_mark_age_ms = 5000\n"
         << "maintenance_rate = 0.005\n"
-        << "cfd_stop_out_level = 0.5\n"
+        << "cfd_stop_out_level = 0.4\n"
         << "stop_out_enabled = true\n"
         << "snapshot_interval_ms = 1000\n"
         << "\n[paper.contract_volume]\n"

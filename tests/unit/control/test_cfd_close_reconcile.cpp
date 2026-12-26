@@ -33,6 +33,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 using namespace pulse;
 using namespace pulse::control;
@@ -1496,7 +1498,7 @@ TEST(GateRestClientKeepAliveTest, TwoGetsReuseOneConnection)
     }
 }
 
-TEST(GateRestClientKeepAliveTest, NonIdempotentPostReusePolicy)
+TEST(GateRestClientKeepAliveTest, NonIdempotentPostAlwaysUsesFreshConnection)
 {
     pulse::test::HttpMockServer server;
     server.setKeepAlive(true);
@@ -1516,37 +1518,43 @@ TEST(GateRestClientKeepAliveTest, NonIdempotentPostReusePolicy)
 
     {
         GateRestClient client(cfg, MarketType::Cfd);
-        // 1. A GET opens connection #1. A retry=false POST immediately after
-        //    it (the real open/close pattern: balance preflight or order
-        //    history, then POST) reuses that warm socket.
+        // 1. A GET opens connection #1 and leaves it warm.
         const auto first = client.getCfdAssets();
         ASSERT_TRUE(ok(first)) << error(first).message;
         ASSERT_EQ(1, server.acceptedConnections());
+
+        // 2. A retry=false POST immediately after the GET must NOT reuse that
+        //    socket: libcurl transparently resends a request that failed on a
+        //    reused keep-alive connection (reproduced with curl 8.18), which
+        //    would duplicate an order/partial close/transfer. It opens #2.
         const auto closed = client.postCfdPositionClose("72057594059499999", 2,
                                                         0.01);
         ASSERT_TRUE(ok(closed)) << error(closed).message;
-        EXPECT_EQ(1, server.acceptedConnections());
-
-        // 2. After the reuse window an idle client forces a fresh connection
-        //    (#2) for the next non-idempotent POST so a silently dead
-        //    keep-alive socket cannot make libcurl resend the write.
-        ::usleep(1200000);
-        const auto closed_idle = client.postCfdPositionClose(
-            "72057594059488888", 2, 0.01);
-        ASSERT_TRUE(ok(closed_idle)) << error(closed_idle).message;
         EXPECT_EQ(2, server.acceptedConnections());
 
+        // 3. The read after the write reuses the fresh POST connection (#2).
+        const auto second = client.getCfdAssets();
+        ASSERT_TRUE(ok(second)) << error(second).message;
+        EXPECT_EQ(2, server.acceptedConnections());
+
+        // 4. The next write forces its own fresh connection (#3).
+        const auto closed_again = client.postCfdPositionClose(
+            "72057594059488888", 2, 0.01);
+        ASSERT_TRUE(ok(closed_again)) << error(closed_again).message;
+        EXPECT_EQ(3, server.acceptedConnections());
+
         const auto requests = server.requests();
-        ASSERT_EQ(3u, requests.size());
+        ASSERT_EQ(4u, requests.size());
         EXPECT_EQ("GET", requests[0].method);
         EXPECT_EQ("POST", requests[1].method);
         EXPECT_NE(std::string::npos,
                   requests[1].path.find("/positions/72057594059499999/close"));
         EXPECT_FALSE(requests[1].body.empty());
-        EXPECT_EQ("POST", requests[2].method);
+        EXPECT_EQ("GET", requests[2].method);
+        EXPECT_EQ("POST", requests[3].method);
         EXPECT_NE(std::string::npos,
-                  requests[2].path.find("/positions/72057594059488888/close"));
-        EXPECT_FALSE(requests[2].body.empty());
+                  requests[3].path.find("/positions/72057594059488888/close"));
+        EXPECT_FALSE(requests[3].body.empty());
     }
 }
 
@@ -1589,5 +1597,232 @@ TEST_F(CfdCloseReconcileTest, AlreadyFlatRaceDoesNotDoubleBookExit)
     const auto closed = m_services->closePosition(
         nlohmann::json{ { "position_id", pos_id } });
     EXPECT_TRUE(ok(closed));
+    EXPECT_TRUE(allTradeRows().empty());
+}
+
+// ---------------------------------------------------------------------------
+// 2026-12-17 latency hardening: background reconcile, bounded read policy,
+// shared CFD balance cache, malformed-payload guards.
+// ---------------------------------------------------------------------------
+
+TEST_F(CfdCloseReconcileTest, PositionsReturnsImmediatelyWhileReconcileRestIsBlocked)
+{
+    // get_positions/get_orders schedule the tracker reconcile on the shared
+    // worker. A blocked REST poll must no longer stall the control RPC (the
+    // old synchronous path blocked a sample for 10.5 s), and rapid polls stay
+    // single-flight.
+    std::atomic<bool> release{ false };
+    std::atomic<bool> entered{ false };
+    std::atomic<int> order_hits{ 0 };
+    m_server.setHandler(
+        [&](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders" == req.path)
+            {
+                order_hits.fetch_add(1);
+                entered.store(true);
+                // Bounded wait so a failed assertion can never deadlock the
+                // worker/TearDown forever.
+                for (int i = 0; i < 100 && !release.load(); ++i)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                return { 200, R"({"data":{"list":[]}})" };
+            }
+            if ("/api/v4/tradfi/positions" == req.path
+                || "/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, R"({"data":{"list":[]}})" };
+            }
+            return { 404, "{}" };
+        });
+    m_cfdTracker->trackOrder("slow-1", "XAUUSD", Side::Buy, OrderType::Limit,
+                             0.01, 4400.0, "slow-client");
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto snapshot = m_services->positions();
+    const auto first_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - start)
+                              .count();
+    EXPECT_EQ(0u, snapshot["positions"].size());
+    EXPECT_LT(first_ms, 250);
+
+    for (int i = 0; i < 200 && !entered.load(); ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_TRUE(entered.load());
+
+    // While the worker is blocked in the poll, further snapshots return at
+    // once and do not start a second round.
+    const auto second_start = std::chrono::steady_clock::now();
+    (void)m_services->positions();
+    (void)m_services->orders();
+    const auto second_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - second_start)
+            .count();
+    EXPECT_LT(second_ms, 250);
+    EXPECT_EQ(1, order_hits.load());
+
+    release.store(true);
+    m_services->stopReconcileWorker();
+}
+
+TEST(GateRestClientKeepAliveTest, BoundedReadCapsAttemptsAndWriteStaysSingle)
+{
+    pulse::test::HttpMockServer server;
+    server.setKeepAlive(true);
+    server.setHandler(
+        [](const pulse::test::HttpMockRequest &)
+            -> pulse::test::HttpMockResponse
+        { return { 500, R"({"label":"Service is busy"})" }; });
+
+    ExchangeConfig cfg;
+    cfg.apiKey = "test-key";
+    cfg.apiSecret = "test-secret";
+    cfg.restBaseUrl = server.baseUrl();
+    cfg.proxyUrl.clear();
+    cfg.proxyUrlExplicit = true;
+    cfg.maxRetries = 6; // legacy default would try 7 attempts
+    cfg.restTimeoutMs = 3000;
+
+    {
+        GateRestClient client(cfg, MarketType::Cfd);
+        // boundedRead: two attempts regardless of config.maxRetries.
+        const auto bounded = client.getCfdAssets(/*bounded_read=*/true);
+        EXPECT_FALSE(ok(bounded));
+        EXPECT_EQ(2u, server.requests().size());
+
+        // A retry=false POST is clamped to exactly one attempt even if the
+        // policy asks for more (audit B7 write safety).
+        server.clearRequests();
+        GateRestClient::RequestPolicy policy =
+            GateRestClient::RequestPolicy::boundedRead();
+        policy.retry = false;
+        policy.maxAttempts = 5;
+        const auto write = client.request(
+            "POST", "/api/v4/tradfi/orders", "", "{}", policy);
+        EXPECT_FALSE(ok(write));
+        EXPECT_EQ(1u, server.requests().size());
+    }
+}
+
+TEST_F(CfdCloseReconcileTest, AccountSharesCfdBalanceCacheWithPreflight)
+{
+    // account() and the open preflight share one 5 s CFD balance snapshot, so
+    // at most one asset GET per 5 s serves both. The second account snapshot
+    // must come from cache.
+    std::atomic<int> asset_hits{ 0 };
+    m_server.setHandler(
+        [&asset_hits](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/users/assets" == req.path)
+            {
+                asset_hits.fetch_add(1);
+                return { 200,
+                         R"({"data":{"equity":"52.5","margin_free":"40.0","margin":"12.5","unrealized_pnl":"1.5"}})" };
+            }
+            return { 404, "{}" };
+        });
+    const auto first = m_services->account();
+    ASSERT_TRUE(first.contains("cfd"));
+    EXPECT_DOUBLE_EQ(52.5, first["cfd"]["total"].get<double>());
+    EXPECT_DOUBLE_EQ(40.0, first["cfd"]["available"].get<double>());
+    EXPECT_DOUBLE_EQ(12.5, first["cfd"]["margin"].get<double>());
+    EXPECT_DOUBLE_EQ(1.5, first["cfd"]["unrealised_pnl"].get<double>());
+
+    const auto second = m_services->account();
+    ASSERT_TRUE(second.contains("cfd"));
+    EXPECT_EQ(1, asset_hits.load());
+}
+
+TEST_F(CfdCloseReconcileTest, AccountToleratesNullCfdAssetsPayload)
+{
+    m_server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/users/assets" == req.path)
+            {
+                return { 200, R"({"data":null})" };
+            }
+            return { 404, "{}" };
+        });
+    const auto acct = m_services->account();
+    EXPECT_FALSE(acct.contains("cfd"));
+}
+
+TEST_F(CfdCloseReconcileTest, MalformedPositionsPayloadDoesNotPruneOldPosition)
+{
+    // A 200 with {"data":{}} or list:null + total>0 is malformed/incomplete,
+    // NOT "the venue holds nothing": the old position must survive and no
+    // synthetic external-close row may be written.
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.01, 3675.01, 3672.39, MarketType::Cfd,
+        1000.0, MarginMode::Cross, 100.0, 0.0, 0.0,
+        now() - std::chrono::seconds(120), 0.0, 0.0, kTicket);
+
+    const std::vector<std::string> payloads{
+        R"({"data":{}})",
+        R"({"data":{"list":null,"total":3}})",
+    };
+    for (const auto &payload : payloads)
+    {
+        m_server.setHandler(
+            [payload](const pulse::test::HttpMockRequest &req)
+                -> pulse::test::HttpMockResponse
+            {
+                if ("/api/v4/tradfi/positions" == req.path)
+                {
+                    return { 200, payload };
+                }
+                if ("/api/v4/tradfi/positions/history" == req.path
+                    || "/api/v4/tradfi/orders/history" == req.path)
+                {
+                    return { 200,
+                             listBody(nlohmann::json::array(
+                                 { closedHistoryRow() })) };
+                }
+                return { 404, "{}" };
+            });
+        const auto summary = m_services->syncPositions();
+        EXPECT_EQ(0, summary.value("pruned", -1)) << payload;
+        EXPECT_EQ(1u, m_positionMgr->getAllPositions().size()) << payload;
+        EXPECT_TRUE(allTradeRows().empty()) << payload;
+    }
+}
+
+TEST_F(CfdCloseReconcileTest, ClosePositionDoesNotTraceOnTruncatedVenueBook)
+{
+    // The close POST returns "Record not found" and the open-book reply
+    // declares total=2 but returns no rows: presence is UNKNOWN, so the engine
+    // must not conclude the venue is flat and trace an external close.
+    const std::string pos_id = openShort(3675.01, 3672.39);
+    m_server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders/history" == req.path)
+            {
+                return { 200, listBody(nlohmann::json::array()) };
+            }
+            if (endsWith(req.path, "/close") && "POST" == req.method)
+            {
+                return { 400,
+                         R"({"data":null,"label":"","message":"Record not found","timestamp":1797502801540})" };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, R"({"data":{"list":[],"total":2}})" };
+            }
+            return { 404, "{}" };
+        });
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    EXPECT_FALSE(ok(closed));
+    EXPECT_TRUE(m_positionMgr->getPosition(pos_id).has_value());
     EXPECT_TRUE(allTradeRows().empty());
 }

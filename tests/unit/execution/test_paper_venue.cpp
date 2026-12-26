@@ -92,6 +92,84 @@ class PaperVenueTest : public ::testing::Test
     }
 };
 
+/// Self-contained venue harness for the cross-margin and slippage tests.
+/// Owns its config/account/venue and lets a test move the mark and timestamp.
+struct VenueHarness
+{
+    PaperConfig cfg;
+    PaperAccount account;
+    PaperVenue venue;
+    double mark{ 4000.0 };
+    std::int64_t stamp{ 0 };
+    std::vector<ExecutionReport> reports;
+
+    VenueHarness(PaperConfig config, const Symbol &symbol = "XAUUSD",
+                 double initial_mark = 4000.0)
+        : cfg{ std::move(config) }
+        , account{ cfg }
+        , venue{ cfg, { symbol }, account }
+        , mark{ initial_mark }
+    {
+        stamp = nowMs();
+        venue.setMarkProvider(
+            [this](const Symbol &, MarketType) -> std::optional<PaperMark>
+            { return PaperMark{ mark, stamp, mark, mark }; });
+        venue.setCompletionCallback(
+            [this](const ExecutionReport &report)
+            { reports.push_back(report); });
+    }
+
+    std::string fillMarketOrder(Side side, double quantity, double leverage,
+                                double sl = 0.0, double tp = 0.0,
+                                const Symbol &symbol = "XAUUSD",
+                                MarketType market_type = MarketType::Cfd,
+                                double track_mid_price = -1.0)
+    {
+        OrderRequest req;
+        req.symbol = symbol;
+        req.side = side;
+        req.type = OrderType::Market;
+        req.quantity = quantity;
+        req.market_type = market_type;
+        req.leverage = leverage;
+        req.quanto_multiplier = cfg.contract_volume.at(symbol);
+        req.client_order_id = "test-cid";
+        req.price = 0.0; // market orders carry no price, like the engine path
+        if (sl > 0.0)
+        {
+            req.sl_price = sl;
+        }
+        if (tp > 0.0)
+        {
+            req.tp_price = tp;
+        }
+        const auto placed = venue.place(req);
+        EXPECT_TRUE(ok(placed)) << error(placed).message;
+        if (!ok(placed))
+        {
+            return {};
+        }
+        const std::string id = value(placed).order_id;
+        // Mirror OrderFlowExecutor::submitOrder, which forwards
+        // OrderRequest::price to trackOrder(). A negative sentinel means the
+        // caller wants the mark used explicitly (historical helper default).
+        const double tracked_mid = (track_mid_price >= 0.0) ? track_mid_price : mark;
+        venue.trackOrder(id, req.symbol, req.side, req.type, req.quantity,
+                         tracked_mid, req.client_order_id);
+        const auto polled = venue.pollOrderStatus(id);
+        EXPECT_TRUE(ok(polled));
+        return id;
+    }
+};
+
+PaperConfig cfdConfig(double initial_balance)
+{
+    PaperConfig config;
+    config.contract_volume["XAUUSD"] = 100.0;
+    config.initial_balance_usdt = initial_balance;
+    return config;
+}
+
 TEST_F(PaperVenueTest, PlaceDoesNotFillOrFireTheCallback)
 {
     const auto placed = venue.place(marketOrder(Side::Buy));
@@ -374,6 +452,308 @@ TEST_F(PaperVenueTest, TwoExitsSamePositionPartialClose)
 }
 
 // ---------------------------------------------------------------------------
+// CFD cross-margin stop-out (operator rule 2026-12-23)
+//
+// Gate TradFi CFD is cross-margin: total CFD equity (cash + locked margin +
+// unrealized) must fall to cfd_stop_out_level x TOTAL locked CFD margin
+// before the venue liquidates. A single position losing more than its own
+// locked margin must NOT trigger a close.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaperVenueTest, CfdLossBeyondOwnMarginDoesNotStopOutUnderCrossMargin)
+{
+    // 0.01 lot x 100 oz x 4000 = 4000 notional; 1000x -> 4.0 locked margin.
+    // At 3995 the position is down 5.0 (more than its own 4.0 margin), which
+    // the old per-position rule stopped out. Cross-margin equity is still
+    // ~94.94 vs a 0.4 x 4.0 = 1.6 trigger, so the position must stay open.
+    PaperConfig config = cfdConfig(100.0);
+    VenueHarness h{ config };
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0);
+    ASSERT_EQ(1u, h.venue.openPositionCount());
+
+    h.mark = 3995.0;
+    h.venue.tick(nowMs());
+
+    const auto snapshot = h.venue.accountSnapshot();
+    EXPECT_NEAR(4.0, snapshot.cfd.locked_margin_usdt, 1e-9);
+    EXPECT_NEAR(-5.0, snapshot.cfd.unrealized_pnl_usdt, 1e-9);
+    EXPECT_NEAR(94.94, snapshot.cfd.cash_usdt
+                            + snapshot.cfd.locked_margin_usdt
+                            + snapshot.cfd.unrealized_pnl_usdt,
+                1e-9);
+    EXPECT_EQ(1u, h.venue.openPositionCount());
+    EXPECT_TRUE(h.venue.drainExitEvents().empty());
+}
+
+TEST_F(PaperVenueTest, CfdCrossMarginStopOutLiquidatesAllPositions)
+{
+    // Two 0.01-lot longs at 4000: total locked margin 8.0, buy commission
+    // 0.12, equity at entry 99.88. Trigger: equity <= 0.4 x 8.0 = 3.2.
+    //   equity(P) = 99.88 + 2 * (P - 4000), so P* = 3951.66.
+    PaperConfig config = cfdConfig(100.0);
+    VenueHarness h{ config };
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0);
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0);
+    ASSERT_EQ(2u, h.venue.openPositionCount());
+
+    // One cent above the trigger: equity 3.22 > 3.2 -> nothing closes.
+    h.mark = 3951.67;
+    h.venue.tick(nowMs());
+    EXPECT_EQ(2u, h.venue.openPositionCount());
+    EXPECT_TRUE(h.venue.drainExitEvents().empty());
+
+    // At the trigger every CFD position closes with a StopOut event.
+    h.mark = 3951.66;
+    h.venue.tick(nowMs());
+    EXPECT_EQ(0u, h.venue.openPositionCount());
+    const auto exits = h.venue.drainExitEvents();
+    ASSERT_EQ(2u, exits.size());
+    for (const auto &exit : exits)
+    {
+        EXPECT_EQ(PaperExitReason::StopOut, exit.reason);
+        EXPECT_EQ(MarketType::Cfd, exit.market_type);
+        EXPECT_NEAR(3951.66, exit.fill_price, 1e-9);
+        EXPECT_NEAR(-48.34, exit.realized_pnl, 1e-6);
+        EXPECT_NEAR(4.0, exit.closed_qty * exit.quanto * exit.entry_price
+                              / exit.leverage,
+                    1e-9);
+    }
+    const auto snapshot = h.venue.accountSnapshot();
+    EXPECT_NEAR(0.0, snapshot.cfd.locked_margin_usdt, 1e-9);
+    EXPECT_NEAR(3.2, snapshot.cfd.cash_usdt, 1e-6);
+    EXPECT_NEAR(-96.68, snapshot.cfd.realized_pnl_usdt, 1e-6);
+    EXPECT_NEAR(0.12, snapshot.cfd.fees_paid_usdt, 1e-9);
+}
+
+TEST_F(PaperVenueTest, CfdCrossMarginStopOutUsesNetExposure)
+{
+    // Equal long and short legs: unrealized PnL cancels at any price, so
+    // equity stays at 99.94 > 0.4 x 8.0 = 3.2 even if the mark halves.
+    PaperConfig config = cfdConfig(100.0);
+    VenueHarness h{ config };
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0);
+    h.fillMarketOrder(Side::Sell, 0.01, 1000.0);
+    ASSERT_EQ(2u, h.venue.openPositionCount());
+
+    h.mark = 3000.0;
+    h.venue.tick(nowMs());
+
+    EXPECT_EQ(2u, h.venue.openPositionCount());
+    EXPECT_TRUE(h.venue.drainExitEvents().empty());
+    const auto snapshot = h.venue.accountSnapshot();
+    EXPECT_NEAR(99.94,
+                snapshot.cfd.cash_usdt + snapshot.cfd.locked_margin_usdt
+                    + snapshot.cfd.unrealized_pnl_usdt,
+                1e-9);
+}
+
+TEST_F(PaperVenueTest, CfdCrossMarginStopOutSkipsStaleMarks)
+{
+    PaperConfig config = cfdConfig(100.0);
+    VenueHarness h{ config };
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0);
+
+    // 3900 would liquidate (equity ~-0.06), but the mark is stale.
+    h.mark = 3900.0;
+    h.stamp -= static_cast<std::int64_t>(config.max_mark_age_ms) + 1000;
+    h.venue.tick(nowMs());
+
+    EXPECT_EQ(1u, h.venue.openPositionCount());
+    EXPECT_TRUE(h.venue.drainExitEvents().empty());
+}
+
+TEST_F(PaperVenueTest, MarketSlippageAppliesToEntryAndEngineClose)
+{
+    PaperConfig config = cfdConfig(10000.0);
+    config.slippage_bps = 10.0; // 0.10%
+    VenueHarness h{ config };
+    h.mark = 4000.0;
+
+    const std::string id = h.fillMarketOrder(Side::Buy, 0.01, 1.0);
+    ASSERT_EQ(1u, h.reports.size());
+    // Buy pays up: 4000 x 1.001.
+    EXPECT_NEAR(4004.0, h.reports[0].avg_fill_price, 1e-9);
+    EXPECT_EQ(1u, h.venue.openPositionCount());
+    const std::string venue_id = h.reports[0].exchange_position_id;
+    ASSERT_FALSE(venue_id.empty());
+
+    // Engine close is a SELL: fills 0.10% below the mark.
+    h.mark = 4010.0;
+    const auto closed = h.venue.closeCfdPosition(venue_id, 0.01, 0.01);
+    ASSERT_TRUE(ok(closed));
+    EXPECT_NEAR(4010.0 * 0.999, value(closed).exit_price, 1e-9);
+    EXPECT_NEAR(4010.0 * 0.999 - 4004.0,
+                value(closed).realized_pnl, 1e-9);
+}
+
+// ---------------------------------------------------------------------------
+// Filled-order slippage recording (2026-12-24)
+//
+// 1. place() resolves and stores the fresh mark for a market order.
+// 2. OrderFlowExecutor then calls trackOrder() with OrderRequest::price, which
+//    is 0 for market orders.
+// trackOrder() used to overwrite the stored mark with that 0, so every paper
+// market fill recorded slippage_bps == 0 even though the venue applied its
+// configured directional slippage to the fill price.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaperVenueTest, MarketBuySlippageIsRecordedWhenTrackMidPriceIsZero)
+{
+    PaperConfig config = cfdConfig(10000.0);
+    config.slippage_bps = 10.0; // 0.10% = 10 bps
+    VenueHarness h{ config };
+    h.mark = 4000.0;
+
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0, 0.0, 0.0, "XAUUSD",
+                      MarketType::Cfd, /*track_mid_price=*/0.0);
+
+    ASSERT_EQ(1u, h.reports.size());
+    const ExecutionReport &report = h.reports[0];
+    EXPECT_EQ(OrderStatus::Filled, report.final_status);
+    // The mark captured at place() survives the zero track price.
+    EXPECT_DOUBLE_EQ(4000.0, report.submit_mid_price);
+    // Buy pays up 10 bps: 4000 x 1.001.
+    EXPECT_NEAR(4004.0, report.avg_fill_price, 1e-9);
+    // calculateSlippageBps: positive = worse fill (Buy paid more).
+    EXPECT_NEAR(10.0, report.slippage_bps, 1e-6);
+
+    // The venue's own recorded report carries the same slippage baseline so
+    // trades.db stores a non-zero slippage_bps column.
+    const auto recorded = h.venue.recentReports(1);
+    ASSERT_EQ(1u, recorded.size());
+    EXPECT_DOUBLE_EQ(4000.0, recorded[0].submit_mid_price);
+    EXPECT_NEAR(10.0, recorded[0].slippage_bps, 1e-6);
+}
+
+TEST_F(PaperVenueTest, MarketSellSlippageIsRecordedAsPositiveWhenWorse)
+{
+    PaperConfig config = cfdConfig(10000.0);
+    config.slippage_bps = 10.0;
+    VenueHarness h{ config };
+    h.mark = 4000.0;
+
+    h.fillMarketOrder(Side::Sell, 0.01, 1000.0, 0.0, 0.0, "XAUUSD",
+                      MarketType::Cfd, /*track_mid_price=*/0.0);
+
+    ASSERT_EQ(1u, h.reports.size());
+    const ExecutionReport &report = h.reports[0];
+    EXPECT_EQ(OrderStatus::Filled, report.final_status);
+    EXPECT_DOUBLE_EQ(4000.0, report.submit_mid_price);
+    // Sell receives less: 4000 x 0.999.
+    EXPECT_NEAR(4000.0 * 0.999, report.avg_fill_price, 1e-9);
+    // calculateSlippageBps inverts the raw delta for Sell so positive still
+    // means a worse fill (received less than the submission mark).
+    EXPECT_NEAR(10.0, report.slippage_bps, 1e-6);
+}
+
+TEST_F(PaperVenueTest, LimitOrderKeepsItsPriceAndZeroSlippageWithZeroTrackMid)
+{
+    PaperConfig config = cfdConfig(10000.0);
+    config.slippage_bps = 10.0;
+    VenueHarness h{ config };
+    h.mark = 4000.0;
+
+    OrderRequest req;
+    req.symbol = "XAUUSD";
+    req.side = Side::Buy;
+    req.type = OrderType::Limit;
+    req.price = 3990.0; // below the mark: rests until the mark crosses
+    req.quantity = 0.01;
+    req.market_type = MarketType::Cfd;
+    req.leverage = 1000.0;
+    req.quanto_multiplier = 100.0;
+    req.client_order_id = "limit-cid";
+
+    const auto placed = h.venue.place(req);
+    ASSERT_TRUE(ok(placed)) << error(placed).message;
+    const std::string id = value(placed).order_id;
+    // A zero track mid must keep the limit price stored by place().
+    h.venue.trackOrder(id, req.symbol, req.side, req.type, req.quantity,
+                       /*submit_mid_price=*/0.0, req.client_order_id);
+    ASSERT_TRUE(ok(h.venue.pollOrderStatus(id)));
+    EXPECT_TRUE(h.reports.empty()); // 4000 has not crossed 3990 yet
+
+    h.mark = 3989.0;
+    ASSERT_TRUE(ok(h.venue.pollOrderStatus(id)));
+    ASSERT_EQ(1u, h.reports.size());
+    const ExecutionReport &report = h.reports[0];
+    EXPECT_EQ(OrderStatus::Filled, report.final_status);
+    // Limit fills rest at their own price: the configured market slippage
+    // must not touch them, and the baseline stays the limit price.
+    EXPECT_DOUBLE_EQ(3990.0, report.avg_fill_price);
+    EXPECT_DOUBLE_EQ(3990.0, report.submit_mid_price);
+    EXPECT_DOUBLE_EQ(0.0, report.slippage_bps);
+}
+
+TEST_F(PaperVenueTest, PositiveTrackMidPriceStillOverridesThePlaceMark)
+{
+    PaperConfig config = cfdConfig(10000.0);
+    config.slippage_bps = 10.0;
+    VenueHarness h{ config };
+    h.mark = 4000.0;
+
+    // Existing callers that do supply a positive mid keep their own slippage
+    // baseline instead of the mark captured at place().
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0, 0.0, 0.0, "XAUUSD",
+                      MarketType::Cfd, /*track_mid_price=*/3990.0);
+
+    ASSERT_EQ(1u, h.reports.size());
+    const ExecutionReport &report = h.reports[0];
+    EXPECT_DOUBLE_EQ(3990.0, report.submit_mid_price);
+    EXPECT_NEAR(4004.0, report.avg_fill_price, 1e-9);
+    // Fill 4004 vs tracked mid 3990: worse by ~35.09 bps.
+    EXPECT_NEAR((4004.0 - 3990.0) / 3990.0 * 10000.0, report.slippage_bps,
+                1e-6);
+}
+
+TEST_F(PaperVenueTest, StopLossAndStopOutApplyCloseSideSlippage)
+{
+    PaperConfig config = cfdConfig(10000.0);
+    config.slippage_bps = 10.0;
+    VenueHarness h{ config };
+    h.mark = 4000.0;
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0, /*sl=*/3995.0);
+
+    // Gap through the stop: mark 3990, closing a long is a SELL -> 0.10% less.
+    h.mark = 3990.0;
+    h.venue.tick(nowMs());
+    auto exits = h.venue.drainExitEvents();
+    ASSERT_EQ(1u, exits.size());
+    EXPECT_EQ(PaperExitReason::StopLoss, exits[0].reason);
+    EXPECT_NEAR(3990.0 * 0.999, exits[0].fill_price, 1e-9);
+
+    // Stop-out also uses the closing side's adverse slippage.
+    PaperConfig so_config = cfdConfig(100.0);
+    so_config.slippage_bps = 10.0;
+    VenueHarness so{ so_config };
+    so.mark = 4000.0;
+    so.fillMarketOrder(Side::Buy, 0.01, 1000.0);
+    so.mark = 3901.66; // cross-margin trigger for one 0.01-lot position
+    so.venue.tick(nowMs());
+    const auto so_exits = so.venue.drainExitEvents();
+    ASSERT_EQ(1u, so_exits.size());
+    EXPECT_EQ(PaperExitReason::StopOut, so_exits[0].reason);
+    EXPECT_NEAR(3901.66 * 0.999, so_exits[0].fill_price, 1e-6);
+}
+
+TEST_F(PaperVenueTest, TakeProfitKeepsItsLimitPriceWithSlippageEnabled)
+{
+    PaperConfig config = cfdConfig(10000.0);
+    config.slippage_bps = 10.0;
+    VenueHarness h{ config };
+    h.mark = 4000.0;
+    h.fillMarketOrder(Side::Buy, 0.01, 1000.0, /*sl=*/3995.0,
+                      /*tp=*/4005.0);
+
+    h.mark = 4010.0;
+    h.venue.tick(nowMs());
+    const auto exits = h.venue.drainExitEvents();
+    ASSERT_EQ(1u, exits.size());
+    EXPECT_EQ(PaperExitReason::TakeProfit, exits[0].reason);
+    EXPECT_DOUBLE_EQ(4005.0, exits[0].fill_price);
+}
+
+// ---------------------------------------------------------------------------
 // Futures leg — the weekend ETH simulation (2026-12-12)
 //
 // Pins the futures economics the paper engine relies on:
@@ -570,6 +950,33 @@ TEST_F(PaperFuturesVenueTest, ReduceOnlyWithoutAPositionIsCancelled)
     ASSERT_EQ(1u, reports.size());
     EXPECT_EQ(OrderStatus::Cancelled, reports[0].final_status);
     EXPECT_EQ(0u, venue.openPositionCount());
+}
+
+TEST_F(PaperFuturesVenueTest, FuturesStopOutKeepsTheLegacyPerPositionRule)
+{
+    // ETH futures still liquidate when one position's loss reaches its own
+    // locked margin. The CFD cross-margin rule must not change this leg.
+    PaperConfig eth_cfg;
+    eth_cfg.contract_volume["ETH_USDT"] = 0.01;
+    eth_cfg.initial_balance_usdt = 10000.0;
+    eth_cfg.futures_catastrophe_stop_pct = 0.0;
+    VenueHarness h{ eth_cfg, "ETH_USDT", 3000.0 };
+
+    // 1 contract x 0.01 ETH x 3000 = 30 notional; 10x -> 3.0 margin.
+    h.fillMarketOrder(Side::Buy, 1.0, 10.0, 0.0, 0.0, "ETH_USDT",
+                      MarketType::Futures);
+    ASSERT_EQ(1u, h.venue.openPositionCount());
+
+    // (2690 - 3000) x 1 x 0.01 = -3.10, beyond the 3.0 locked margin.
+    h.mark = 2690.0;
+    h.venue.tick(nowMs());
+
+    EXPECT_EQ(0u, h.venue.openPositionCount());
+    const auto exits = h.venue.drainExitEvents();
+    ASSERT_EQ(1u, exits.size());
+    EXPECT_EQ(PaperExitReason::StopOut, exits[0].reason);
+    EXPECT_EQ(MarketType::Futures, exits[0].market_type);
+    EXPECT_NEAR(-3.10, exits[0].realized_pnl, 1e-9);
 }
 
 } // namespace

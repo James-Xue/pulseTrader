@@ -266,3 +266,35 @@ target_include_directories(tst_packcontrol PRIVATE
 target_link_libraries(tst_packcontrol PRIVATE Qt6::Test Qt6::Core Qt6::Qml)
 
 add_test(NAME packcontrol COMMAND tst_packcontrol)
+
+# Close-to-tray policy: QWindow close interception, tray menu actions and the
+# quit signal. The custom main forces the offscreen QPA plugin so the test
+# never registers an icon in the operator's real panel; tray availability is
+# injected through TrayController's test seam.
+qt_add_executable(tst_traycontroller
+    tst_traycontroller.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/system/TrayController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/i18n/Translator.cpp
+)
+
+set_target_properties(tst_traycontroller PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_traycontroller PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+target_link_libraries(tst_traycontroller PRIVATE
+    Qt6::Test Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Qml)
+
+qt_add_resources(tst_traycontroller "translations"
+    PREFIX "/i18n"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/../translations"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/../translations/pulsetrader_zh_CN.qm")
+
+# The same fallback icon path the client embeds; keeps the test log free of
+# "No Icon set" warnings without touching the real desktop tray.
+qt_add_resources(tst_traycontroller "app_icon"
+    PREFIX "/qt/qml/Pulse/Client/resources/icons"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/../resources/icons"
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/../resources/icons/app.svg")
+
+add_test(NAME traycontroller COMMAND tst_traycontroller)

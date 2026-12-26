@@ -1,18 +1,19 @@
 {
   "team": {
     "name": "xau_team",
-    "capital_usdt": 10000.0,
+    "capital_usdt": 100.0,
     "reserve_pct": 0.2,
     "allocation_mode": "fixed",
-    "daily_loss_usdt": 62.66,
-    "max_drawdown_usdt": 40.0,
-    "kill_usdt": 50.0,
+    "daily_loss_usdt": 10.0,
+    "max_drawdown_usdt": 20.0,
+    "kill_usdt": 30.0,
     "max_open_positions": 2,
     "net_exposure_mode": "net",
     "max_net_notional_per_symbol": 16000.0,
     "max_mark_age_ms": 180000,
     "spike_pct": 0.03,
     "risk_state_file": "data/team-risk-state.json",
+    "flatten_on_stop": true,
     "events_file": "data/events.json",
     "leverage": 1000.0,
     "contract_volume": {
@@ -56,7 +57,7 @@
     {
       "name": "xau_v10_5m_1m_be",
       "strategy": "app.strategies.xau_v10_be:XauV10BE",
-      "enabled": true,
+      "enabled": false,
       "weight": 0.5,
       "budget_usdt": 5000.0,
       "risk_per_trade_usdt": 10.0,
@@ -153,7 +154,7 @@
     {
       "name": "xau_15m_trend_v2",
       "strategy": "app.strategies.xau_15m_trend_v2:Xau15mTrendV2",
-      "enabled": true,
+      "enabled": false,
       "weight": 0.5,
       "budget_usdt": 5000.0,
       "risk_per_trade_usdt": 8.0,
@@ -188,7 +189,7 @@
     {
       "name": "xau_sunny_5m_1m",
       "strategy": "app.strategies.xau_sunny:XauSunny",
-      "enabled": true,
+      "enabled": false,
       "weight": 0.5,
       "budget_usdt": 5000.0,
       "risk_per_trade_usdt": 4.0,
@@ -275,7 +276,7 @@
     {
       "name": "xau_v10_5m_1m_v13",
       "strategy": "app.strategies.xau_v13:XauV13",
-      "enabled": true,
+      "enabled": false,
       "weight": 0.5,
       "budget_usdt": 5000.0,
       "risk_per_trade_usdt": 10.0,
@@ -381,6 +382,45 @@
         "opposite-boundary TP",
         "0.5R breakeven",
         "1R trail(5 bars)"
+      ]
+    },
+    {
+      "name": "xau_fade_short",
+      "strategy": "app.strategies.xau_fade_short:XauFadeShort",
+      "enabled": false,
+      "weight": 0.5,
+      "budget_usdt": 5000.0,
+      "risk_per_trade_usdt": 2.0,
+      "max_open_positions": 1,
+      "priority": 30,
+      "params": {
+        "lots": 0.01,
+        "pos_min": 0.6,
+        "rsi_period": 14,
+        "rsi_min": 52.0,
+        "move_bars": 5,
+        "move_5m_min": 0.2,
+        "ema_period": 50,
+        "ema50_max": 4.0,
+        "range_bars": 30,
+        "min_bars": 50,
+        "tp_usd": 1.0,
+        "sl_usd": 1.5,
+        "max_hold_s": 300.0,
+        "cooldown_s": 120.0,
+        "reset_s": 30.0
+      },
+      "description": "YSB fade_short（2026-12-18 手动单研究的上沿区间均值回归做空规则）：30 分钟区间上沿（pos30>=0.60）+ RSI14>=52 + 5m 上涨>=0.20 USD + 距 EMA50<=4.0 USD 时做空；TP 1.0 / SL 1.5 USD、最长 300s、0.01 手单仓。仅在有成交的北京三时段开仓。研究结论：5 日 tick bar-close 窗口 +21.52 USD（PF 1.305），但 HistData 1m 长样本 1,712 笔 -356.06 USD、1m bar 桥接 -12.29；操作员 2026-12-21 明确决定直接加入团队做实盘观察，不是已验证的 edge。",
+      "summary": "YSB 上沿 fade 做空：pos30>=0.60 / RSI>=52 / 5m>=+0.20 / 距EMA50<=4；TP 1.0 / SL 1.5 / 300s。",
+      "details": "闭仓 1m K 线评估；bar 近似特征：pos30=收盘价在最近 30 根 1m high/low 区间的位置（区间宽度为 0 时取 0.5）；rsi14=收盘价 Wilder RSI(14)；move_5m=close[i]-close[i-5]；ema50=EMA50(收盘价)，close-EMA50<=4.0。基础过滤：最近 2 根与 30 根窗口时间连续无缺分钟、当根 high>low、平仓时间（北京时间）落在 [10:00,12:00) / [13:30,16:45) / [21:00,24:00) 三时段内；tick 研究的点差<=0.15 过滤因成员无 bid/ask 而省略。入场：条件成立且空仓时返回 sell Intent（0.01 手），SL=close+1.5、TP=close-1.0；出场由交易所原生 SL/TP 与 300s 市价时间止损（on_position）执行；平仓后冷却 120s，且需至少一根条件为假的完整 1m 柱重新武装。与研究的差异：tick 研究的 pos30/move_5m/mid_vs_ema50 用逐秒 tick 中价；本实现只能用 1m bar 近似（bar 桥接回测为负）。风险：样本内阈值、长样本显著负期望、单笔风险 1.5 USD、实盘高频信号可能触及团队并发上限（team.max_open_positions=2）与账户 12% 聚合止损上限。",
+      "indicators": [
+        "1m 30-bar high/low range (pos30)",
+        "1m RSI14",
+        "1m close[i]-close[i-5] (move_5m)",
+        "1m EMA50 distance",
+        "fixed 1.0/1.5 USD TP/SL",
+        "300s time stop",
+        "Beijing session filter"
       ]
     }
   ],

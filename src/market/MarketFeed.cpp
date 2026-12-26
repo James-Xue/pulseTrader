@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <vector>
 
 namespace pulse::market
@@ -45,6 +46,18 @@ MarketFeed::MarketFeed(exchange::GateWsClient *ws_client, exchange::GateRestClie
     , m_restMutex{ rest_mutex }
     , m_symbolRegistry{ rest_client, market_type }
 {
+}
+
+MarketFeed::~MarketFeed()
+{
+    // The poll thread is declared before the feed's data members, so implicit
+    // destruction would destroy those first and leave a running pollLoop()
+    // touching freed members. Join it here, silently (Logger may be gone).
+    if (m_pollThread.joinable())
+    {
+        m_pollThread.request_stop();
+        m_pollThread.join();
+    }
 }
 
 void MarketFeed::start(const std::vector<Symbol> &symbols)
@@ -700,14 +713,18 @@ void MarketFeed::pollLoop(std::stop_token stoken)
     const auto fetch_ticker = [this, &stoken](const Symbol &symbol)
     {
         Result<nlohmann::json> res;
+        // Bounded read: a transport stall must not hold the feed thread for
+        // the legacy 4 x 10 s retry tail (the feed has its own client and no
+        // shared mutex, so a stall only delays market data, but stale ticks
+        // still matter).
         if (m_restMutex)
         {
             std::lock_guard lock(*m_restMutex);
-            res = m_restClient.getCfdTicker(symbol);
+            res = m_restClient.getCfdTicker(symbol, /*bounded_read=*/true);
         }
         else
         {
-            res = m_restClient.getCfdTicker(symbol);
+            res = m_restClient.getCfdTicker(symbol, /*bounded_read=*/true);
         }
         if (stoken.stop_requested())
         {
@@ -748,11 +765,11 @@ void MarketFeed::pollLoop(std::stop_token stoken)
         if (m_restMutex)
         {
             std::lock_guard lock(*m_restMutex);
-            res = m_restClient.getCfdKlines(symbol, 500);
+            res = m_restClient.getCfdKlines(symbol, 500, /*bounded_read=*/true);
         }
         else
         {
-            res = m_restClient.getCfdKlines(symbol, 500);
+            res = m_restClient.getCfdKlines(symbol, 500, /*bounded_read=*/true);
         }
         if (stoken.stop_requested())
         {
@@ -856,7 +873,24 @@ void MarketFeed::pollLoop(std::stop_token stoken)
     // Gate's TradFi ticker endpoint allows 5 qps per IP; 200 ms is the
     // corresponding floor. The request itself is normally slower, so the
     // loop runs request-latency-bound and then yields this short window.
-    constexpr auto kTickerYieldInterval = std::chrono::milliseconds(200);
+    // An optional env override lets a co-located lab paper engine poll much
+    // more slowly without changing the live client's default behaviour (the
+    // live client never sets this variable).
+    std::chrono::milliseconds kTickerYieldInterval{200};
+    if (const char *env = std::getenv("PULSE_CFD_TICKER_MIN_INTERVAL_MS"))
+    {
+        char *end = nullptr;
+        const long parsed = std::strtol(env, &end, 10);
+        if (end != env && *end == '\0' && parsed >= 200 && parsed <= 60000)
+        {
+            kTickerYieldInterval = std::chrono::milliseconds(parsed);
+        }
+    }
+    if (kTickerYieldInterval != std::chrono::milliseconds(200))
+    {
+        PULSE_LOG_INFO("market", "CFD ticker poll min interval overridden to {} ms",
+                       kTickerYieldInterval.count());
+    }
 
     while (!stoken.stop_requested())
     {

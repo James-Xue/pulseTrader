@@ -55,8 +55,20 @@ Result<std::vector<market::Kline>> CfdKlineSource::fetch(
         return error(raw);
     }
 
+    // TradFi /klines replies with {"data": {"list": [...]}} (the same shape
+    // MarketFeed's CFD poll consumes). The previous loop iterated the top-level
+    // object directly, so every object value failed parseCfdKline() and the
+    // daily CFD sync logged "no candles in window" without ever writing rows
+    // (2026-12-21).
+    const auto &body = value(raw);
     std::vector<market::Kline> out;
-    for (const auto &obj : value(raw))
+    if (!body.is_object() || !body.contains("data")
+        || !body["data"].is_object() || !body["data"].contains("list")
+        || !body["data"]["list"].is_array())
+    {
+        return out;
+    }
+    for (const auto &obj : body["data"]["list"])
     {
         if (auto k = market::MarketFeed::parseCfdKline(obj))
         {

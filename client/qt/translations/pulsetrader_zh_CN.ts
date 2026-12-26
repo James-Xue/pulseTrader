@@ -418,8 +418,8 @@
     </message>
     <message>
         <location filename="../qml/components/DailyPnlDialog.qml" line="99"/>
-        <source>One row per Beijing (UTC+8) calendar day, 00:00 to 00:00. Net P&amp;L counts closed round trips only; open trips are counted separately and carry no realised result.</source>
-        <translation>每行对应一个北京（UTC+8）自然日，00:00 至 00:00。净盈亏只统计已平仓回合；未平仓回合单独计数，不产生已实现盈亏。</translation>
+        <source>One row per Beijing (UTC+8) calendar day, 00:00 to 00:00. Net P&amp;L counts closed round trips only; open trips are counted separately and carry no realised result. Strategy and manual P&amp;L split the realised net by opening origin (manual = an operator trade opened outside the engine, or an external close whose entry leg is missing); total is their sum.</source>
+        <translation>每行对应一个北京（UTC+8）自然日，00:00 至 00:00。净盈亏只统计已平仓回合；未平仓回合单独计数，不产生已实现盈亏。策略收益与手动单收益按开仓来源拆分已实现净盈亏（手动单 = 引擎外手动开仓，或缺少开仓腿的外部平仓记录）；整体收益为两者之和。</translation>
     </message>
     <message>
         <location filename="../qml/components/DailyPnlDialog.qml" line="112"/>
@@ -442,9 +442,19 @@
         <translation>胜率</translation>
     </message>
     <message>
-        <location filename="../qml/components/DailyPnlDialog.qml" line="139"/>
-        <source>Net P&amp;L</source>
-        <translation>净盈亏</translation>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="141"/>
+        <source>Strategy P&amp;L</source>
+        <translation>策略收益</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="148"/>
+        <source>Manual P&amp;L</source>
+        <translation>手动单收益</translation>
+    </message>
+    <message>
+        <location filename="../qml/components/DailyPnlDialog.qml" line="155"/>
+        <source>Total P&amp;L</source>
+        <translation>整体收益</translation>
     </message>
     <message>
         <location filename="../qml/components/DailyPnlDialog.qml" line="146"/>
@@ -458,8 +468,8 @@
     </message>
     <message>
         <location filename="../qml/components/DailyPnlDialog.qml" line="263"/>
-        <source>All days · %1 closed · %2 open · win rate %3 · net %4 · fees %5</source>
-        <translation>全部日期 · 已平仓 %1 · 未平仓 %2 · 胜率 %3 · 净盈亏 %4 · 手续费 %5</translation>
+        <source>All days · %1 closed · %2 open · win rate %3 · strategy %4 · manual %5 · total %6 · fees %7</source>
+        <translation>全部日期 · 已平仓 %1 · 未平仓 %2 · 胜率 %3 · 策略收益 %4 · 手动单收益 %5 · 整体收益 %6 · 手续费 %7</translation>
     </message>
     <message>
         <location filename="../qml/components/DailyPnlDialog.qml" line="275"/>
@@ -4854,6 +4864,19 @@
         <location filename="../qml/components/TradeHistoryDialog.qml" line="335"/>
         <source>Manual order</source>
         <translation>手动单</translation>
+    </message>
+</context>
+<context>
+    <name>Tray</name>
+    <message>
+        <location filename="../src/system/TrayController.cpp" line="214"/>
+        <source>Show</source>
+        <translation>显示窗口</translation>
+    </message>
+    <message>
+        <location filename="../src/system/TrayController.cpp" line="218"/>
+        <source>Exit</source>
+        <translation>退出</translation>
     </message>
 </context>
 <context>

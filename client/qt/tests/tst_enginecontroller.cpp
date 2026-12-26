@@ -44,6 +44,7 @@ private slots:
     void externalOrdersGateRoundTrip();
     void accountControllersFanOutExternalOrders();
     void dailyPnlRollup();
+    void dailyPnlSplitsManualAndStrategy();
     void autoConnectCanBeDisabled();
 
 private:
@@ -959,6 +960,8 @@ void TestEngineController::mergedHistoryPairsLegs()
     // Net PnL subtracts both legs' fees, so the row reconciles with the
     // Fees column (2026-12-13: the UI showed gross PnL under "Net PnL").
     QCOMPARE(paired.value(QStringLiteral("net_pnl")).toDouble(), 9.94);
+    // A strategy entry closed by the engine is not a manual order.
+    QCOMPARE(paired.value(QStringLiteral("manual")).toBool(), false);
     // The round trip carries the exit row's peak/trough excursions.
     QCOMPARE(paired.value(QStringLiteral("mfe_usd")).toDouble(), 12.5);
     QCOMPARE(paired.value(QStringLiteral("mae_usd")).toDouble(), -3.0);
@@ -1875,6 +1878,137 @@ void TestEngineController::dailyPnlRollup()
              QStringLiteral("2026-12-07"));
     QCOMPARE(fifth.value(QStringLiteral("trades")).toInt(), 1);
     QCOMPARE(fifth.value(QStringLiteral("net")).toDouble(), 5.0);
+}
+
+void TestEngineController::dailyPnlSplitsManualAndStrategy()
+{
+    // The Daily P&L roll-up splits realised net into strategy vs manual by
+    // opening origin; the overall net is always their sum.
+    EngineController controller;
+
+    const auto row = [](const QString& day, const QString& status, double pnl,
+                        double fees, const QVariantMap& extra = {})
+    {
+        QVariantMap m;
+        m[QStringLiteral("dateKey")] = day;
+        m[QStringLiteral("status")] = status;
+        m[QStringLiteral("pnl")] = pnl;
+        m[QStringLiteral("fees")] = fees;
+        for (auto it = extra.cbegin(); it != extra.cend(); ++it)
+        {
+            m.insert(it.key(), it.value());
+        }
+        return QVariant(m);
+    };
+    const auto leg = [](const QString& orderId, bool isExit,
+                        const QString& strategy,
+                        const QString& clientId = QString())
+    {
+        QVariantMap m;
+        m[QStringLiteral("order_id")] = orderId;
+        m[QStringLiteral("is_exit")] = isExit;
+        m[QStringLiteral("strategy")] = strategy;
+        m[QStringLiteral("client_order_id")] =
+            clientId.isEmpty() ? orderId : clientId;
+        return QVariant(m);
+    };
+
+    // 2026-12-21: explicit manual flags, plus an open manual trip whose fee
+    // counts in the Fees column without entering any realised net.
+    const QVariantList days = controller.dailyPnl(QVariantList{
+        row(QStringLiteral("2026-12-21"), QStringLiteral("closed"), 10.0, 1.0,
+            { { QStringLiteral("manual"), false } }),
+        row(QStringLiteral("2026-12-21"), QStringLiteral("closed"), 4.0, 1.0,
+            { { QStringLiteral("manual"), true } }),
+        row(QStringLiteral("2026-12-21"), QStringLiteral("open"), 0.0, 0.5,
+            { { QStringLiteral("manual"), true } }),
+
+        // 2026-12-20: legs only (no explicit manual flag).
+        // (a) ext_open_ entry -> manual order.
+        row(QStringLiteral("2026-12-20"), QStringLiteral("closed"), 5.0, 0.12,
+            { { QStringLiteral("legs"),
+                QVariantList{
+                    leg(QStringLiteral("ext_open_T1"), false,
+                        QStringLiteral("ext_close_T1"),
+                        QStringLiteral("close_T1")),
+                    leg(QStringLiteral("ext_close_T1"), true,
+                        QStringLiteral("ext_close_T1")) } } }),
+        // (b) strategy entry closed manually in the app -> strategy.
+        row(QStringLiteral("2026-12-20"), QStringLiteral("closed"), -2.0, 0.12,
+            { { QStringLiteral("legs"),
+                QVariantList{
+                    leg(QStringLiteral("123"), false,
+                        QStringLiteral("xau_team:m1:000001"),
+                        QStringLiteral("sim_mirror:p1")),
+                    leg(QStringLiteral("ext_close_123"), true,
+                        QStringLiteral("ext_close_123")) } } }),
+        // (c) orphan external close (is_exit omitted -> prefix inference).
+        row(QStringLiteral("2026-12-20"), QStringLiteral("closed"), 1.5, 0.06,
+            { { QStringLiteral("legs"),
+                QVariantList{
+                    leg(QStringLiteral("ext_close_T3"), true,
+                        QStringLiteral("ext_close_T3")) } } }),
+        // (d) manual entry whose backfilled exit strategy is close_<ticket>.
+        row(QStringLiteral("2026-12-20"), QStringLiteral("closed"), -1.0, 0.06,
+            { { QStringLiteral("legs"),
+                QVariantList{
+                    leg(QStringLiteral("ext_open_T4"), false,
+                        QStringLiteral("close_T4")),
+                    leg(QStringLiteral("close_T4"), true,
+                        QStringLiteral("close_T4")) } } }),
+        // (e) orphan strategy close -> strategy.
+        row(QStringLiteral("2026-12-20"), QStringLiteral("closed"), 2.0, 0.0,
+            { { QStringLiteral("legs"),
+                QVariantList{
+                    leg(QStringLiteral("close_T5"), true,
+                        QStringLiteral("close_T5")) } } }),
+
+        // 2026-12-19: rows without legs fall back to the History prefixes.
+        row(QStringLiteral("2026-12-19"), QStringLiteral("closed"), 2.0, 0.0,
+            { { QStringLiteral("strategy"),
+                QStringLiteral("ext_close_999") } }),
+        row(QStringLiteral("2026-12-19"), QStringLiteral("closed"), 3.0, 0.0,
+            { { QStringLiteral("strategy"),
+                QStringLiteral("xau_team:m1:000001") } }),
+        row(QStringLiteral("2026-12-19"), QStringLiteral("closed"), -1.0, 0.0,
+            { { QStringLiteral("strategy"),
+                QStringLiteral("close_XAUUSD_Buy_sync") } }),
+        row(QStringLiteral("2026-12-19"), QStringLiteral("closed"), 1.0, 0.0,
+            { { QStringLiteral("strategy"),
+                QStringLiteral("close_XAUUSD1000_Buy_sync_27895427") } }),
+    });
+
+    QCOMPARE(days.size(), 3);
+
+    const QVariantMap newest = days.at(0).toMap();
+    QCOMPARE(newest.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-21"));
+    QCOMPARE(newest.value(QStringLiteral("trades")).toInt(), 2);
+    QCOMPARE(newest.value(QStringLiteral("open")).toInt(), 1);
+    QCOMPARE(newest.value(QStringLiteral("strategyNet")).toDouble(), 9.0);
+    QCOMPARE(newest.value(QStringLiteral("manualNet")).toDouble(), 3.0);
+    QCOMPARE(newest.value(QStringLiteral("net")).toDouble(), 12.0);
+    QCOMPARE(newest.value(QStringLiteral("strategyTrades")).toInt(), 1);
+    QCOMPARE(newest.value(QStringLiteral("manualTrades")).toInt(), 1);
+    QCOMPARE(newest.value(QStringLiteral("fees")).toDouble(), 2.5);
+
+    const QVariantMap middle = days.at(1).toMap();
+    QCOMPARE(middle.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-20"));
+    QCOMPARE(middle.value(QStringLiteral("trades")).toInt(), 5);
+    QCOMPARE(middle.value(QStringLiteral("strategyNet")).toDouble(), -0.12);
+    QCOMPARE(middle.value(QStringLiteral("manualNet")).toDouble(), 5.26);
+    QCOMPARE(middle.value(QStringLiteral("net")).toDouble(), 5.14);
+    QCOMPARE(middle.value(QStringLiteral("strategyTrades")).toInt(), 2);
+    QCOMPARE(middle.value(QStringLiteral("manualTrades")).toInt(), 3);
+    QCOMPARE(middle.value(QStringLiteral("fees")).toDouble(), 0.36);
+
+    const QVariantMap oldest = days.at(2).toMap();
+    QCOMPARE(oldest.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-19"));
+    QCOMPARE(oldest.value(QStringLiteral("strategyNet")).toDouble(), 4.0);
+    QCOMPARE(oldest.value(QStringLiteral("manualNet")).toDouble(), 1.0);
+    QCOMPARE(oldest.value(QStringLiteral("net")).toDouble(), 5.0);
 }
 
 void TestEngineController::autoConnectCanBeDisabled()

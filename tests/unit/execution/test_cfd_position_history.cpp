@@ -108,6 +108,68 @@ TEST(CfdPositionHistory, OpenRowIsNotClosed)
     EXPECT_DOUBLE_EQ(0.0, row->price_close);
     EXPECT_DOUBLE_EQ(0.0, row->closed_pnl);
     EXPECT_DOUBLE_EQ(0.0, row->fee);
+
+    // Numeric status 0 behaves identically, and the explicit open status is
+    // authoritative: a stray close timestamp must not mark it closed.
+    nlohmann::json numeric_open = closedRow();
+    numeric_open["position_status"] = 0;
+    const auto open = parseCfdPositionHistoryRow(numeric_open);
+    ASSERT_TRUE(open.has_value());
+    EXPECT_FALSE(open->closed);
+}
+
+TEST(CfdPositionHistory, StatusOneClosedNormallyIsClosed)
+{
+    // position_status 1 = closed normally (engine/TP/SL/manual close).
+    // closedRow() carries the string form; the numeric form must match.
+    nlohmann::json row_json = closedRow();
+    row_json["position_status"] = 1;
+    const auto row = parseCfdPositionHistoryRow(row_json);
+    ASSERT_TRUE(row.has_value());
+    EXPECT_TRUE(row->closed);
+}
+
+TEST(CfdPositionHistory, StatusTwoStopOutIsClosed)
+{
+    // Gate returns position_status 2 when the venue forces the position closed
+    // (stop-out / liquidation). Verbatim shape of MY ticket 72057594060345460
+    // (2026-12-24): close_detail carries stop_out_level = "50"; the authoritative
+    // close fields are populated like a normal close.
+    nlohmann::json row_json = closedRow();
+    row_json["position_id"] = 72057594060345460LL;
+    row_json["position_status"] = "2";
+    row_json["close_detail"] = {
+        { "margin_level", "48.49" },
+        { "stop_out_level", "50" },
+        { "margin", "36.716" },
+        { "equity", "17.807" },
+    };
+
+    const auto row = parseCfdPositionHistoryRow(row_json);
+    ASSERT_TRUE(row.has_value());
+    EXPECT_TRUE(row->closed);
+    EXPECT_EQ("72057594060345460", row->position_id);
+    EXPECT_DOUBLE_EQ(3676.49, row->price_close);
+    EXPECT_DOUBLE_EQ(0.06, row->fee);
+    EXPECT_EQ(1797295615000LL, row->time_close_ms);
+
+    // Numeric status 2 is accepted identically.
+    row_json["position_status"] = 2;
+    const auto numeric = parseCfdPositionHistoryRow(row_json);
+    ASSERT_TRUE(numeric.has_value());
+    EXPECT_TRUE(numeric->closed);
+
+    // A duplicate-id lookup prefers the status 2 row as the closed fill over
+    // a still-open (status 0) row for the same ticket.
+    nlohmann::json open_row = closedRow();
+    open_row["position_id"] = 72057594060345460LL;
+    open_row["position_status"] = "0";
+    open_row["time_close"] = "0";
+    const auto hit = findCfdPositionHistoryRow(
+        historyOf({ open_row, row_json }), "72057594060345460");
+    ASSERT_TRUE(hit.has_value());
+    EXPECT_TRUE(hit->closed);
+    EXPECT_EQ("72057594060345460", hit->position_id);
 }
 
 TEST(CfdPositionHistory, RejectsMalformedRows)
@@ -152,6 +214,21 @@ TEST(CfdPositionHistory, NullStatusFallsBackToCloseTime)
     const auto row = parseCfdPositionHistoryRow(row_json);
     ASSERT_TRUE(row.has_value());
     EXPECT_TRUE(row->closed); // time_close > 0
+}
+
+TEST(CfdPositionHistory, MissingStatusFallsBackToCloseTime)
+{
+    // Absent status uses the close timestamp: present => closed, absent => open.
+    nlohmann::json row_json = closedRow();
+    row_json.erase("position_status");
+    const auto row = parseCfdPositionHistoryRow(row_json);
+    ASSERT_TRUE(row.has_value());
+    EXPECT_TRUE(row->closed); // time_close > 0
+
+    row_json["time_close"] = "0";
+    const auto still_open = parseCfdPositionHistoryRow(row_json);
+    ASSERT_TRUE(still_open.has_value());
+    EXPECT_FALSE(still_open->closed); // no close timestamp either
 }
 
 TEST(CfdPositionHistory, PrefersLatestClosedRowForDuplicateId)

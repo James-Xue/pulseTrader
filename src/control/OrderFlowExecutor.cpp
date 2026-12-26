@@ -671,10 +671,14 @@ OrderFlowExecutor::placeOrder(const execution::OrderRequest &req,
         // so the fill lands in PositionManager right away instead of staying
         // Pending until a later reconcile.
         //
-        // CFD market orders: parseOrderResponse cannot know the fill (the
-        // POST response carries only an internal submission id), so poll
-        // immediately too — pollCfdOrderStatus detects the fill via the
-        // positions fallback and drives the completion callback.
+        // CFD market orders: the POST response does not carry the fill, so
+        // poll immediately too. pollCfdOrderStatus probes the open-positions
+        // list by exact venue id first (a CFD market order fills instantly
+        // and is absent from the open-orders list), skipping the guaranteed-
+        // miss orders GET; a miss falls back to the orders -> positions ->
+        // history state machine. The poll stays synchronous and inside the
+        // REST mutex because the Python mirror calls get_positions right
+        // after open_order returns and expects the fill already registered.
         // Every market order gets one immediate poll. Futures used to rely
         // on the private WS channel, but the paper venue has no WS: its
         // futures orders would stay Open forever because nothing else polls

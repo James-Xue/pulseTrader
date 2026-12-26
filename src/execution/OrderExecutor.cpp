@@ -131,7 +131,8 @@ Result<OrderResponse> OrderExecutor::placeOrder(const OrderRequest &req)
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
             }
             auto list_result = m_restClient.request(
-                "GET", EndpointRouter::ordersPath(MarketType::Cfd));
+                "GET", EndpointRouter::ordersPath(MarketType::Cfd), "", "",
+                exchange::GateRestClient::RequestPolicy::boundedRead());
             if (!ok(list_result))
             {
                 PULSE_LOG_WARN("execution",
@@ -139,10 +140,23 @@ Result<OrderResponse> OrderExecutor::placeOrder(const OrderRequest &req)
                     error(list_result).message);
                 break;
             }
-            const auto &data =
-                value(list_result).value("data", nlohmann::json::object());
-            resolved_id = matchCfdOrderId(
-                data.value("list", nlohmann::json::array()), req, placed_at_unix);
+            // Defensive shape handling: a malformed 200 (null / data:null)
+            // reads as an empty list, never throws out of the order path.
+            nlohmann::json list = nlohmann::json::array();
+            const auto &list_body = value(list_result);
+            if (list_body.is_object())
+            {
+                const auto data = list_body.find("data");
+                if (data != list_body.end() && data->is_object())
+                {
+                    const auto it = data->find("list");
+                    if (it != data->end() && it->is_array())
+                    {
+                        list = *it;
+                    }
+                }
+            }
+            resolved_id = matchCfdOrderId(list, req, placed_at_unix);
         }
         resp.order_id = resolved_id;
         if (!resp.order_id.empty())

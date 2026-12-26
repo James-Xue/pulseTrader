@@ -260,7 +260,39 @@ class OrderTracker : public IOrderTracker
     /// GET /tradfi/orders/{id} endpoint does not exist — route-level 404).
     /// Falls back to position-based fill detection when the order has left
     /// the list (a filled market order disappears immediately).
+    ///
+    /// Market orders probe the open-positions list by exact venue id before
+    /// the open-orders list: they fill instantly and never rest in the
+    /// orders list, so the exact-id hit skips a guaranteed-miss GET. A miss
+    /// falls through to the unchanged open-orders → positions → history →
+    /// cancellation state machine. TrackedOrder::type decides the probe order.
     [[nodiscard]] Result<OrderStatus> pollCfdOrderStatus(const std::string &order_id);
+
+    /// Synthesize a fill from one open-positions row for a tracked CFD order
+    /// and apply it through the shared completion state machine.
+    ///
+    /// Matching guards: symbol, side (Long/Short vs Side), volume and
+    /// time_create within [submit-5 s, submit+120 s]. Rows whose position id
+    /// is already claimed by another tracked/completed order are skipped.
+    /// `exact_id_only` accepts only a row whose lossless position_id text
+    /// equals `order_id` (the early market-order probe must not claim an
+    /// unrelated neighbour while the order is still resting); otherwise an
+    /// exact-id row wins and the closest time_create breaks ties.
+    ///
+    /// Returns the terminal report when the order completed and copies the
+    /// completion callback into `callback_out` for the caller to invoke
+    /// outside the tracker lock. Returns nullopt when no row matched or the
+    /// order was no longer tracked.
+    std::optional<ExecutionReport> tryCfdPositionFill(
+        const std::string &order_id,
+        const TrackedOrder &tracked,
+        const nlohmann::json &position_list,
+        bool exact_id_only,
+        CompletionCallback &callback_out);
+
+    /// Venue position ids already owned by another tracked/completed order
+    /// (m_claimedPositionIds plus tracked orders' exchange_position_id).
+    [[nodiscard]] std::unordered_set<std::string> claimedCfdPositionIds() const;
 
     /// WS callback for spot.orders channel events.
     void onOrderUpdate(const nlohmann::json &event);

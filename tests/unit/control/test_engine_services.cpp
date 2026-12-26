@@ -20,12 +20,15 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -133,6 +136,10 @@ class EngineServicesTest : public ::testing::Test
 
     void TearDown() override
     {
+        // Join the lazy reconcile worker before the other members go away:
+        // m_restMutex and the recorders are declared after m_services, so
+        // without this reset they would be destroyed while the worker exists.
+        m_services.reset();
         std::error_code ec;
         std::filesystem::remove(m_hedgePath, ec);
     }
@@ -3173,3 +3180,147 @@ TEST_F(PaperEngineServicesTest, DuplicateExitRowIsSuppressedByOrderId)
 }
 
 #endif // PULSE_ENABLE_SQLITE
+
+// ---------------------------------------------------------------------------
+// Background reconcile worker (2026-12-17)
+//
+// get_positions/get_orders used to run the tracker reconcile REST round
+// synchronously on the control-session thread (one sample blocked 10.5 s).
+// They now only schedule a throttled, single-flight round on a lazily started
+// worker. These tests pin the off-thread execution, the shutdown hook, and the
+// completion-stamped 3 s rate limit (the old guard stamped on early returns, so
+// continuous 2 Hz polling suppressed every round after the first).
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+class CountingTracker : public execution::IOrderTracker
+{
+  public:
+    void trackOrder(const std::string &, const Symbol &, Side, OrderType,
+                    Quantity, Price, const std::string &) override
+    {
+    }
+
+    [[nodiscard]] std::optional<OrderStatus>
+    getStatus(const std::string &) const override
+    {
+        return std::nullopt;
+    }
+
+    void setCompletionCallback(CompletionCallback) override {}
+
+    [[nodiscard]] Result<OrderStatus>
+    pollOrderStatus(const std::string &) override
+    {
+        return OrderStatus::Pending;
+    }
+
+    void reconcileAll() override {}
+
+    void reconcileAll(std::mutex &) override
+    {
+        m_thread.store(std::this_thread::get_id());
+        m_calls.fetch_add(1, std::memory_order_release);
+    }
+
+    [[nodiscard]] std::vector<execution::OrderSnapshot>
+    activeOrders() const override
+    {
+        return {};
+    }
+
+    [[nodiscard]] std::vector<execution::ExecutionReport>
+    recentReports(std::size_t) const override
+    {
+        return {};
+    }
+
+    void recordCompletedReport(const execution::ExecutionReport &) override {}
+
+    [[nodiscard]] std::string
+    resolveExchangeId(const std::string &order_id) const override
+    {
+        return order_id;
+    }
+
+    std::atomic<int> m_calls{ 0 };
+    std::atomic<std::thread::id> m_thread{};
+};
+
+} // namespace
+
+TEST_F(EngineServicesTest, ReconcileRunsOnWorkerThreadAndStops)
+{
+    CountingTracker fake;
+    EngineServices svc(
+        "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr,
+        m_restClient.get(), nullptr, nullptr,
+        nullptr, nullptr, &fake, *m_flow, *m_board, m_restMutex,
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+
+    const auto caller = std::this_thread::get_id();
+    const auto started = std::chrono::steady_clock::now();
+    (void)svc.positions();
+    const auto call_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - started)
+                             .count();
+    EXPECT_LT(call_ms, 200); // scheduling must not wait for the round
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (fake.m_calls.load(std::memory_order_acquire) == 0
+           && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_EQ(1, fake.m_calls.load());
+    EXPECT_NE(caller, fake.m_thread.load());
+
+    // Stopping is idempotent and prevents further rounds.
+    svc.stopReconcileWorker();
+    svc.stopReconcileWorker();
+    (void)svc.positions();
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_EQ(1, fake.m_calls.load());
+}
+
+TEST_F(EngineServicesTest, ReconcileRunsAgainAfterIntervalUnderRapidPolling)
+{
+    // Regression for the old early-return guard: every skipped poll pushed
+    // the "last reconcile" stamp forward, so a continuous 2 Hz UI poll meant
+    // no round ever ran after the first. The interval must be measured from
+    // the completion of a REAL round.
+    CountingTracker fake;
+    EngineServices svc(
+        "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr,
+        m_restClient.get(), nullptr, nullptr,
+        nullptr, nullptr, &fake, *m_flow, *m_board, m_restMutex,
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start
+           < std::chrono::milliseconds(3400))
+    {
+        (void)svc.positions();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    EXPECT_GE(fake.m_calls.load(), 2);
+    svc.stopReconcileWorker();
+}
+
+TEST_F(EngineServicesTest, NullTrackersNeverScheduleReconcile)
+{
+    EngineServices svc(
+        "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr,
+        m_restClient.get(), nullptr, nullptr,
+        nullptr, nullptr, nullptr, *m_flow, *m_board, m_restMutex,
+        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+    EXPECT_NO_THROW((void)svc.positions());
+    EXPECT_NO_THROW((void)svc.orders());
+    svc.stopReconcileWorker();
+}

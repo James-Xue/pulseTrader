@@ -107,36 +107,6 @@ static void addStringIds(nlohmann::json &value)
 /// get_orders and still far faster than the ~10 s background position sync.
 constexpr std::int64_t kReconcileIntervalMs = 3000;
 
-/// Clears a single-flight flag and stamps the round's completion time on
-/// scope exit, including when a reconcile throws (allocation failure inside a
-/// tracker). Stamping the END is deliberate: a round longer than the interval
-/// must not re-arm the next one the instant it finishes.
-class ReconcileGuard
-{
-  public:
-    ReconcileGuard(std::atomic<bool> &running, std::atomic<std::int64_t> &last)
-        : m_running{ running }
-        , m_last{ last }
-    {
-    }
-
-    ~ReconcileGuard()
-    {
-        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             std::chrono::steady_clock::now().time_since_epoch())
-                             .count();
-        m_last.store(now, std::memory_order_relaxed);
-        m_running.store(false, std::memory_order_release);
-    }
-
-    ReconcileGuard(const ReconcileGuard &) = delete;
-    ReconcileGuard &operator=(const ReconcileGuard &) = delete;
-
-  private:
-    std::atomic<bool> &m_running;
-    std::atomic<std::int64_t> &m_last;
-};
-
 // ---------------------------------------------------------------------------
 // open_order idempotency helpers (see OrderIdempotency.hpp)
 // ---------------------------------------------------------------------------
@@ -896,6 +866,34 @@ EngineServices::EngineServices(
     }
 }
 
+EngineServices::~EngineServices()
+{
+    stopReconcileWorker();
+}
+
+void EngineServices::stopReconcileWorker() noexcept
+{
+    // 1. Flag the stop under the state mutex and wake the worker. The worker
+    //    checks the flag before starting a round and before every tracker, so
+    //    an idle worker exits immediately and a round in flight finishes its
+    //    current REST poll (bounded by the client timeout) before returning.
+    {
+        std::lock_guard<std::mutex> lock(m_reconcileMutex);
+        m_reconcileStop = true;
+        m_reconcileRequested = false;
+    }
+    m_reconcileCv.notify_all();
+
+    // 2. Join outside the mutex: the worker takes m_reconcileMutex while
+    //    exiting. Idempotent — a second call finds the thread already joined
+    //    and the flag already set.
+    if (m_reconcileThread.joinable())
+    {
+        m_reconcileThread.request_stop();
+        m_reconcileThread.join();
+    }
+}
+
 market::MarketFeed *EngineServices::feedFor(MarketType mt) const
 {
     switch (mt)
@@ -1118,134 +1116,224 @@ nlohmann::json EngineServices::account(bool include_spot_balances)
         return j;
     }
 
-    std::lock_guard lock(m_restMutex);
-
-    // Futures account (primary for futures strategies). Skipped on a stack
-    // that is not wired for futures: its 403 would otherwise hold m_restMutex
-    // for ~0.4-0.7 s on every get_account poll.
-    if (m_futuresRest && m_futuresRestEnabled)
+    // Futures + spot legs share one REST critical section. Both are skipped on
+    // a stack not wired for them (CFD-only live profiles): their 403 would
+    // otherwise hold m_restMutex for ~0.4-0.7 s on every get_account poll.
+    // The whole block is skipped when neither leg is enabled, so a CFD-only
+    // account snapshot never touches m_restMutex unless its balance cache is
+    // stale (see below).
+    if ((m_futuresRest && m_futuresRestEnabled)
+        || (m_spotRest && m_spotRestEnabled))
     {
-        auto fut = m_futuresRest->getFuturesAccountBalance();
-        if (ok(fut))
-        {
-            const auto &bal = value(fut);
-            j["available"] = true;
-            j["total"] = bal.total;
-            j["available_balance"] = bal.available;
-            j["unrealised_pnl"] = bal.unrealised_pnl;
-            j["position_margin"] = bal.position_margin;
-            j["order_margin"] = bal.order_margin;
-            j["currency"] = bal.currency;
-        }
-    }
+        std::lock_guard lock(m_restMutex);
 
-    // Spot account (USDT portion). Skipped on a stack not wired for spot for
-    // the same reason as the futures block above.
-    if (m_spotRest && m_spotRestEnabled)
-    {
-        auto spot = m_spotRest->getSpotAccounts();
-        if (ok(spot))
+        // Futures account (primary for futures strategies).
+        if (m_futuresRest && m_futuresRestEnabled)
         {
-            // `spot` stays the aggregate USDT view for backward compatibility.
-            // The per-currency breakdown is opt-in: pricing an unpriced coin
-            // costs a REST call under the shared mutex, which delays every
-            // other REST consumer for as long as the calls take.
-            j["spot"] = spotUsdtAccount(value(spot));
-
-            if (include_spot_balances)
+            auto fut = m_futuresRest->getFuturesAccountBalance();
+            if (ok(fut))
             {
-                // The lookup budget resets once per snapshot.
-                m_spotPriceLookups = 0;
-                j["spot_balances"] = spotBalances(
-                    value(spot),
-                    [this](const std::string &currency)
-                    {
-                        return spotPriceUsdt(currency);
-                    });
+                const auto &bal = value(fut);
+                j["available"] = true;
+                j["total"] = bal.total;
+                j["available_balance"] = bal.available;
+                j["unrealised_pnl"] = bal.unrealised_pnl;
+                j["position_margin"] = bal.position_margin;
+                j["order_margin"] = bal.order_margin;
+                j["currency"] = bal.currency;
+            }
+        }
+
+        // Spot account (USDT portion).
+        if (m_spotRest && m_spotRestEnabled)
+        {
+            auto spot = m_spotRest->getSpotAccounts();
+            if (ok(spot))
+            {
+                // `spot` stays the aggregate USDT view for backward
+                // compatibility. The per-currency breakdown is opt-in: pricing
+                // an unpriced coin costs a REST call under the shared mutex,
+                // which delays every other REST consumer for as long as the
+                // calls take.
+                j["spot"] = spotUsdtAccount(value(spot));
+
+                if (include_spot_balances)
+                {
+                    // The lookup budget resets once per snapshot.
+                    m_spotPriceLookups = 0;
+                    j["spot_balances"] = spotBalances(
+                        value(spot),
+                        [this](const std::string &currency)
+                        {
+                            return spotPriceUsdt(currency);
+                        });
+                }
             }
         }
     }
 
-    // TradFi CFD account (USD settlement, MT5 account).
+    // TradFi CFD account (USD settlement, MT5 account). Shares the 5 s balance
+    // cache with the open preflight: the UI's 5 s get_account poll and an
+    // open_order preflight warm each other, so this leg usually costs no REST
+    // (and an open usually skips a cold 0.3-0.6 s preflight fetch).
     if (m_cfdRest)
     {
-        auto cfd = m_cfdRest->getCfdAssets();
-        if (ok(cfd) && value(cfd).is_object())
+        if (const auto cfd = cfdBalanceSnapshot(); cfd.has_value())
         {
-            const auto data = value(cfd).value("data", nlohmann::json::object());
-            if (data.is_object())
-            {
-                j["cfd"] = {
-                    { "total",    safeParseDouble(data.value("equity", "0")).value_or(0.0) },
-                    { "available", safeParseDouble(data.value("margin_free", "0")).value_or(0.0) },
-                    { "margin",   safeParseDouble(data.value("margin", "0")).value_or(0.0) },
-                    { "unrealised_pnl", safeParseDouble(data.value("unrealized_pnl", "0")).value_or(0.0) },
-                    { "currency", "USD" },
-                };
-            }
+            j["cfd"] = {
+                { "total",          cfd->equity },
+                { "available",      cfd->margin_free },
+                { "margin",         cfd->margin },
+                { "unrealised_pnl", cfd->unrealised_pnl },
+                { "currency",       "USD" },
+            };
         }
     }
 
     return j;
 }
 
-void EngineServices::reconcileTrackersThrottled() const
+void EngineServices::scheduleReconcile() const
 {
-    // 1. Single-flight first. The interval check alone is a start-time rate
-    //    limiter: a round slower than the interval (a stalled REST call has a
-    //    10 s timeout with retries) would be re-entered by the next poll from
-    //    another control connection, doubling REST traffic on the shared
-    //    client exactly when the exchange is already slow.
-    if (m_reconcileRunning.exchange(true, std::memory_order_acquire))
-    {
-        return;
-    }
-    const ReconcileGuard guard(m_reconcileRunning, m_lastReconcileMs);
-
-    // 2. Rate limit, measured from the completion of the previous round (the
-    //    guard stamps it). This is the path almost every 2 Hz UI poll takes,
-    //    which is exactly the point — a snapshot poll must not turn into REST
-    //    traffic on every request. Measuring from completion also keeps a
-    //    round longer than the interval from running back-to-back.
-    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                         std::chrono::steady_clock::now().time_since_epoch())
-                         .count();
-    const std::int64_t previous =
-        m_lastReconcileMs.load(std::memory_order_relaxed);
-    if (now - previous < kReconcileIntervalMs)
+    // 1. No tracker wired (many unit tests, balance-only stacks): nothing to
+    //    poll and no reason to start a worker thread.
+    if (nullptr == m_spotTracker && nullptr == m_futuresTracker
+        && nullptr == m_cfdTracker)
     {
         return;
     }
 
-    // 3. The tracker holds the shared REST mutex around each individual
-    //    status poll, not for the whole round: GateRestClient is not
-    //    thread-safe, but a per-round lock would block order placement for
-    //    one HTTP timeout per tracked order. Lock order matches
-    //    OrderFlowExecutor: REST mutex first, executor state second (the
-    //    completion callback takes the executor mutex).
-    if (m_spotTracker)
+    // 2. Single-flight + completion-stamped rate limit. All checks and the
+    //    request flag share m_reconcileMutex so two control connections
+    //    arriving together cannot both queue a round. The timestamp is set
+    //    only by the worker after a REAL round, so a fast 2 Hz poll cannot
+    //    keep pushing the throttle window forward (the early-return guard bug
+    //    that used to make reconcile skip forever under continuous polling).
+    const auto now = std::chrono::steady_clock::now();
     {
-        m_spotTracker->reconcileAll(m_restMutex);
+        std::lock_guard<std::mutex> lock(m_reconcileMutex);
+        if (m_reconcileStop || m_reconcileRequested || m_reconcileBusy)
+        {
+            return;
+        }
+        if (m_lastReconcileCompleted != std::chrono::steady_clock::time_point{}
+            && now - m_lastReconcileCompleted
+                   < std::chrono::milliseconds(kReconcileIntervalMs))
+        {
+            return;
+        }
+        if (!m_reconcileThread.joinable())
+        {
+            try
+            {
+                m_reconcileThread = std::jthread(
+                    [this](std::stop_token stoken)
+                    { reconcileWorkerLoop(stoken); });
+            }
+            catch (const std::exception &e)
+            {
+                PULSE_LOG_WARN("execution",
+                    "reconcile worker start failed: {}", e.what());
+                return;
+            }
+        }
+        m_reconcileRequested = true;
     }
-    if (m_futuresTracker)
+
+    // 3. Wake the worker and return immediately: the caller is a control RPC
+    //    thread (get_positions/get_orders) and must not wait for REST.
+    m_reconcileCv.notify_one();
+}
+
+void EngineServices::reconcileRound() const
+{
+    // Each tracker is isolated: an exception from one must neither skip the
+    // others nor escape onto the worker thread (an uncaught exception in a
+    // std::jthread calls std::terminate). The tracker holds m_restMutex around
+    // each individual status poll — lock order matches OrderFlowExecutor:
+    // REST mutex first, executor state second (the completion callback takes
+    // the executor mutex).
+    const auto run = [this](execution::IOrderTracker *tracker,
+                            const char *market) -> bool
     {
-        m_futuresTracker->reconcileAll(m_restMutex);
+        if (nullptr == tracker)
+        {
+            return true;
+        }
+        {
+            // A shutdown request between trackers skips the remaining ones so
+            // stopReconcileWorker() joins after at most one in-flight poll.
+            std::lock_guard<std::mutex> lock(m_reconcileMutex);
+            if (m_reconcileStop)
+            {
+                return false;
+            }
+        }
+        try
+        {
+            tracker->reconcileAll(m_restMutex);
+        }
+        catch (const std::exception &e)
+        {
+            PULSE_LOG_WARN("execution", "reconcile ({}) failed: {}",
+                           market, e.what());
+        }
+        catch (...)
+        {
+            PULSE_LOG_WARN("execution",
+                           "reconcile ({}) failed: unknown error", market);
+        }
+        return true;
+    };
+    if (run(m_spotTracker, "spot") && run(m_futuresTracker, "futures"))
+    {
+        (void)run(m_cfdTracker, "cfd");
     }
-    if (m_cfdTracker)
+}
+
+void EngineServices::reconcileWorkerLoop(std::stop_token stoken) const
+{
+    for (;;)
     {
-        m_cfdTracker->reconcileAll(m_restMutex);
+        {
+            std::unique_lock<std::mutex> lock(m_reconcileMutex);
+            m_reconcileCv.wait(lock, stoken, [this]()
+                               { return m_reconcileRequested; });
+            if (stoken.stop_requested() || m_reconcileStop)
+            {
+                m_reconcileRequested = false;
+                return;
+            }
+            m_reconcileRequested = false;
+            m_reconcileBusy = true;
+        }
+
+        // Run the REST round with the state mutex released: the worker must
+        // never block scheduleReconcile() or stopReconcileWorker() while a
+        // poll is in flight.
+        reconcileRound();
+
+        {
+            std::lock_guard<std::mutex> lock(m_reconcileMutex);
+            m_reconcileBusy = false;
+            m_lastReconcileCompleted = std::chrono::steady_clock::now();
+            if (m_reconcileStop || stoken.stop_requested())
+            {
+                return;
+            }
+        }
     }
 }
 
 nlohmann::json EngineServices::positions(bool reconcile) const
 {
-    // Reconcile first so fills that missed the WS private channel (market
-    // orders fill instantly, before the subscription exists) surface as
-    // positions before the snapshot is taken. Throttled: see
-    // reconcileTrackersThrottled().
+    // Schedule the reconcile safety net (fills that missed the WS private
+    // channel) on the background worker; the snapshot below returns the
+    // in-memory view immediately. Throttled and single-flight: see
+    // scheduleReconcile().
     if (reconcile)
     {
-        reconcileTrackersThrottled();
+        scheduleReconcile();
     }
 
     // Re-mark CFD positions from the shared quote BEFORE serializing. Each
@@ -1295,10 +1383,10 @@ nlohmann::json EngineServices::orders(bool reconcile) const
 {
     // Same reconcile as positions(): present tracked orders' real state
     // instead of a stale Pending from before the WS subscription existed.
-    // Throttled: see reconcileTrackersThrottled().
+    // Asynchronous and throttled: see scheduleReconcile().
     if (reconcile)
     {
-        reconcileTrackersThrottled();
+        scheduleReconcile();
     }
     nlohmann::json j;
 
@@ -2184,11 +2272,12 @@ nlohmann::json EngineServices::market(const std::string &symbol,
     return j;
 }
 
-std::optional<std::pair<double, double>>
-EngineServices::cfdBalanceForPreflight() const
+std::optional<EngineServices::CfdBalanceSnapshot>
+EngineServices::cfdBalanceSnapshot() const
 {
     // 1. A cache younger than 5 s is used as-is. Opens are sparse; this
-    //    mainly absorbs a mirror burst and back-to-back manual orders.
+    //    mainly absorbs a mirror burst/back-to-back orders and lets the UI's
+    //    get_account poll and an open preflight share one asset fetch.
     constexpr auto kTtl = std::chrono::seconds(5);
     constexpr auto kMaxStale = std::chrono::seconds(30);
     const auto now = std::chrono::steady_clock::now();
@@ -2196,8 +2285,7 @@ EngineServices::cfdBalanceForPreflight() const
         std::lock_guard lock(m_cfdBalanceMutex);
         if (m_cfdBalance.valid && now - m_cfdBalance.at <= kTtl)
         {
-            return std::make_pair(m_cfdBalance.equity,
-                                  m_cfdBalance.margin_free);
+            return m_cfdBalance;
         }
     }
 
@@ -2210,15 +2298,13 @@ EngineServices::cfdBalanceForPreflight() const
     //    the shared rest_mutex, so the cache mutex is never held across it.
     //    Instrumentation (2026-12-17): a cold cache is on the open_order
     //    critical path, so split mutex wait from the REST fetch.
-    double equity = 0.0;
-    double margin_free = 0.0;
-    bool fetched = false;
+    CfdBalanceSnapshot fresh;
     {
         const auto lock_start = std::chrono::steady_clock::now();
         std::lock_guard rest_lock(m_restMutex);
         const auto locked_at = std::chrono::steady_clock::now();
         const auto fetch_start = std::chrono::steady_clock::now();
-        auto cfd = m_cfdRest->getCfdAssets();
+        auto cfd = m_cfdRest->getCfdAssets(/*bounded_read=*/true);
         const auto fetched_at = std::chrono::steady_clock::now();
         const bool fetch_ok = ok(cfd);
         PULSE_LOG_INFO("control",
@@ -2230,30 +2316,56 @@ EngineServices::cfdBalanceForPreflight() const
             fetch_ok);
         if (fetch_ok)
         {
-            // Defensive: Gate occasionally answers 200 with JSON null or
-            // {"data": null}; calling .value() on a null json throws
-            // type_error.306 and terminates the whole client (2026-12-17).
-            const auto data =
-                value(cfd).is_object()
-                    ? value(cfd).value("data", nlohmann::json::object())
-                    : nlohmann::json::object();
-            if (data.is_object())
+            // Defensive shape + scalar handling: Gate occasionally answers
+            // 200 with JSON null, {"data": null}, or null/numeric scalar
+            // fields; .value(key, "") throws type_error on a null value and
+            // would terminate the client from an account poll or preflight
+            // (2026-12-17 crash class).
+            const auto &resp = value(cfd);
+            const nlohmann::json *data = nullptr;
+            if (resp.is_object())
             {
-                equity =
-                    safeParseDouble(data.value("equity", "")).value_or(0.0);
-                margin_free =
-                    safeParseDouble(data.value("margin_free", "0")).value_or(0.0);
-                fetched = true;
+                const auto it = resp.find("data");
+                if (it != resp.end() && it->is_object())
+                {
+                    data = &(*it);
+                }
+            }
+            if (nullptr != data)
+            {
+                const auto number = [&data](const char *key) -> double
+                {
+                    const auto it = data->find(key);
+                    if (it == data->end())
+                    {
+                        return 0.0;
+                    }
+                    if (it->is_number())
+                    {
+                        return it->get<double>();
+                    }
+                    if (it->is_string())
+                    {
+                        return safeParseDouble(it->get<std::string>())
+                            .value_or(0.0);
+                    }
+                    return 0.0;
+                };
+                fresh.equity = number("equity");
+                fresh.margin_free = number("margin_free");
+                fresh.margin = number("margin");
+                fresh.unrealised_pnl = number("unrealized_pnl");
+                fresh.at = std::chrono::steady_clock::now();
+                fresh.valid = true;
             }
         }
     }
 
     std::lock_guard lock(m_cfdBalanceMutex);
-    if (fetched)
+    if (fresh.valid)
     {
-        m_cfdBalance = { equity, margin_free,
-                         std::chrono::steady_clock::now(), true };
-        return std::make_pair(equity, margin_free);
+        m_cfdBalance = fresh;
+        return fresh;
     }
 
     // 3. A failed refresh may reuse a bounded stale value; older than that
@@ -2265,10 +2377,20 @@ EngineServices::cfdBalanceForPreflight() const
             std::chrono::steady_clock::now() - m_cfdBalance.at).count();
         PULSE_LOG_WARN("control",
             "CFD balance refresh failed — reusing a {}s-old snapshot", age);
-        return std::make_pair(m_cfdBalance.equity,
-                              m_cfdBalance.margin_free);
+        return m_cfdBalance;
     }
     return std::nullopt;
+}
+
+std::optional<std::pair<double, double>>
+EngineServices::cfdBalanceForPreflight() const
+{
+    const auto snapshot = cfdBalanceSnapshot();
+    if (!snapshot.has_value())
+    {
+        return std::nullopt;
+    }
+    return std::make_pair(snapshot->equity, snapshot->margin_free);
 }
 
 // ---------------------------------------------------------------------------
@@ -2917,8 +3039,8 @@ EngineServices::closePosition(const nlohmann::json &params)
             // caller must hold m_restMutex.
             const auto resolve_opening_ticket_locked = [&]() -> std::string
             {
-                const auto history =
-                    m_cfdRest->getCfdOrderHistory(pos.symbol);
+                const auto history = m_cfdRest->getCfdOrderHistory(
+                    pos.symbol, 1, 20, /*bounded_read=*/true);
                 if (!ok(history))
                 {
                     return {};
@@ -2980,33 +3102,74 @@ EngineServices::closePosition(const nlohmann::json &params)
                     bool venue_has_position = false;
                     {
                         std::lock_guard lock(m_restMutex);
-                        const auto live = m_cfdRest->getCfdPositions();
+                        const auto live =
+                            m_cfdRest->getCfdPositions(/*bounded_read=*/true);
                         if (ok(live) && value(live).is_object())
                         {
                             const auto body = value(live);
-                            const auto data = body.value(
-                                "data", nlohmann::json::object());
-                            if (data.is_object())
+                            // Complete-book check: a null data object, a
+                            // missing list, or a total larger than the rows
+                            // returned means presence is UNKNOWN — never
+                            // conclude "venue flat" (and trace an external
+                            // close) from an incomplete snapshot.
+                            const auto data_it = body.find("data");
+                            if (data_it != body.end()
+                                && data_it->is_object())
                             {
-                                const auto list = data.value(
-                                    "list", nlohmann::json::array());
-                                if (list.is_array())
+                                const auto list_it = data_it->find("list");
+                                const bool list_ok = list_it != data_it->end()
+                                    && (list_it->is_array()
+                                        || list_it->is_null());
+                                double total = 0.0;
+                                if (const auto total_it =
+                                        data_it->find("total");
+                                    total_it != data_it->end())
+                                {
+                                    if (total_it->is_number())
+                                    {
+                                        total = total_it->get<double>();
+                                    }
+                                    else if (total_it->is_string())
+                                    {
+                                        total = safeParseDouble(
+                                                    total_it->get<std::string>())
+                                                    .value_or(0.0);
+                                    }
+                                }
+                                const std::size_t returned =
+                                    (list_ok && list_it->is_array())
+                                        ? list_it->size()
+                                        : 0u;
+                                const bool complete =
+                                    list_ok
+                                    && (total <= 0.0
+                                        || static_cast<double>(returned)
+                                               >= total);
+                                if (complete)
                                 {
                                     presence_known = true;
-                                    for (const auto &row : list)
+                                    if (list_it->is_array())
                                     {
-                                        if (!row.is_object())
+                                        for (const auto &row : *list_it)
                                         {
-                                            continue;
-                                        }
-                                        const auto id = cfdIdString(
-                                            row.value("position_id",
-                                                      nlohmann::json{}));
-                                        if (id == exchange_pid
-                                            || id == close_id)
-                                        {
-                                            venue_has_position = true;
-                                            break;
+                                            if (!row.is_object())
+                                            {
+                                                continue;
+                                            }
+                                            const auto id = cfdIdString(
+                                                row.value(
+                                                    "position_id",
+                                                    nlohmann::json{}));
+                                            const bool matches_ticket =
+                                                !pos.opening_ticket.empty()
+                                                && id == pos.opening_ticket;
+                                            if (id == exchange_pid
+                                                || id == close_id
+                                                || matches_ticket)
+                                            {
+                                                venue_has_position = true;
+                                                break;
+                                            }
                                         }
                                     }
                                 }
@@ -3131,7 +3294,8 @@ EngineServices::closePosition(const nlohmann::json &params)
                     const auto conf_start = std::chrono::steady_clock::now();
                     std::lock_guard lock(m_restMutex);
                     const auto history =
-                        m_cfdRest->getCfdPositionHistory(pos.symbol);
+                        m_cfdRest->getCfdPositionHistory(pos.symbol, 1, 50,
+                                                         /*bounded_read=*/true);
                     close_conf_ms += std::chrono::duration_cast<
                         std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - conf_start).count();
@@ -3955,12 +4119,43 @@ nlohmann::json EngineServices::testAccount(const std::string &apiKey,
             return out;
         }
 
-        const auto data =
-            value(reply).value("data", nlohmann::json::object());
-        out["equity"] = safeParseDouble(data.value("equity", "")).value_or(0.0);
-        out["balance"] = safeParseDouble(data.value("balance", "")).value_or(0.0);
-        out["available"] =
-            safeParseDouble(data.value("margin_free", "")).value_or(0.0);
+        // Defensive shape handling: a 200 with null / {"data":null} or null
+        // scalar fields must not throw type_error out of the probe.
+        const auto &reply_body = value(reply);
+        const nlohmann::json *data = nullptr;
+        if (reply_body.is_object())
+        {
+            const auto it = reply_body.find("data");
+            if (it != reply_body.end() && it->is_object())
+            {
+                data = &(*it);
+            }
+        }
+        if (nullptr == data)
+        {
+            out["error"] = "unexpected CFD assets response shape";
+            return out;
+        }
+        const auto number = [&data](const char *key) -> double
+        {
+            const auto it = data->find(key);
+            if (it == data->end())
+            {
+                return 0.0;
+            }
+            if (it->is_number())
+            {
+                return it->get<double>();
+            }
+            if (it->is_string())
+            {
+                return safeParseDouble(it->get<std::string>()).value_or(0.0);
+            }
+            return 0.0;
+        };
+        out["equity"] = number("equity");
+        out["balance"] = number("balance");
+        out["available"] = number("margin_free");
         out["currency"] = "USD";
         out["ok"] = true;
         return out;
@@ -4171,7 +4366,7 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
     nlohmann::json data;
     {
         std::lock_guard<std::mutex> rest_lock(m_restMutex);
-        auto result = m_cfdRest->getCfdPositions();
+        auto result = m_cfdRest->getCfdPositions(/*bounded_read=*/true);
         if (!ok(result))
         {
             PULSE_LOG_WARN("app", "Position sync (CFD) skipped: {}",
@@ -4207,9 +4402,45 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
             }
             return 0;
         }
+        // The open book must be an explicit, complete snapshot before this
+        // pass may import rows or prune local positions: the documented empty
+        // shape is list:null with total 0. A missing/non-array list or a
+        // total larger than the returned rows (pagination/truncation) is a
+        // malformed or partial reply — treating it as "the venue holds
+        // nothing" would ghost-close every local position older than 60 s.
+        const auto list_it = data.find("list");
+        if (list_it == data.end()
+            || (!list_it->is_array() && !list_it->is_null()))
+        {
+            PULSE_LOG_WARN("app",
+                "Position sync (CFD) skipped: response has no valid list");
+            if (pruned_out)
+            {
+                *pruned_out = 0;
+            }
+            return 0;
+        }
+        const double total = syncJsonNumber(data, "total");
+        const std::size_t returned =
+            list_it->is_array() ? list_it->size() : 0u;
+        if (total > 0.0 && static_cast<double>(returned) < total)
+        {
+            PULSE_LOG_WARN("app",
+                "Position sync (CFD) skipped: partial list ({} of {} rows)",
+                returned, static_cast<long long>(total));
+            if (pruned_out)
+            {
+                *pruned_out = 0;
+            }
+            return 0;
+        }
     }
 
-    const auto &list = data.value("list", nlohmann::json::array());
+    const nlohmann::json empty_list = nlohmann::json::array();
+    const auto list_it = data.find("list");
+    const auto &list = (list_it != data.end() && list_it->is_array())
+                           ? *list_it
+                           : empty_list;
 
     // Parse the venue rows once. Parsing before writing the book lets the
     // registry bind a pending hedge entry to a row in THIS pass, so the
@@ -4380,7 +4611,8 @@ int EngineServices::syncCfdPositionsFromExchange(int *pruned_out)
                 {
                     std::lock_guard<std::mutex> rest_lock(m_restMutex);
                     if (const auto result =
-                            m_cfdRest->getCfdOrderHistory(symbol, 1, 50);
+                            m_cfdRest->getCfdOrderHistory(
+                                symbol, 1, 50, /*bounded_read=*/true);
                         ok(result))
                     {
                         history = value(result);
@@ -4835,7 +5067,8 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
         && nullptr != m_cfdRest)
     {
         std::lock_guard lock(m_restMutex);
-        if (const auto history = m_cfdRest->getCfdPositionHistory(pos.symbol);
+        if (const auto history = m_cfdRest->getCfdPositionHistory(
+                pos.symbol, 1, 50, /*bounded_read=*/true);
             ok(history))
         {
             venue_fill = closedCfdRowFromHistory(
@@ -4853,7 +5086,8 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
                 // opening ticket; resolve it from the recent order history
                 // the same way close_position does.
                 if (const auto orders =
-                        m_cfdRest->getCfdOrderHistory(pos.symbol);
+                        m_cfdRest->getCfdOrderHistory(pos.symbol, 1, 20,
+                                                      /*bounded_read=*/true);
                     ok(orders))
                 {
                     const auto open_ms = std::chrono::duration_cast<
@@ -5150,7 +5384,8 @@ bool EngineServices::reconcileOfflineCfdCloses()
         {
             std::lock_guard lock(m_restMutex);
             const auto history =
-                m_cfdRest->getCfdPositionHistory(symbol, page, 50);
+                m_cfdRest->getCfdPositionHistory(symbol, page, 50,
+                                                 /*bounded_read=*/true);
             if (!ok(history))
             {
                 PULSE_LOG_WARN("app",
@@ -5750,7 +5985,7 @@ Result<nlohmann::json> EngineServices::modifySlTp(const nlohmann::json &params)
 
     if (!has_sl || !has_tp)
     {
-        auto live = m_cfdRest->getCfdPositions();
+        auto live = m_cfdRest->getCfdPositions(/*bounded_read=*/true);
         if (!ok(live))
         {
             return PulseError{ error(live).code,
@@ -5759,14 +5994,37 @@ Result<nlohmann::json> EngineServices::modifySlTp(const nlohmann::json &params)
                                    + position_id + ": " + error(live).message };
         }
 
-        const auto &data = value(live).value("data", nlohmann::json::object());
-        const auto &list = data.value("list", nlohmann::json::array());
+        // Defensive shape handling: a transient 200 with null / {"data":null}
+        // must not throw type_error out of modify_sl_tp.
+        const auto &live_body = value(live);
+        const nlohmann::json *data = nullptr;
+        if (live_body.is_object())
+        {
+            const auto it = live_body.find("data");
+            if (it != live_body.end() && it->is_object())
+            {
+                data = &(*it);
+            }
+        }
+        const nlohmann::json *list = nullptr;
+        if (nullptr != data)
+        {
+            const auto it = data->find("list");
+            if (it != data->end() && it->is_array())
+            {
+                list = &(*it);
+            }
+        }
         bool found = false;
 
-        if (list.is_array())
+        if (nullptr != list)
         {
-            for (const auto &entry : list)
+            for (const auto &entry : *list)
             {
+                if (!entry.is_object())
+                {
+                    continue;
+                }
                 const std::string exchange_id = cfdIdString(
                     entry.value("position_id", nlohmann::json{}));
                 if (exchange_id != pos.exchange_position_id)

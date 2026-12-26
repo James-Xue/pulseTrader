@@ -362,6 +362,29 @@ class PaperVenue final : public IOrderPlacer, public IOrderTracker
                                double fill_price, Timestamp now,
                                bool emit_exit, PaperExitReason reason);
 
+    /// Apply directional adverse slippage to a marketable fill price.
+    ///
+    /// Buy fills pay up (price * (1 + bps/10000)), sell fills receive less
+    /// (price * (1 - bps/10000)). Pass the side that ACTUALLY trades: opening
+    /// a long or closing a short is a Buy; opening a short or closing a long
+    /// is a Sell. Resting take-profits keep their limit price (callers must
+    /// not pass them through here). Zero/negative bps is a no-op.
+    [[nodiscard]] double applySlippage(double price, Side side) const;
+
+    /// CFD cross-margin stop-out (caller holds the lock).
+    ///
+    /// Gate TradFi CFD is cross-margin: the venue liquidates ALL CFD
+    /// positions only when the CFD wallet's total equity falls to
+    /// `cfd_stop_out_level` x the total locked CFD margin. A single position
+    /// losing more than its own margin is NOT sufficient. Futures keep their
+    /// legacy per-position stop-out in tick(); the two wallets are separate.
+    ///
+    /// Returns without closing anything when any CFD mark is stale (a short
+    /// gap never triggers a stop-out on an old quote) or when no CFD position
+    /// is open. On trigger every CFD position closes at its own fresh mark
+    /// (plus adverse slippage) and emits a StopOut exit event.
+    void checkCfdStopOutLocked(std::int64_t now_ms);
+
     const PaperConfig m_cfg;
     PaperAccount &m_account;
     std::vector<Symbol> m_symbols;

@@ -382,6 +382,10 @@ public:
     /// showing (already filtered), so the roll-up can never disagree with the
     /// table behind it. `trades` counts closed round trips, `open` counts the
     /// rest, `net` is realised P&L only and `fees` sums every trip that day.
+    /// `strategyNet` / `manualNet` split the closed realised net by opening
+    /// origin (manual = ext_open_ entry or an orphan external-close exit) and
+    /// always sum to `net`; `strategyTrades` / `manualTrades` hold the same
+    /// split in closed-trip counts.
     Q_INVOKABLE QVariantList dailyPnl(const QVariantList& orders) const;
 
     /// Human-readable attribution for one open position, or "—" when unknown.

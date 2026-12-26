@@ -29,6 +29,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -36,6 +37,8 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <stop_token>
+#include <thread>
 #include <utility>
 #include <string>
 #include <unordered_map>
@@ -106,6 +109,16 @@ class EngineServices
                    execution::PaperVenue *paper_venue = nullptr,
                    ManualHedgeRegistry *manual_hedges = nullptr);
 
+    /// Stops and joins the background reconcile worker. Idempotent; the
+    /// destructor calls it as a safety net, but owners must call it explicitly
+    /// before tearing down objects the worker can touch (the control server
+    /// its callbacks publish to, the trade recorder its callbacks write, the
+    /// REST mutex it locks) — see the shutdown sites in main.cpp and the
+    /// co-hosted runtimes.
+    void stopReconcileWorker() noexcept;
+
+    ~EngineServices();
+
     // --- Queries (each returns ready-to-serialize JSON) ---
     [[nodiscard]] nlohmann::json status() const;
 
@@ -121,19 +134,22 @@ class EngineServices
     /// Snapshot the open positions, one entry per position with its
     /// `market_type` ("spot" | "futures" | "cfd") already serialized.
     ///
-    /// reconcile runs the per-tracker `reconcileAll()` safety net (one REST
-    /// status poll per tracked order) before snapshotting. It is throttled
-    /// internally to kReconcileIntervalMs, so a fast UI poll (2 Hz) still
-    /// produces at most one reconcile round per interval on the shared REST
-    /// mutex. Pass false to skip the safety net entirely (tests, and callers
-    /// that only need the in-memory view).
+    /// `reconcile` schedules the per-tracker `reconcileAll()` safety net (one
+    /// REST status poll per tracked order) on a background worker and returns
+    /// the in-memory snapshot immediately. Scheduling is throttled to
+    /// kReconcileIntervalMs (measured from the completion of the last real
+    /// round) and single-flight, so a 2 Hz UI poll produces at most one
+    /// reconcile round per interval; the REST polling that used to run inside
+    /// this call can no longer stall a control-socket response. Pass false to
+    /// skip scheduling entirely (tests, and callers that only need the
+    /// in-memory view).
     [[nodiscard]] nlohmann::json positions(bool reconcile = true) const;
 
     /// Snapshot the active orders and recent fills.
     ///
     /// Every entry carries `market_type`; the three trackers are merged in
-    /// spot → futures → cfd order. `reconcile` has the same throttled
-    /// semantics as positions().
+    /// spot → futures → cfd order. `reconcile` has the same asynchronous,
+    /// throttled scheduling semantics as positions().
     [[nodiscard]] nlohmann::json orders(bool reconcile = true) const;
     [[nodiscard]] nlohmann::json strategies() const;
 
@@ -539,24 +555,34 @@ class EngineServices
     [[nodiscard]] double referencePriceFor(const Symbol &symbol,
                                            MarketType market_type) const;
 
-    /// Run the `reconcileAll()` safety net on all three trackers, at most
-    /// once per kReconcileIntervalMs across every control connection.
+    /// Schedule the `reconcileAll()` safety net on the background worker.
     ///
-    /// Why throttled: each reconcile issues one REST status poll per tracked
+    /// Non-blocking and safe to call from every control-session thread: it
+    /// only records that a round is due and wakes the worker. A round runs at
+    /// most once per kReconcileIntervalMs, measured from the completion of the
+    /// previous real round, and is single-flight (a round already queued or
+    /// running absorbs further requests). The worker is started lazily on the
+    /// first qualifying call; stacks with no trackers never start one.
+    ///
+    /// Why a worker: each reconcile issues one REST status poll per tracked
     /// order while the UI, the CLI and MCP may poll get_positions/get_orders
-    /// independently. At the client's 2 Hz cadence, an unthrottled reconcile
-    /// would flood the exchange with status polls. A single-flight flag makes
-    /// a round that outlives the interval non-reentrant.
+    /// independently. Running it on the calling RPC thread made a slow or
+    /// retrying exchange read block the snapshot response for seconds (one
+    /// get_positions sample took 10.5 s on 2026-12-17).
     ///
     /// The tracker holds m_restMutex around each individual status poll:
     /// GateRestClient is not thread-safe, so reconcile traffic must not
     /// overlap order placement or the account snapshot, but the critical
     /// section stays one HTTP request long instead of one round (which grows
     /// with the tracked-order count).
-    ///
-    /// The interval is measured from the END of the previous round, so a
-    /// round that takes longer than the interval does not run back-to-back.
-    void reconcileTrackersThrottled() const;
+    void scheduleReconcile() const;
+
+    /// Worker thread only: run one reconcile round (spot → futures → cfd).
+    void reconcileRound() const;
+
+    /// Background worker loop: wait for a scheduled round, run it, stamp the
+    /// completion time only after a real round actually ran.
+    void reconcileWorkerLoop(std::stop_token stoken) const;
 
     std::string m_version;
     std::chrono::steady_clock::time_point m_engineStart;
@@ -613,17 +639,30 @@ class EngineServices
     /// caller treats the balance as unavailable (fail-safe).
     struct CfdBalanceSnapshot
     {
-        double equity = 0.0;
-        double margin_free = 0.0;
+        double equity = 0.0;          ///< MT5 equity (USD).
+        double margin_free = 0.0;     ///< Free margin (USD).
+        double margin = 0.0;          ///< Used margin (USD).
+        double unrealised_pnl = 0.0;  ///< Floating PnL (USD).
         std::chrono::steady_clock::time_point at{};
         bool valid = false;
     };
     mutable std::mutex m_cfdBalanceMutex;
     mutable CfdBalanceSnapshot m_cfdBalance;
 
-    /// Return (equity, margin_free), refreshing from Gate REST when the cache
-    /// is stale. std::nullopt when no fresh-enough value exists. The caller
-    /// must not hold m_cfdBalanceMutex.
+    /// Return the cached CFD balance snapshot, refreshing from Gate REST when
+    /// the 5 s TTL has expired. A failed refresh reuses the last valid value
+    /// for at most 30 s; older/none returns std::nullopt (callers fail closed).
+    ///
+    /// Shared by the open preflight and account(): the UI's 5 s get_account
+    /// poll warms the cache for an open, and an open preflight warms it for
+    /// the next account snapshot, so a stack pays at most one asset GET per
+    /// 5 s and the open path usually skips the cold 0.3-0.6 s fetch.
+    /// The caller must hold neither m_cfdBalanceMutex nor m_restMutex.
+    [[nodiscard]] std::optional<CfdBalanceSnapshot>
+    cfdBalanceSnapshot() const;
+
+    /// Return (equity, margin_free) for the open preflight. Thin wrapper over
+    /// cfdBalanceSnapshot(); the caller must hold neither mutex.
     [[nodiscard]] std::optional<std::pair<double, double>>
     cfdBalanceForPreflight() const;
     core::ParamChangeLog *m_paramChangeLog{ nullptr }; ///< Audit (nullable).
@@ -702,15 +741,23 @@ class EngineServices
     /// many unpriced altcoins cannot turn one snapshot into dozens of calls.
     std::size_t m_spotPriceLookups{ 0 };
 
-    /// Epoch milliseconds when the last tracker reconcile round FINISHED.
-    /// Mutable because the snapshot methods are const while
-    /// reconcileTrackersThrottled() is a deliberate (bounded) side effect.
-    mutable std::atomic<std::int64_t> m_lastReconcileMs{ 0 };
-
-    /// True while a reconcile round is running. The interval check alone is a
-    /// start-time rate limiter; this flag makes the round single-flight so a
-    /// round slower than the interval cannot be re-entered by the next poll.
-    mutable std::atomic<bool> m_reconcileRunning{ false };
+    /// Background reconcile worker state. Mutable because positions()/orders()
+    /// are const while scheduling the safety net is a deliberate side effect.
+    /// Lock order: m_reconcileMutex is only held around these fields, never
+    /// across reconcileRound() or m_restMutex.
+    mutable std::mutex m_reconcileMutex;
+    mutable std::condition_variable_any m_reconcileCv;
+    mutable std::jthread m_reconcileThread;
+    /// A round was requested and has not started yet.
+    mutable bool m_reconcileRequested{ false };
+    /// A round is executing on the worker (single-flight).
+    mutable bool m_reconcileBusy{ false };
+    /// Set by stopReconcileWorker(): no new rounds are scheduled or started.
+    mutable bool m_reconcileStop{ false };
+    /// Completion time of the last ACTUAL round; time_point{} = never ran.
+    /// Stamped only after a real round (never on a throttled request), so the
+    /// interval cannot slide forward under continuous polling.
+    mutable std::chrono::steady_clock::time_point m_lastReconcileCompleted{};
 
     /// Sync futures positions from the exchange (mirrors the old startup
     /// free function in main.cpp; consolidated here so startup, the ~10s

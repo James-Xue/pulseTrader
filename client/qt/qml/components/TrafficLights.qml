@@ -8,6 +8,9 @@ import Pulse.Client
 /// values; the subtle border keeps the yellow button visible on a light title
 /// bar. The operator chose the final mapping on 2026-11-16: the green button
 /// minimizes, the yellow one maximizes, and red closes at the far right.
+/// Since the close-to-tray feature, red triggers the main window's close
+/// request, which TrayController intercepts and turns into hiding the window
+/// while a system tray is available.
 Row {
     id: root
 

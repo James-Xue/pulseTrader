@@ -677,7 +677,8 @@ ApplicationWindow {
                 // Window controls live at the top-right. Colours are the macOS
                 // traffic lights, but the operator chose the mapping
                 // (2026-11-16): green minimizes, yellow maximizes, red closes
-                // at the far right.
+                // at the far right (the C++ TrayController turns that close
+                // request into minimize-to-tray while a tray is available).
                 TrafficLights {
                     anchors.verticalCenter: parent.verticalCenter
                     target: root

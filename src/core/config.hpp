@@ -754,7 +754,12 @@ struct PaperConfig
 
     /// Margin maintenance and forced stop-out.
     double maintenance_rate = 0.005;
-    double cfd_stop_out_level = 0.5; ///< Margin level below this forces a close.
+    /// CFD cross-margin stop-out level (2026-12-23 operator rule): close every
+    /// CFD position only when TOTAL CFD equity (cash + locked margin +
+    /// unrealized PnL of the whole CFD wallet) falls to this fraction of the
+    /// TOTAL locked CFD margin. A single position losing more than its own
+    /// locked margin does NOT force a close; Gate TradFi CFD is cross-margin.
+    double cfd_stop_out_level = 0.40;
     bool stop_out_enabled = true;
 
     /// Snapshot cadence for the ledger writer thread.

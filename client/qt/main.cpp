@@ -1,3 +1,4 @@
+#include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QFont>
@@ -11,9 +12,12 @@
 #include <QTimer>
 #include <QWindow>
 
+#include <memory>
+
 #include "engine/EmbeddedEngine.hpp"
 #include "i18n/Translator.hpp"
 #include "rpc/RpcClient.hpp"
+#include "system/TrayController.hpp"
 
 #ifdef PULSE_EMBEDDED_CLIENT
 #include "mcp/McpHttpServer.hpp"
@@ -32,7 +36,10 @@
 /// to prove the UI still renders.
 int main(int argc, char* argv[])
 {
-    QGuiApplication app(argc, argv);
+    // QApplication (not QGuiApplication) because the system tray uses
+    // QSystemTrayIcon/QMenu from Qt Widgets. The UI itself is still Qt Quick;
+    // QApplication is the Qt-recommended base for mixed Widgets/Quick apps.
+    QApplication app(argc, argv);
 
     // 1. Identity. The desktop file name is what links the Wayland window to
     //    its .desktop entry; GNOME resolves the dock icon from that file, not
@@ -123,6 +130,48 @@ int main(int argc, char* argv[])
         []() { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
 
     engine.loadFromModule(QStringLiteral("Pulse.Client"), QStringLiteral("Main"));
+
+    // 5b. Close-to-tray. The root ApplicationWindow's close request is
+    //     intercepted by TrayController and hidden instead of ending the
+    //     process; only the tray context menu's Exit action quits. Captures
+    //     (--screenshot) stay headless and never create a tray icon.
+    //
+    //     When the desktop has no tray, TrayController stays inactive and
+    //     Qt's default quit-on-last-window-closed behaviour is preserved so
+    //     closing the window still exits normally.
+    std::unique_ptr<pulse::client::TrayController> trayController;
+    if (!parser.isSet(screenshotOption))
+    {
+        QQuickWindow* mainWindow = nullptr;
+        for (QObject* rootObject : engine.rootObjects())
+        {
+            if (auto* window = qobject_cast<QQuickWindow*>(rootObject))
+            {
+                mainWindow = window;
+                break;
+            }
+        }
+        if (nullptr != mainWindow)
+        {
+            trayController = std::make_unique<pulse::client::TrayController>(
+                mainWindow);
+            if (trayController->isTrayActive())
+            {
+                QApplication::setQuitOnLastWindowClosed(false);
+                QObject::connect(
+                    trayController.get(),
+                    &pulse::client::TrayController::quitRequested,
+                    &app,
+                    [&app]() { app.quit(); });
+            }
+            else
+            {
+                // No tray: drop the controller so the window's close event is
+                // not intercepted, and keep Qt's last-window-closed exit.
+                trayController.reset();
+            }
+        }
+    }
 
     // 6. Theme override for captures. Main.qml restores the saved preference in
     //    Component.onCompleted, which has already run by now, so an explicit

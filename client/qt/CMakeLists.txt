@@ -11,8 +11,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Qt 6.12 LTS. Test and QuickTest are separate packages and are only needed for
-# the test targets below.
-find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network)
+# the test targets below. Widgets is required for QSystemTrayIcon/QMenu used by
+# the close-to-tray controller; the main UI remains Qt Quick.
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network Widgets)
 
 # AES-256-GCM and PBKDF2 for the local vault. Qt has no GCM primitive, and the
 # engine already depends on OpenSSL, so this adds no new third-party library.
@@ -109,6 +110,7 @@ qt_add_qml_module(pulseTraderQt
         src/data/DataServer.cpp        src/data/DataServer.hpp
         src/market/CandleAggregator.cpp src/market/CandleAggregator.hpp
         src/market/MarketStream.cpp    src/market/MarketStream.hpp
+        src/system/TrayController.cpp  src/system/TrayController.hpp
         src/models/JsonListModel.cpp   src/models/JsonListModel.hpp
         src/models/MarketFilterModel.cpp src/models/MarketFilterModel.hpp
         src/models/PositionsModel.hpp
@@ -143,7 +145,7 @@ target_include_directories(pulseTraderQt PRIVATE
 
 target_link_libraries(pulseTraderQt PRIVATE
     Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Network
-    OpenSSL::Crypto)
+    Qt6::Widgets OpenSSL::Crypto)
 
 # Single-process build: when the top-level project also builds the engine, link
 # the embedded engine library. The client then starts the engine in this very

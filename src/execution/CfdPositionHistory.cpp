@@ -11,6 +11,23 @@
 namespace pulse::execution
 {
 
+std::string cfdIdText(const nlohmann::json &value)
+{
+    if (value.is_string())
+    {
+        return value.get<std::string>();
+    }
+    if (value.is_number_float() || !value.is_number())
+    {
+        return {};
+    }
+    if (value.is_number_unsigned())
+    {
+        return std::to_string(value.get<std::uint64_t>());
+    }
+    return std::to_string(value.get<std::int64_t>());
+}
+
 namespace
 {
 
@@ -88,25 +105,6 @@ std::string stringValue(const nlohmann::json &row, const char *key)
     return it->get<std::string>();
 }
 
-/// Exact id text. Position ids are ~7.2e16 (above 2^53), so a JSON float has
-/// already lost low bits and is refused instead of rounding to a neighbour.
-std::string idString(const nlohmann::json &value)
-{
-    if (value.is_string())
-    {
-        return value.get<std::string>();
-    }
-    if (value.is_number_float() || !value.is_number())
-    {
-        return {};
-    }
-    if (value.is_number_unsigned())
-    {
-        return std::to_string(value.get<std::uint64_t>());
-    }
-    return std::to_string(value.get<std::int64_t>());
-}
-
 /// Epoch seconds (number or numeric string) -> epoch milliseconds. 0 when
 /// absent/non-positive (an open position has time_close "0").
 std::int64_t secondsToMs(const nlohmann::json &value)
@@ -117,6 +115,23 @@ std::int64_t secondsToMs(const nlohmann::json &value)
         return 0;
     }
     return static_cast<std::int64_t>(std::llround(secs * 1000.0));
+}
+
+/// Gate TradFi position_status semantics (GET /tradfi/positions/history):
+///   0 — open / still held (time_close is "0"; partial closes can also keep
+///       the position row open until volume_closed reaches volume).
+///   1 — closed normally (engine/TP/SL/manual close; close_detail is null).
+///   2 — closed by stop-out / forced liquidation; close_detail carries
+///       margin_level, stop_out_level, margin and equity (observed on MY
+///       ticket 72057594060345460, 2026-12-24: close_detail.stop_out_level
+///       = "50"). The close_price / time_close / realized_pnl fields are
+///       populated exactly like a normal close, so the row is a usable fill.
+/// Unknown statuses stay not-closed: callers gate fill matching on `closed`
+/// (EngineServices::closedCfdRowFromHistory), so a new status must be
+/// classified deliberately before it can be consumed as a close.
+bool isClosedPositionStatus(std::int64_t status)
+{
+    return 1 == status || 2 == status;
 }
 
 std::optional<CfdPositionHistoryRow> parseRow(const nlohmann::json &row)
@@ -131,7 +146,7 @@ std::optional<CfdPositionHistoryRow> parseRow(const nlohmann::json &row)
     {
         return std::nullopt;
     }
-    out.position_id = idString(*id);
+    out.position_id = cfdIdText(*id);
     if (out.position_id.empty())
     {
         return std::nullopt;
@@ -180,7 +195,10 @@ std::optional<CfdPositionHistoryRow> parseRow(const nlohmann::json &row)
     if (status != row.end()
         && (status->is_string() || status->is_number()))
     {
-        out.closed = (1 == intValue(*status));
+        // Explicit status is authoritative: 1 (normal close) and 2
+        // (stop-out/liquidation) are terminal; 0 (open) and unknown values
+        // are not closed even if a stray time_close is present.
+        out.closed = isClosedPositionStatus(intValue(*status));
     }
     else
     {

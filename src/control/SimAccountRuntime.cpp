@@ -174,10 +174,16 @@ void SimAccountRuntime::build()
     // 1. Public CFD market data. REST polling only: TradFi has no public WS
     //    channel, and the credential-less client reaches the public endpoints
     //    (tickers/klines) without the authenticated symbol-detail call.
+    //    The feed gets its own client and no shared mutex: its kline poll runs
+    //    once per minute (and the ticker poll whenever no live ticker source
+    //    is wired), and must never block paper order placement/cancel behind
+    //    m_restMutex. m_rest stays for the paper guards and EngineServices.
     m_rest = std::make_unique<pulse::exchange::GateRestClient>(
         m_cfg.exchange, MarketType::Cfd);
+    m_feedRest = std::make_unique<pulse::exchange::GateRestClient>(
+        m_cfg.exchange, MarketType::Cfd);
     m_feed = std::make_unique<pulse::market::MarketFeed>(
-        nullptr, *m_rest, MarketType::Cfd, &m_restMutex);
+        nullptr, *m_feedRest, MarketType::Cfd, nullptr);
 
     // The sim account may mark against the LIVE stack's quote instead of its
     // own REST poll. Disabling the poll here is what makes the two caches
@@ -532,7 +538,13 @@ bool SimAccountRuntime::start(std::string &error)
         const auto warm_now_ms = nowMs();
         // 1000 x 1m: the shared feed buffer now holds 1000 bars, and the GT
         // 15m member needs 900 x 1m for its 60-bucket warm-up (2026-12-11).
-        const auto warm_from_ms = warm_now_ms - 1000LL * 60'000;
+        // Look back a week of wall-clock time and let the ring trim: a
+        // 1000-minute window is too short across a weekend/CFD closure (it
+        // can contain only today's session), while the ring keeps the newest
+        // 1000 AVAILABLE bars regardless of market-closed gaps.
+        constexpr std::int64_t kCfdWarmupLookbackMs =
+            7LL * 24 * 60 * 60 * 1000;
+        const auto warm_from_ms = warm_now_ms - kCfdWarmupLookbackMs;
 
         for (const auto &symbol : m_sim.symbols)
         {
@@ -547,14 +559,33 @@ bool SimAccountRuntime::start(std::string &error)
             }
 
             auto &buffer = m_feed->getKlineBuffer(symbol);
+            auto &bars = pulse::value(candles);
+            std::size_t closed_count = 0;
+            for (const auto &candle : bars)
+            {
+                if (candle.open_time + 60'000 <= warm_now_ms)
+                {
+                    ++closed_count;
+                }
+            }
+            const std::size_t excess =
+                closed_count > buffer.capacity()
+                    ? closed_count - buffer.capacity()
+                    : 0;
+            std::size_t skip = excess;
             std::size_t seeded = 0;
 
-            for (auto &candle : pulse::value(candles))
+            for (auto &candle : bars)
             {
                 // Drop the still-forming bar: the strategy loop only fires on
                 // closed candles.
                 if (candle.open_time + 60'000 > warm_now_ms)
                 {
+                    continue;
+                }
+                if (skip > 0)
+                {
+                    --skip;
                     continue;
                 }
 
@@ -630,6 +661,13 @@ void SimAccountRuntime::stop()
     {
         m_tickThread.request_stop();
         m_tickThread.join();
+    }
+
+    // Stop the reconcile worker before the feed/server/recorder teardown: its
+    // completion callbacks can publish through m_server and write trades.
+    if (m_services)
+    {
+        m_services->stopReconcileWorker();
     }
 
     // Stop the feed BEFORE the server: the kline listener publishes through

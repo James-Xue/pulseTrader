@@ -14,7 +14,10 @@ import Pulse.Client
 ///    at 00:00 CST, the calendar the operator reads;
 /// 2. `trades` counts closed round trips, `open` counts the rest;
 /// 3. `net` is realised P&L after both legs' fees; `fees` sums every trip
-///    that day.
+///    that day;
+/// 4. `strategyNet` / `manualNet` split the realised net by opening origin
+///    (manual = operator trade opened outside the engine, or an orphan
+///    external-close exit); `net` is always their sum (overall P&L).
 DialogWindow {
     id: root
 
@@ -34,10 +37,10 @@ DialogWindow {
     property string scopeLabel: ""
 
     title: qsTr("Daily P&L · %1").arg(root.scopeLabel)
-    width: 760
-    height: 520
-    minimumWidth: 520
-    minimumHeight: 340
+    width: 920
+    height: 540
+    minimumWidth: 760
+    minimumHeight: 360
 
     readonly property var days: root.controller
                                  ? root.controller.dailyPnl(root.orders) : []
@@ -50,6 +53,8 @@ DialogWindow {
         let open = 0
         let wins = 0
         let net = 0
+        let strategyNet = 0
+        let manualNet = 0
         let fees = 0
         for (let i = 0; i < root.days.length; ++i) {
             const day = root.days[i]
@@ -57,6 +62,8 @@ DialogWindow {
             open += Number(day.open || 0)
             wins += Number(day.wins || 0)
             net += Number(day.net || 0)
+            strategyNet += Number(day.strategyNet || 0)
+            manualNet += Number(day.manualNet || 0)
             fees += Number(day.fees || 0)
         }
         return {
@@ -64,6 +71,8 @@ DialogWindow {
             open: open,
             wins: wins,
             net: net,
+            strategyNet: strategyNet,
+            manualNet: manualNet,
             fees: fees,
             winRate: trades > 0 ? wins / trades : 0
         }
@@ -91,7 +100,7 @@ DialogWindow {
 
         SelectableText {
             Layout.fillWidth: true
-            text: qsTr("One row per Beijing (UTC+8) calendar day, 00:00 to 00:00. Net P&L counts closed round trips only; open trips are counted separately and carry no realised result.")
+            text: qsTr("One row per Beijing (UTC+8) calendar day, 00:00 to 00:00. Net P&L counts closed round trips only; open trips are counted separately and carry no realised result. Strategy and manual P&L split the realised net by opening origin (manual = an operator trade opened outside the engine, or an external close whose entry leg is missing); total is their sum.")
             color: Style.secondaryText
             font.pixelSize: Style.fontSizeSmall
             wrapMode: Text.WordWrap
@@ -109,35 +118,49 @@ DialogWindow {
                 font.pixelSize: Style.fontSizeSmall
             }
             SelectableText {
-                Layout.preferredWidth: 70
+                Layout.preferredWidth: 60
                 text: qsTr("Closed")
                 color: Style.labelText
                 font.pixelSize: Style.fontSizeSmall
                 horizontalAlignment: Text.AlignRight
             }
             SelectableText {
-                Layout.preferredWidth: 60
+                Layout.preferredWidth: 50
                 text: qsTr("Open")
                 color: Style.labelText
                 font.pixelSize: Style.fontSizeSmall
                 horizontalAlignment: Text.AlignRight
             }
             SelectableText {
-                Layout.preferredWidth: 90
+                Layout.preferredWidth: 80
                 text: qsTr("Win rate")
                 color: Style.labelText
                 font.pixelSize: Style.fontSizeSmall
                 horizontalAlignment: Text.AlignRight
             }
             SelectableText {
-                Layout.preferredWidth: 120
-                text: qsTr("Net P&L")
+                Layout.preferredWidth: 110
+                text: qsTr("Strategy P&L")
                 color: Style.labelText
                 font.pixelSize: Style.fontSizeSmall
                 horizontalAlignment: Text.AlignRight
             }
             SelectableText {
-                Layout.preferredWidth: 100
+                Layout.preferredWidth: 110
+                text: qsTr("Manual P&L")
+                color: Style.labelText
+                font.pixelSize: Style.fontSizeSmall
+                horizontalAlignment: Text.AlignRight
+            }
+            SelectableText {
+                Layout.preferredWidth: 110
+                text: qsTr("Total P&L")
+                color: Style.labelText
+                font.pixelSize: Style.fontSizeSmall
+                horizontalAlignment: Text.AlignRight
+            }
+            SelectableText {
+                Layout.preferredWidth: 90
                 text: qsTr("Fees")
                 color: Style.labelText
                 font.pixelSize: Style.fontSizeSmall
@@ -186,7 +209,7 @@ DialogWindow {
                         font.family: Style.monoFamily
                     }
                     SelectableText {
-                        Layout.preferredWidth: 70
+                        Layout.preferredWidth: 60
                         text: String(modelData.trades)
                         color: Style.text
                         font.pixelSize: Style.fontSizeSmall
@@ -194,7 +217,7 @@ DialogWindow {
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
-                        Layout.preferredWidth: 60
+                        Layout.preferredWidth: 50
                         text: String(modelData.open)
                         color: Style.secondaryText
                         font.pixelSize: Style.fontSizeSmall
@@ -202,7 +225,7 @@ DialogWindow {
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
-                        Layout.preferredWidth: 90
+                        Layout.preferredWidth: 80
                         text: root.rateText(modelData)
                         color: Style.secondaryText
                         font.pixelSize: Style.fontSizeSmall
@@ -210,7 +233,25 @@ DialogWindow {
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
-                        Layout.preferredWidth: 120
+                        Layout.preferredWidth: 110
+                        text: Format.signed(modelData.strategyNet)
+                        color: Number(modelData.strategyNet) >= 0
+                               ? Style.upColor : Style.downColor
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 110
+                        text: Format.signed(modelData.manualNet)
+                        color: Number(modelData.manualNet) >= 0
+                               ? Style.upColor : Style.downColor
+                        font.pixelSize: Style.fontSizeSmall
+                        font.family: Style.monoFamily
+                        horizontalAlignment: Text.AlignRight
+                    }
+                    SelectableText {
+                        Layout.preferredWidth: 110
                         text: Format.signed(modelData.net)
                         color: Number(modelData.net) >= 0
                                ? Style.upColor : Style.downColor
@@ -219,7 +260,7 @@ DialogWindow {
                         horizontalAlignment: Text.AlignRight
                     }
                     SelectableText {
-                        Layout.preferredWidth: 100
+                        Layout.preferredWidth: 90
                         text: Format.fee(modelData.fees)
                         color: Style.secondaryText
                         font.pixelSize: Style.fontSizeSmall
@@ -255,12 +296,14 @@ DialogWindow {
                 Layout.fillWidth: true
                 color: Style.labelText
                 font.pixelSize: Style.fontSizeSmall
-                text: qsTr("All days · %1 closed · %2 open · win rate %3 · net %4 · fees %5")
+                text: qsTr("All days · %1 closed · %2 open · win rate %3 · strategy %4 · manual %5 · total %6 · fees %7")
                       .arg(root.totals.trades)
                       .arg(root.totals.open)
                       .arg(root.totals.trades > 0
                            ? (100 * root.totals.winRate).toFixed(1) + "%"
                            : Format.dash)
+                      .arg(Format.signed(root.totals.strategyNet))
+                      .arg(Format.signed(root.totals.manualNet))
                       .arg(Format.signed(root.totals.net))
                       .arg(Format.fee(root.totals.fees))
             }

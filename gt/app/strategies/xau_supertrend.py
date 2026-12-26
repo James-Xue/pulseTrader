@@ -89,6 +89,11 @@ class XauSuperTrend(MemberTrader):
         self._last_trend = "bull" if trend.bullish else "bear"
         if not trend.flipped:
             return None
+        # One position per member: do not emit an intent (and do not burn the
+        # cooldown / signal counter) while a position is already open. The
+        # indicator state above still updates every bar.
+        if ctx.positions:
+            return None
 
         now_ms = int(getattr(bar, "close_time", 0) or bar.open_time + 60_000)
         if (

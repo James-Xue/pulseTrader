@@ -100,6 +100,101 @@ QString beijingDayKey(qint64 ms)
         .date()
         .toString(QStringLiteral("yyyy-MM-dd"));
 }
+
+/// Exit fills are the ones the engine tags with one of these prefixes; every
+/// other fill opened a position (2026-11-27 audit P1).
+bool isExitOrderId(const QString& orderId)
+{
+    return orderId.startsWith(QStringLiteral("paper_exit_"))
+        || orderId.startsWith(QStringLiteral("close_"))
+        || orderId.startsWith(QStringLiteral("ext_close_"));
+}
+
+/// Attribution tags that mark an operator manual order in the History view:
+/// the synthetic ext_open_* entry leg, ext_close_* external closes and the
+/// legacy *_sync synthetic closes.
+bool looksLikeManualTrace(const QString& value)
+{
+    return value.startsWith(QStringLiteral("ext_close"))
+        || value.startsWith(QStringLiteral("ext_open"))
+        || value.endsWith(QStringLiteral("_sync"));
+}
+
+/// Classify one merged round trip as an operator manual order.
+///
+/// 1. An explicit `manual` flag (stamped by mergedTradeHistory) wins.
+/// 2. Otherwise inspect `legs`: a non-exit leg carrying an ext_open_ order id
+///    (or a manual attribution trace) is a manual entry; a round trip with
+///    no entry leg is manual when an exit is an external-close trace.
+/// 3. Rows without legs (hand-built callers/tests) fall back to the strategy
+///    / client-order-id prefixes the History view folds into "Manual order".
+///
+/// Strategy entries that the operator closed manually in the app keep their
+/// strategy attribution (the opening trade belongs to the strategy); only
+/// the opening origin decides the bucket, so strategy + manual == overall.
+bool isManualRoundTrip(const QVariantMap& order)
+{
+    if (order.contains(QStringLiteral("manual")))
+    {
+        return order.value(QStringLiteral("manual")).toBool();
+    }
+
+    const QVariantList legs = order.value(QStringLiteral("legs")).toList();
+    if (!legs.isEmpty())
+    {
+        bool hasEntry = false;
+        for (const QVariant& legValue : legs)
+        {
+            const QVariantMap leg = legValue.toMap();
+            const QString orderId =
+                leg.value(QStringLiteral("order_id")).toString();
+            const bool isExit =
+                leg.contains(QStringLiteral("is_exit"))
+                    ? leg.value(QStringLiteral("is_exit")).toBool()
+                    : isExitOrderId(orderId);
+            if (isExit)
+            {
+                continue;
+            }
+            hasEntry = true;
+            if (orderId.startsWith(QStringLiteral("ext_open_"))
+                || looksLikeManualTrace(
+                    leg.value(QStringLiteral("strategy")).toString())
+                || looksLikeManualTrace(
+                    leg.value(QStringLiteral("client_order_id")).toString()))
+            {
+                return true;
+            }
+        }
+        if (hasEntry)
+        {
+            return false;
+        }
+        // Orphan exit: the entry leg is outside the loaded page/window.
+        // External-close traces are manual orders; a strategy close
+        // (close_*) is not.
+        for (const QVariant& legValue : legs)
+        {
+            const QVariantMap leg = legValue.toMap();
+            const QString orderId =
+                leg.value(QStringLiteral("order_id")).toString();
+            if (orderId.startsWith(QStringLiteral("ext_close_"))
+                || looksLikeManualTrace(
+                    leg.value(QStringLiteral("strategy")).toString())
+                || looksLikeManualTrace(
+                    leg.value(QStringLiteral("client_order_id")).toString()))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    return looksLikeManualTrace(
+               order.value(QStringLiteral("strategy")).toString())
+        || looksLikeManualTrace(
+               order.value(QStringLiteral("client_order_id")).toString());
+}
 } // namespace
 
 EngineController::EngineController(QObject* parent)
@@ -1005,9 +1100,7 @@ QVariantList EngineController::mergedTradeHistory() const
     // (2026-11-27 audit P1); every other fill opened a position.
     const auto isExitFill = [](const QString& orderId)
     {
-        return orderId.startsWith(QStringLiteral("paper_exit_"))
-            || orderId.startsWith(QStringLiteral("close_"))
-            || orderId.startsWith(QStringLiteral("ext_close_"));
+        return isExitOrderId(orderId);
     };
 
     // 1. Group by venue position id. Fills recorded before the v2 schema have
@@ -1280,6 +1373,10 @@ QVariantList EngineController::mergedTradeHistory() const
         order[QStringLiteral("unpaired")] =
             group.first.startsWith(QStringLiteral("row:"));
         order[QStringLiteral("legs")] = legs;
+        // Explicit opening-origin bucket for the Daily P&L split. The helper
+        // reads the legs just attached (manual ext_open_ entry, or an orphan
+        // external-close exit) instead of re-deriving prefixes per view.
+        order[QStringLiteral("manual")] = isManualRoundTrip(order);
         orders.append(order);
     }
 
@@ -1312,8 +1409,12 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
         int trades = 0; ///< Closed round trips.
         int open = 0;   ///< Still-open round trips; no realised P&L.
         int wins = 0;   ///< Closed round trips with net PnL (after fees) > 0.
-        double net = 0.0;
+        double net = 0.0;          ///< Overall realised net (strategy + manual).
         double fees = 0.0;
+        double strategyNet = 0.0;  ///< Closed strategy round trips.
+        double manualNet = 0.0;    ///< Closed operator manual orders.
+        int strategyTrades = 0;
+        int manualTrades = 0;
     };
 
     QHash<QString, Bucket> byDay;
@@ -1355,6 +1456,18 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
                                : pnl - fees;
         bucket.trades += 1;
         bucket.net += net;
+        // Split realised net by opening origin: manual app trades vs engine
+        // strategies. `net` is always their sum (overall daily P&L).
+        if (isManualRoundTrip(row))
+        {
+            bucket.manualNet += net;
+            bucket.manualTrades += 1;
+        }
+        else
+        {
+            bucket.strategyNet += net;
+            bucket.strategyTrades += 1;
+        }
         if (net > 0.0)
         {
             bucket.wins += 1;
@@ -1380,6 +1493,10 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
                 ? static_cast<double>(bucket.wins) / static_cast<double>(bucket.trades)
                 : 0.0;
         row[QStringLiteral("net")] = bucket.net;
+        row[QStringLiteral("strategyNet")] = bucket.strategyNet;
+        row[QStringLiteral("manualNet")] = bucket.manualNet;
+        row[QStringLiteral("strategyTrades")] = bucket.strategyTrades;
+        row[QStringLiteral("manualTrades")] = bucket.manualTrades;
         row[QStringLiteral("fees")] = bucket.fees;
         out.append(row);
     }

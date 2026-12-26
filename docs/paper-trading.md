@@ -18,6 +18,23 @@
 - **Capital events** (`PaperAccount`) record every seed / top-up / withdrawal /
   reset, so the account identity is checkable.
 
+## CFD cross-margin stop-out and slippage
+
+CFD is **cross-margin** (operator rule 2026-12-23): the venue liquidates
+every CFD position only when the CFD wallet's total equity (`cash +
+locked_margin + unrealized_pnl`) falls to `cfd_stop_out_level` (default 0.4)
+× the total locked CFD margin. A single position losing more than its own
+locked margin does **not** trigger a close. `tick()` runs SL/TP first
+(gap-honest SL at the observed mark, TP at its limit price), then the
+cross-margin pass; a stale mark on any CFD position skips that pass for the
+tick. The futures leg (ETH paper) keeps the legacy per-position
+`PnL <= -locked_margin` stop-out.
+
+`slippage_bps` (if non-zero) applies directional adverse slippage to marketable
+fills: buys pay up, sells receive less. Engine-initiated CFD closes and tick
+StopLoss/StopOut fills use the closing side's slippage; take-profits keep
+their limit price.
+
 ## Account identity
 
 Per wallet leg:

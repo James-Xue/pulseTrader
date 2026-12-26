@@ -19,8 +19,9 @@ from __future__ import annotations
 import importlib
 import json
 import logging
+import math
 import os
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,21 @@ LOT_STEP = 0.01
 #: engine itself retains (500 closed 1m bars).
 GUARD_HISTORY_BARS = 500
 
+#: Tolerance for the pre-trade daily-loss headroom comparison. A trade whose
+#: estimated risk sits within this of the remaining budget counts as a breach
+#: (fail-closed against float noise in PnL/risk arithmetic).
+DAILY_HEADROOM_EPS = 1e-9
+
+#: State-file keys that mark a risk state as carrying the per-member outcome
+#: snapshot. Older state files lack them and restore with empty outcome state.
+_MEMBER_STATE_KEYS = (
+    "member_daily_day",
+    "member_daily_realized",
+    "member_consecutive_losses",
+    "member_last_exit_ms",
+    "member_trip_counts",
+)
+
 
 def load_member_class(spec: str) -> type[MemberTrader]:
     """Load ``module:Class`` (same convention as the runner's ``--strategy``)."""
@@ -58,16 +74,27 @@ def load_member_class(spec: str) -> type[MemberTrader]:
 class TeamLeader(StrategyBase):
     """A StrategyBase that hosts independent member traders."""
 
-    def __init__(self, config_path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        config_path: str | Path | None = None,
+        *,
+        risk_state_path: str | Path | None = None,
+    ) -> None:
         path = config_path or os.environ.get(
             "GT_TEAM_CONFIG", DEFAULT_CONFIG_PATH
         )
         self.config = TeamConfig.from_file(path)
-        self._risk_state_path = (
-            Path(self.config.risk_state_file)
-            if self.config.risk_state_file
-            else None
+        # The config's risk_state_file is resolved against the config's repo
+        # root by TeamConfig.from_file. Embedded hosts pass an explicit
+        # absolute path so the initial _load_risk_state() below restores the
+        # same pause/kill state the external runner wrote. Overriding the
+        # path after __init__ would be too late: the load already happened.
+        state_file = (
+            str(risk_state_path)
+            if risk_state_path
+            else self.config.risk_state_file
         )
+        self._risk_state_path = Path(state_file) if state_file else None
 
         self._members: dict[str, MemberTrader] = {}
         self._configs: dict[str, MemberConfig] = {}
@@ -117,10 +144,43 @@ class TeamLeader(StrategyBase):
         self._paused = False
         self._pause_reason = ""
         self._member_pnl: dict[str, float] = {}
+        #: Last daily PnL snapshot computed by _refresh_risk (diagnostics).
+        self._daily_pnl: float | None = None
+        # Per-member protection state (all opt-in via MemberConfig; defaults
+        # are inert so existing configs behave exactly as before).
+        #: UTC day index the per-member realized map belongs to.
+        self._member_daily_day: int = -1
+        self._member_daily_realized: dict[str, float] = {}
+        self._member_consecutive_losses: dict[str, int] = {}
+        self._member_last_exit_ms: dict[str, int] = {}
+        #: Non-repaired team trips observed per member; persisted so a
+        #: restart can tell whether a trip at/before the watermark (or with
+        #: no close timestamp) is already reflected in the restored state.
+        self._member_trip_counts: dict[str, int] = {}
+        self._member_trip_counts_restored: bool = False
+        #: True when the state file carried a member outcome snapshot; the
+        #: first observation then skips trips at/before the persisted
+        #: watermark so a restart never double-counts the same loss.
+        self._member_state_restored: bool = False
+        self._member_outcomes_baselined: bool = False
+        #: Trip fingerprints already folded into the protection counters.
+        self._applied_trip_counts: Counter[tuple[Any, ...]] = Counter()
+        #: Position ids seen per member on the previous observation, used to
+        #: start the exit cooldown when a position disappears from the
+        #: snapshot before its ledger trip is available.
+        self._member_seen_positions: dict[str, set[str]] = {}
+        self._member_positions_initialized: bool = False
         self._kill_done = False
         self._pause_day: int = -1
         #: Peak cumulative team PnL for the peak-drawdown brake.
         self._peak_pnl: float = 0.0
+        #: Cumulative team ledger PnL at the moment the equity baseline was
+        #: seeded. Drawdown is measured relative to this offset so a restart
+        #: (or first equity adoption) does not inherit the prior book's loss.
+        self._ledger_offset: float = 0.0
+        #: Process start timestamp (epoch ms) for carried-position detection.
+        self._started_ms: int | None = None
+        self._startup_positions_checked: bool = False
         #: Account-equity brake baseline (2026-12-11). The ledger's round
         #: trips miss venue exits whenever the fills poll drops them, so the
         #: brake also tracks the simulated account's equity: a venue loss is
@@ -169,6 +229,8 @@ class TeamLeader(StrategyBase):
     # ------------------------------------------------------------------
 
     def on_start(self, ctx: Any) -> None:
+        self._started_ms = self._now_ms()
+        self._startup_positions_checked = False
         ctx.log(
             "team %s started: %d member(s), capital %.2f USDT, mode=%s, "
             "leverage=%.0fx",
@@ -311,6 +373,7 @@ class TeamLeader(StrategyBase):
     def on_bar(self, bar: Any, ctx: Any) -> None:
         if not getattr(bar, "closed", False):
             return
+        self._check_carried_positions(ctx)
 
         key = (bar.symbol, int(bar.open_time))
         if self._last_bar_ms.get(key):
@@ -365,6 +428,7 @@ class TeamLeader(StrategyBase):
                 self._approve(intent, name, bar, ctx)
 
     def on_timer(self, ctx: Any) -> None:
+        self._check_carried_positions(ctx)
         positions = list(ctx.positions())
         self._reconcile(positions, ctx, now_ms=self._now_ms())
         # Between bars the guard still evaluates: the last mark (or the
@@ -392,6 +456,28 @@ class TeamLeader(StrategyBase):
             ctx.log("member %s on_position failed", name, exc_info=True)
 
     def on_stop(self, ctx: Any) -> None:
+        if self.config.flatten_on_stop:
+            team_positions = [
+                position
+                for position in self._team_positions(ctx)
+                if position.get("position_id")
+            ]
+            if team_positions:
+                ctx.log(
+                    "TEAM STOP: flattening %d team position(s) before shutdown",
+                    len(team_positions),
+                )
+                for position in team_positions:
+                    pid = str(position.get("position_id") or "")
+                    try:
+                        ctx.close_position(pid)
+                        ctx.log(
+                            "TEAM STOP: closed %s (%s)",
+                            pid,
+                            position.get("strategy_id", ""),
+                        )
+                    except Exception as exc:  # pragma: no cover - defensive
+                        ctx.log("TEAM STOP close failed for %s: %s", pid, exc)
         for name, member in self._members.items():
             try:
                 member.on_stop(
@@ -400,6 +486,53 @@ class TeamLeader(StrategyBase):
             except Exception:  # pragma: no cover - defensive
                 ctx.log("member %s on_stop failed", name, exc_info=True)
         ctx.log("team %s stopped", self.name)
+
+    def _check_carried_positions(self, ctx: Any) -> None:
+        """Flatten team positions that predate this process (crash recovery).
+
+        A graceful stop already flattens in :meth:`on_stop`; this covers a
+        kill/SIGKILL that left a position on the paper venue. The check runs
+        once after the first position poll and only when ``flatten_on_stop``
+        is enabled, so backtest replays (which clear the flag) never treat
+        positions they opened this session as carried.
+        """
+        if self._startup_positions_checked or not self.config.flatten_on_stop:
+            self._startup_positions_checked = True
+            return
+        team_positions = self._team_positions(ctx)
+        if not team_positions:
+            return  # positions not polled yet; retry on the next hook
+        self._startup_positions_checked = True
+        started_ms = self._started_ms
+        if started_ms is None:
+            return
+        carried = []
+        for position in team_positions:
+            try:
+                opened_ms = int(position.get("open_time") or 0)
+            except (TypeError, ValueError):
+                opened_ms = 0
+            if opened_ms > 0 and opened_ms < started_ms:
+                carried.append(position)
+        if not carried:
+            return
+        ctx.log(
+            "TEAM STARTUP: %d team position(s) carried across restart",
+            len(carried),
+        )
+        for position in carried:
+            pid = str(position.get("position_id") or "")
+            if not pid:
+                continue
+            try:
+                ctx.close_position(pid)
+                ctx.log(
+                    "TEAM STARTUP: closed carried %s (%s)",
+                    pid,
+                    position.get("strategy_id", ""),
+                )
+            except Exception as exc:  # pragma: no cover - defensive
+                ctx.log("TEAM STARTUP close failed for %s: %s", pid, exc)
 
     # ------------------------------------------------------------------
     # Approval chain
@@ -438,7 +571,10 @@ class TeamLeader(StrategyBase):
                 self._reject(member, ctx, f"event_blackout:{window.name}")
                 return
 
-        problem = intent.geometry_error()
+        # Entry-price basis: the leader prices risk, notional and the SL/TP
+        # bracket from the closed bar's close (the same `price` used below).
+        price = float(bar.close)
+        problem = intent.geometry_error(entry_price=price)
         if problem:
             self._reject(member, ctx, f"geometry:{problem}")
             return
@@ -458,7 +594,6 @@ class TeamLeader(StrategyBase):
                 self._reject(member, ctx, f"lot_step:{intent.quantity}")
                 return
 
-        price = float(bar.close)
         quanto = float(self.config.contract_volume.get(intent.symbol, 1.0))
         notional = quantity * quanto * price
         risk = quantity * quanto * abs(price - intent.sl_price)
@@ -471,10 +606,44 @@ class TeamLeader(StrategyBase):
             )
             return
 
+        # Pre-trade daily-loss headroom (2026-12-24 finding): the daily brake
+        # in _refresh_risk is only evaluated AFTER a loss is booked, so a new
+        # trade taken while the day is already in loss could push the team
+        # past daily_loss_usdt before the next refresh. Use the same
+        # estimated risk as risk_per_trade and reject when taking it would
+        # breach the brake: daily_pnl - risk <= -daily_loss_usdt.
+        #
+        # The check is unconditional (including a flat day): a single trade
+        # whose estimated risk alone exceeds the whole daily loss budget must
+        # not be placed. Research configs carry huge brakes, so replays are
+        # unaffected.
+        pnl_now_ms = bar_ms if bar_ms > 0 else self._now_ms()
+        daily_pnl = self._current_daily_pnl(ctx, pnl_now_ms)
+        daily_limit = float(self.config.daily_loss_usdt)
+        if daily_pnl - risk <= -daily_limit + DAILY_HEADROOM_EPS:
+            self._reject(
+                member,
+                ctx,
+                f"daily_loss_headroom:daily_pnl={daily_pnl:.2f} "
+                f"risk={risk:.2f} limit={daily_limit:.2f}",
+            )
+            return
+
         # Wall clock for the pending markers and their expiry; the bar's
         # close_time can be minutes old after a reconnect and would expire a
         # fresh marker immediately.
         now_ms = self._now_ms()
+
+        # Per-member protections (daily realized cap, consecutive-loss
+        # breaker, exit cooldown). _observe_member_outcomes folds any newly
+        # closed trips into the protection state before the checks below.
+        member_problem = self._member_protection_problem(
+            member, cfg, ctx, now_ms
+        )
+        if member_problem:
+            self._reject(member, ctx, member_problem)
+            return
+
         positions = list(ctx.positions())
         by_member = self._group_positions(positions)
         member_open = len(by_member.get(member, [])) + self._pending_open_count(
@@ -486,6 +655,12 @@ class TeamLeader(StrategyBase):
         team_open = len(positions) + self._pending_open_count(now_ms)
         if team_open >= self.config.max_open_positions:
             self._reject(member, ctx, "team_max_positions")
+            return
+        portfolio_problem = self._portfolio_cap_problem(
+            intent, cfg, positions, now_ms
+        )
+        if portfolio_problem:
+            self._reject(member, ctx, portfolio_problem)
             return
 
         if not self._budget.can_reserve(member, notional):
@@ -512,6 +687,12 @@ class TeamLeader(StrategyBase):
 
         self._seq += 1
         client_order_id = f"{self.name}:{member}:{self._seq:06d}"
+        # Persist the sequence BEFORE submitting the order (write-ahead): if
+        # the process dies right after the engine accepted this id, the
+        # restarted leader must not reuse it inside the engine's 600 s
+        # client_order_id idempotency window. No-op without a state file, so
+        # research replays keep restarting from 000001 deterministically.
+        self._save_risk_state()
 
         order_kwargs: dict[str, Any] = {
             # CFD has no order book: every entry is a market order. The
@@ -567,10 +748,43 @@ class TeamLeader(StrategyBase):
             client_order_id,
             intent.reason,
         )
+        # Tell the member only after the order is accepted and booked; a
+        # member's daily quota must not be charged for rejected intents.
+        self._notify_entry_result(member, accepted=True)
 
     def _reject(self, member: str, ctx: Any, reason: str) -> None:
         self._budget.note_rejection(member, reason)
         ctx.log("REJECT %s %s: %s", self.name, member, reason)
+        self._notify_entry_result(member, accepted=False, reason=reason)
+
+    def _notify_entry_result(
+        self, member: str, *, accepted: bool, reason: str = ""
+    ) -> None:
+        """Notify a member whether the leader accepted its intent.
+
+        A member hook is advisory: it must never abort the approval path or
+        hide the original rejection. Partial test construction may leave
+        ``_members`` empty or hold stub members without the hook, so both
+        lookups are defensive.
+        """
+        target = getattr(self, "_members", {}).get(member)
+        if target is None:
+            return
+        hook_name = "on_entry_accepted" if accepted else "on_entry_rejected"
+        hook = getattr(target, hook_name, None)
+        if not callable(hook):
+            return
+        try:
+            if accepted:
+                hook()
+            else:
+                hook(reason)
+        except Exception:  # pragma: no cover - member isolation
+            log.exception(
+                "member %s %s hook failed",
+                member,
+                "accepted" if accepted else "rejected",
+            )
 
     def _pending_open_count(
         self, now_ms: int, member: str | None = None
@@ -754,6 +968,369 @@ class TeamLeader(StrategyBase):
                 grouped.setdefault(member, []).append(position)
         return grouped
 
+    # ------------------------------------------------------------------
+    # Per-member protections and portfolio caps
+    # ------------------------------------------------------------------
+
+    def _ensure_member_state_attrs(self) -> None:
+        """Initialise optional protection state on partial test objects.
+
+        Existing unit tests build TeamLeader with ``object.__new__`` and set
+        only the attributes the older approval path touched. Defaults here
+        keep those objects working without weakening any configured check.
+        """
+        if not hasattr(self, "_member_daily_day"):
+            self._member_daily_day = -1
+        if not hasattr(self, "_member_daily_realized"):
+            self._member_daily_realized = {}
+        if not hasattr(self, "_member_consecutive_losses"):
+            self._member_consecutive_losses = {}
+        if not hasattr(self, "_member_last_exit_ms"):
+            self._member_last_exit_ms = {}
+        if not hasattr(self, "_member_trip_counts"):
+            self._member_trip_counts = {}
+        if not hasattr(self, "_member_trip_counts_restored"):
+            self._member_trip_counts_restored = False
+        if not hasattr(self, "_member_state_restored"):
+            self._member_state_restored = False
+        if not hasattr(self, "_member_outcomes_baselined"):
+            self._member_outcomes_baselined = False
+        if not hasattr(self, "_applied_trip_counts"):
+            self._applied_trip_counts = Counter()
+        if not hasattr(self, "_member_seen_positions"):
+            self._member_seen_positions = {}
+        if not hasattr(self, "_member_positions_initialized"):
+            self._member_positions_initialized = False
+
+    def _member_protections_configured(self) -> bool:
+        """True when any member enables a per-member protection.
+
+        The ledger outcome scan is skipped entirely otherwise, so configs
+        without these opt-in fields (all research configs, the live paper
+        config until an operator opts in) pay no extra I/O or CPU.
+        """
+        return any(
+            cfg.max_daily_loss_usdt is not None
+            or cfg.max_consecutive_losses is not None
+            or cfg.exit_cooldown_sec > 0
+            for cfg in getattr(self, "_configs", {}).values()
+        )
+
+    def _ensure_member_day(self, now_ms: int) -> None:
+        """Reset the per-member realized map when the UTC day rolls over."""
+        self._ensure_member_state_attrs()
+        day = int(now_ms) // 86_400_000
+        if self._member_daily_day == day:
+            return
+        self._member_daily_day = day
+        self._member_daily_realized = {}
+        self._save_risk_state()
+
+    @staticmethod
+    def _trip_key(trip: Any) -> tuple[Any, ...]:
+        """Stable fingerprint for one ledger round trip.
+
+        Fake ledgers in unit tests expose only a subset of RoundTrip fields,
+        so missing attributes fall back to None. Identical fingerprints are
+        counted with multiplicity by the caller, which keeps two genuinely
+        identical test trips as two separate outcomes.
+        """
+        try:
+            net = round(float(getattr(trip, "net_pnl", 0.0) or 0.0), 8)
+        except (TypeError, ValueError):
+            net = 0.0
+        return (
+            str(getattr(trip, "strategy_id", "")),
+            getattr(trip, "opened_at_ns", None),
+            getattr(trip, "closed_at_ns", None),
+            str(getattr(trip, "exit_order_id", "") or ""),
+            net,
+        )
+
+    def _observe_member_outcomes(self, ctx: Any, now_ms: int) -> None:
+        """Fold newly closed team trades into the per-member state.
+
+        Closed outcomes come from the ledger's non-repaired round trips (the
+        same view the team brakes use). Steps:
+        1. Skip the whole scan when no member has a protection configured.
+        2. Roll the per-member UTC day so realized losses reset daily.
+        3. Walk the team trips oldest-first, counting fingerprints seen in
+           THIS call; occurrences already folded in a prior call (or restored
+           from the state file) are skipped.
+        4. When the leader was restored from a state file, the first
+           observation treats trips at/before the persisted last-exit
+           watermark as already accounted for, so rebuilding a leader from
+           the same ledger does not double-count historical losses.
+        5. Update realized PnL for today, the consecutive-loss streak (a
+           strictly positive outcome resets it; breakeven leaves it
+           unchanged) and the last exit timestamp.
+        6. Also treat a team position disappearing from the snapshot as an
+           observed exit for the cooldown (covers venue exits whose ledger
+           fill poll lags or drops the trip), then persist once.
+        """
+        if not self._member_protections_configured():
+            return
+        self._ensure_member_state_attrs()
+        self._ensure_member_day(now_ms)
+        prefix = f"{self.name}:"
+        configs = getattr(self, "_configs", {})
+        day_start_ms = int(now_ms) - (int(now_ms) % 86_400_000)
+        changed = self._observe_member_trips(
+            ctx, now_ms, prefix, configs, day_start_ms
+        )
+        if self._observe_member_position_exits(ctx, now_ms):
+            changed = True
+        if changed:
+            self._save_risk_state()
+
+    def _observe_member_trips(
+        self,
+        ctx: Any,
+        now_ms: int,
+        prefix: str,
+        configs: dict[str, MemberConfig],
+        day_start_ms: int,
+    ) -> bool:
+        """Fold newly closed ledger trips into the per-member state.
+
+        Reads the same non-repaired round-trip view as the team brakes.
+        Returns True when at least one new outcome was applied.
+        """
+        try:
+            trips = ctx.ledger.round_trips(include_repaired=False)
+        except Exception:  # noqa: BLE001 - keep persisted state on ledger failure
+            return False
+        first_after_restore = (
+            self._member_state_restored and not self._member_outcomes_baselined
+        )
+        occurrences: Counter[tuple[Any, ...]] = Counter()
+        member_totals: Counter[str] = Counter()
+        old_candidates: Counter[str] = Counter()
+        changed = False
+        for trip in trips or []:
+            strategy_id = str(getattr(trip, "strategy_id", ""))
+            if strategy_id != self.name and not strategy_id.startswith(prefix):
+                continue
+            member = self._member_of(strategy_id)
+            if not member or member not in configs:
+                continue
+            member_totals[member] += 1
+            key = self._trip_key(trip)
+            occurrences[key] += 1
+            occurrence = occurrences[key]
+            if occurrence <= self._applied_trip_counts[key]:
+                continue  # this occurrence was folded into state already
+            self._applied_trip_counts[key] = occurrence
+            closed_ns = getattr(trip, "closed_at_ns", None)
+            closed_ms = (
+                int(closed_ns) // 1_000_000 if closed_ns is not None else None
+            )
+            if first_after_restore:
+                watermark = self._member_last_exit_ms.get(member)
+                candidate_old = closed_ms is None or (
+                    watermark is not None and closed_ms <= watermark
+                )
+                if candidate_old:
+                    old_candidates[member] += 1
+                    if self._member_trip_counts_restored:
+                        # Skip only as many candidate-old occurrences as the
+                        # restored snapshot counted; extra occurrences are
+                        # new trips sharing the same timestamp.
+                        if old_candidates[member] <= self._member_trip_counts.get(
+                            member, 0
+                        ):
+                            continue
+                    else:
+                        # Legacy member snapshot without trip counts: keep
+                        # the original watermark rule and skip all old ones.
+                        continue
+            net_pnl = float(getattr(trip, "net_pnl", 0.0) or 0.0)
+            if closed_ms is not None and closed_ms >= day_start_ms:
+                self._member_daily_realized[member] = (
+                    self._member_daily_realized.get(member, 0.0) + net_pnl
+                )
+            if net_pnl < 0.0:
+                self._member_consecutive_losses[member] = (
+                    self._member_consecutive_losses.get(member, 0) + 1
+                )
+            elif net_pnl > 0.0:
+                self._member_consecutive_losses[member] = 0
+            if closed_ms is not None:
+                prior = self._member_last_exit_ms.get(member)
+                if prior is None or closed_ms > prior:
+                    self._member_last_exit_ms[member] = closed_ms
+            changed = True
+        for member, total in member_totals.items():
+            if self._member_trip_counts.get(member, 0) != int(total):
+                self._member_trip_counts[member] = int(total)
+                changed = True
+        self._member_outcomes_baselined = True
+        return changed
+
+    def _observe_member_position_exits(self, ctx: Any, now_ms: int) -> bool:
+        """Start the exit cooldown when a team position disappears.
+
+        A venue SL/TP exit can vanish from the position snapshot before the
+        ledger's fill poll produces its round trip (the 2026-12-11 orphan
+        case). Treating the disappearance itself as an observed exit keeps
+        the cooldown active; a ledger trip processed in the same pass still
+        provides the exact close timestamp (the later of the two wins).
+        """
+        try:
+            positions = list(ctx.positions())
+        except Exception:  # noqa: BLE001 - snapshot failure must not break risk
+            return False
+        current: dict[str, set[str]] = {}
+        for position in positions:
+            member = self._member_of(str(position.get("strategy_id") or ""))
+            position_id = str(position.get("position_id") or "")
+            if member and position_id:
+                current.setdefault(member, set()).add(position_id)
+        if not self._member_positions_initialized:
+            self._member_seen_positions = current
+            self._member_positions_initialized = True
+            return False
+        changed = False
+        for member, seen_ids in self._member_seen_positions.items():
+            gone = seen_ids - current.get(member, set())
+            if not gone:
+                continue
+            prior = self._member_last_exit_ms.get(member)
+            if prior is None or int(now_ms) > prior:
+                self._member_last_exit_ms[member] = int(now_ms)
+                changed = True
+        self._member_seen_positions = current
+        return changed
+
+    def _member_protection_problem(
+        self, member: str, cfg: MemberConfig, ctx: Any, now_ms: int
+    ) -> str | None:
+        """Return the first per-member protection rejection, or None."""
+        self._ensure_member_state_attrs()
+        self._observe_member_outcomes(ctx, now_ms)
+        if cfg.max_daily_loss_usdt is not None:
+            realized = self._member_daily_realized.get(member, 0.0)
+            if realized <= -cfg.max_daily_loss_usdt + DAILY_HEADROOM_EPS:
+                return (
+                    f"member_daily_loss:realized={realized:.2f} "
+                    f"limit={cfg.max_daily_loss_usdt:.2f}"
+                )
+        if cfg.max_consecutive_losses is not None:
+            streak = self._member_consecutive_losses.get(member, 0)
+            if streak >= cfg.max_consecutive_losses:
+                return (
+                    f"member_consecutive_losses:{streak}"
+                    f">={cfg.max_consecutive_losses}"
+                )
+        if cfg.exit_cooldown_sec > 0:
+            last_exit = self._member_last_exit_ms.get(member)
+            if last_exit is not None:
+                cooldown_ms = int(cfg.exit_cooldown_sec) * 1000
+                elapsed_ms = now_ms - last_exit
+                if elapsed_ms < cooldown_ms:
+                    return (
+                        f"member_exit_cooldown:elapsed={elapsed_ms}ms"
+                        f"<{cooldown_ms}ms"
+                    )
+        return None
+
+    def _portfolio_cap_problem(
+        self,
+        intent: Intent,
+        cfg: MemberConfig,
+        positions: list[dict[str, Any]],
+        now_ms: int,
+    ) -> str | None:
+        """Enforce family and same-direction position caps for one entry.
+
+        Counts both visible positions and same-bar pending entries (the
+        reservation markers) so two members entering on the same bar cannot
+        exceed a cap before the next position snapshot arrives. The family
+        cap maps positions to members through MemberConfig.family; the
+        same-direction cap measures the whole snapshot for the intent's
+        symbol and checks the side against the intent's direction.
+        """
+        # Expire stale pending markers before counting them.
+        self._pending_open_count(now_ms)
+        max_family = getattr(self.config, "max_positions_per_family", None)
+        if max_family is not None and cfg.family:
+            # Map every configured member (enabled or not) to the family so a
+            # position held by a temporarily disabled member still counts.
+            family_members = {
+                member_cfg.name
+                for member_cfg in getattr(self.config, "members", [])
+                if member_cfg.family == cfg.family
+            }
+            family_members.update(
+                name
+                for name, member_cfg in getattr(self, "_configs", {}).items()
+                if member_cfg.family == cfg.family
+            )
+            family_count = 0
+            for position in positions:
+                owner = self._member_of(
+                    str(position.get("strategy_id") or "")
+                )
+                if owner in family_members:
+                    family_count += 1
+            for client_order_id in self._pending_opens:
+                if self._member_of(client_order_id) in family_members:
+                    family_count += 1
+            if family_count >= max_family:
+                return (
+                    f"family_max_positions:{cfg.family}:"
+                    f"{family_count}>={max_family}"
+                )
+        max_same = getattr(self.config, "max_same_direction_positions", None)
+        if max_same is not None:
+            # Directional concentration is measured over the whole position
+            # snapshot for the symbol (team, manual and foreign rows all add
+            # to the account's one-way exposure).
+            same_count = 0
+            for position in positions:
+                if str(position.get("symbol") or "") != intent.symbol:
+                    continue
+                side = str(position.get("side") or "").lower()
+                if side not in ("buy", "sell"):
+                    continue
+                if (side == "buy") == intent.is_buy:
+                    same_count += 1
+            for _created, _notional, is_buy, symbol in (
+                self._pending_opens.values()
+            ):
+                if symbol == intent.symbol and is_buy == intent.is_buy:
+                    same_count += 1
+            if same_count >= max_same:
+                return (
+                    f"same_direction_max_positions:{intent.symbol}:"
+                    f"{same_count}>={max_same}"
+                )
+        return None
+
+    def _current_daily_pnl(self, ctx: Any, now_ms: int | None = None) -> float:
+        """Today's team PnL (realized since UTC midnight + unrealized).
+
+        Mirrors the view _refresh_risk uses for the daily brake, including
+        the venue-equity override when a same-day equity baseline exists.
+        Computed on demand so direct approval calls (tests, or a host that
+        submits an intent before the next risk refresh) see current values.
+        """
+        now_ms = self._now_ms() if now_ms is None else int(now_ms)
+        daily_pnl = self._collect_pnl(ctx, now_ms)
+        day = now_ms // 86_400_000
+        start = getattr(self, "_daily_start_equity", None)
+        if start is not None and getattr(self, "_daily_equity_day", -1) == day:
+            equity_getter = getattr(ctx, "account_equity", None)
+            equity = None
+            if callable(equity_getter):
+                try:
+                    equity = equity_getter()
+                except Exception:  # noqa: BLE001 - the ledger view remains
+                    equity = None
+            if equity is not None:
+                daily_pnl = min(daily_pnl, equity - start)
+        return daily_pnl
+
     def _reconcile(
         self, positions: list[dict[str, Any]], ctx: Any, now_ms: int
     ) -> None:
@@ -803,7 +1380,9 @@ class TeamLeader(StrategyBase):
         try:
             trips = ctx.ledger.round_trips(include_repaired=False)
         except Exception:  # ledger unavailable must not read as "no loss"
-            ctx.log("team pnl: ledger unavailable", exc_info=True)
+            # Keep the logger call minimal: lightweight test/host contexts may
+            # only accept positional message arguments.
+            ctx.log("team pnl: ledger unavailable")
             trips = []
         for trip in trips:
             strategy_id = str(getattr(trip, "strategy_id", ""))
@@ -859,8 +1438,12 @@ class TeamLeader(StrategyBase):
     def _refresh_risk(self, ctx: Any, now_ms: int | None = None) -> None:
         now_ms = self._now_ms() if now_ms is None else int(now_ms)
         day = now_ms // 86_400_000
+        # Fold newly closed trips into the per-member protection state before
+        # any brake evaluation (no-op unless a member opts into protections).
+        self._observe_member_outcomes(ctx, now_ms)
         daily_pnl = self._collect_pnl(ctx, now_ms)
-        total_pnl = self._collect_total_pnl(ctx)
+        ledger_total = self._collect_total_pnl(ctx)
+        total_pnl = ledger_total
         # Venue truth: the ledger only books round trips it could pair; a
         # venue SL/TP exit whose fill the poll missed becomes an orphan and
         # never reaches the brake (2026-12-11: ledger +18.75 vs account
@@ -879,15 +1462,33 @@ class TeamLeader(StrategyBase):
                 self._daily_start_equity = equity
                 self._daily_equity_day = day
                 self._save_risk_state()
+            seeded_baseline = False
             if self._initial_equity is None:
+                # First equity observation: adopt the current ledger total as
+                # the drawdown baseline too. Measuring the new equity view
+                # against the prior book's cumulative PnL would manufacture an
+                # instant drawdown on the first pass (e.g. a restart after a
+                # -20 USD session with a 20 USD brake).
                 self._initial_equity = equity
-                # The persisted ledger peak belongs to a different book;
-                # carrying it into the equity view would manufacture a
-                # drawdown on the first pass.
+                self._ledger_offset = ledger_total
                 self._peak_pnl = 0.0
-                self._save_risk_state()
+                seeded_baseline = True
             daily_pnl = min(daily_pnl, equity - self._daily_start_equity)
-            total_pnl = min(total_pnl, equity - self._initial_equity)
+            total_pnl = min(
+                ledger_total - self._ledger_offset,
+                equity - self._initial_equity,
+            )
+            if seeded_baseline:
+                # Both views are zero at the baseline; start the high-water
+                # mark there instead of 0.0 (which would keep a prior loss).
+                self._peak_pnl = total_pnl
+                self._save_risk_state()
+        elif self._initial_equity is not None:
+            # Equity feed unavailable this tick: keep the ledger view relative
+            # to the same baseline so a transient failure cannot manufacture
+            # a drawdown from the prior book.
+            total_pnl = ledger_total - self._ledger_offset
+        self._daily_pnl = daily_pnl
         if total_pnl > self._peak_pnl:
             self._peak_pnl = total_pnl
             self._save_risk_state()
@@ -945,42 +1546,212 @@ class TeamLeader(StrategyBase):
             return
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            if not isinstance(data, dict):
+                raise ValueError("risk state must be a JSON object")
+            paused = bool(data.get("paused", False))
+            pause_reason = str(data.get("pause_reason", ""))
+            pause_day = int(data.get("pause_day", -1))
+            kill_done = bool(data.get("kill_done", False))
+            peak_pnl = float(data.get("peak_pnl", 0.0))
+            ledger_offset = float(data.get("ledger_offset_usdt", 0.0))
+            initial = data.get("initial_equity_usdt")
+            initial_equity = float(initial) if initial is not None else None
+            daily = data.get("daily_start_equity_usdt")
+            daily_start_equity = float(daily) if daily is not None else None
+            daily_equity_day = int(data.get("daily_equity_day", -1))
+            # New optional fields: old state files lack them and load with
+            # defaults (sequence 0, empty per-member state) so upgrades are
+            # backward compatible. Malformed optional fields must NOT discard
+            # the legacy brake fields loaded above: log and use defaults for
+            # the optional block, then still restore paused/kill/peak.
+            order_seq = 0
+            member_daily_day = -1
+            member_daily_realized: dict[str, float] = {}
+            member_consecutive_losses: dict[str, int] = {}
+            member_last_exit_ms: dict[str, int] = {}
+            member_trip_counts: dict[str, int] = {}
+            member_state_present = False
+            try:
+                raw_seq = data.get("order_seq", 0)
+                if raw_seq is None:
+                    raw_seq = 0
+                if isinstance(raw_seq, bool):
+                    raise ValueError("order_seq must be an integer")
+                order_seq = int(raw_seq)
+                if order_seq < 0:
+                    raise ValueError("order_seq must be >= 0")
+                raw_member_day = data.get("member_daily_day", -1)
+                member_daily_day = (
+                    -1 if raw_member_day is None else int(raw_member_day)
+                )
+                raw_realized = data.get("member_daily_realized")
+                raw_streaks = data.get("member_consecutive_losses")
+                raw_exits = data.get("member_last_exit_ms")
+                if raw_realized is None:
+                    raw_realized = {}
+                if raw_streaks is None:
+                    raw_streaks = {}
+                if raw_exits is None:
+                    raw_exits = {}
+                for field_name, mapping in (
+                    ("member_daily_realized", raw_realized),
+                    ("member_consecutive_losses", raw_streaks),
+                    ("member_last_exit_ms", raw_exits),
+                ):
+                    if not isinstance(mapping, dict):
+                        raise ValueError(
+                            f"{field_name} must be a JSON object"
+                        )
+                    for member_name, value in mapping.items():
+                        if isinstance(value, bool) or value is None:
+                            raise ValueError(
+                                f"{field_name}[{member_name!r}] must be numeric"
+                            )
+                member_daily_realized = {
+                    str(name): float(value)
+                    for name, value in raw_realized.items()
+                }
+                if not all(
+                    math.isfinite(value)
+                    for value in member_daily_realized.values()
+                ):
+                    raise ValueError(
+                        "member_daily_realized values must be finite"
+                    )
+                member_consecutive_losses = {
+                    str(name): int(value)
+                    for name, value in raw_streaks.items()
+                }
+                if any(
+                    value < 0
+                    for value in member_consecutive_losses.values()
+                ):
+                    raise ValueError(
+                        "member_consecutive_losses values must be >= 0"
+                    )
+                member_last_exit_ms = {
+                    str(name): int(value)
+                    for name, value in raw_exits.items()
+                }
+                raw_trip_counts = data.get("member_trip_counts")
+                if raw_trip_counts is None:
+                    raw_trip_counts = {}
+                if not isinstance(raw_trip_counts, dict):
+                    raise ValueError(
+                        "member_trip_counts must be a JSON object"
+                    )
+                for member_name, value in raw_trip_counts.items():
+                    if isinstance(value, bool) or value is None:
+                        raise ValueError(
+                            f"member_trip_counts[{member_name!r}] must be "
+                            "numeric"
+                        )
+                member_trip_counts = {
+                    str(name): int(value)
+                    for name, value in raw_trip_counts.items()
+                }
+                if any(value < 0 for value in member_trip_counts.values()):
+                    raise ValueError(
+                        "member_trip_counts values must be >= 0"
+                    )
+                member_state_present = any(
+                    key in data for key in _MEMBER_STATE_KEYS
+                )
+            except (TypeError, ValueError) as exc:
+                log.warning(
+                    "team risk state optional fields unreadable (%s): %s; "
+                    "using defaults for order_seq/member state (brakes "
+                    "restored)",
+                    path,
+                    exc,
+                )
+                order_seq = 0
+                member_daily_day = -1
+                member_daily_realized = {}
+                member_consecutive_losses = {}
+                member_last_exit_ms = {}
+                member_trip_counts = {}
+                member_state_present = False
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            # Operator-edited file: fail open on bad types instead of
+            # aborting embedded startup, but never apply a half-restored set.
             log.warning("team risk state unreadable (%s): %s", path, exc)
             return
-        self._paused = bool(data.get("paused", False))
-        self._pause_reason = str(data.get("pause_reason", ""))
-        self._pause_day = int(data.get("pause_day", -1))
-        self._kill_done = bool(data.get("kill_done", False))
-        self._peak_pnl = float(data.get("peak_pnl", 0.0))
-        initial = data.get("initial_equity_usdt")
-        self._initial_equity = float(initial) if initial is not None else None
-        daily = data.get("daily_start_equity_usdt")
-        self._daily_start_equity = float(daily) if daily is not None else None
-        self._daily_equity_day = int(data.get("daily_equity_day", -1))
+        self._ensure_member_state_attrs()
+        self._paused = paused
+        self._pause_reason = pause_reason
+        self._pause_day = pause_day
+        self._kill_done = kill_done
+        self._peak_pnl = peak_pnl
+        self._ledger_offset = ledger_offset
+        self._initial_equity = initial_equity
+        self._daily_start_equity = daily_start_equity
+        self._daily_equity_day = daily_equity_day
+        # Never move the sequence backwards if this instance already placed
+        # orders before the load; a restarted process starts at the file.
+        self._seq = max(int(getattr(self, "_seq", 0) or 0), order_seq)
+        self._member_daily_day = member_daily_day
+        self._member_daily_realized = member_daily_realized
+        self._member_consecutive_losses = member_consecutive_losses
+        self._member_last_exit_ms = member_last_exit_ms
+        self._member_trip_counts = member_trip_counts
+        self._member_trip_counts_restored = "member_trip_counts" in data
+        self._member_state_restored = member_state_present
+        self._member_outcomes_baselined = False
+        self._applied_trip_counts = Counter()
         log.info(
             "team risk state restored: paused=%s kill=%s peak=%.2f "
-            "equity_base=%s",
+            "equity_base=%s ledger_offset=%.2f order_seq=%d",
             self._paused,
             self._kill_done,
             self._peak_pnl,
             self._initial_equity,
+            self._ledger_offset,
+            self._seq,
         )
 
     def _save_risk_state(self) -> None:
         """Atomically persist the brake state (no-op when unconfigured)."""
-        path = self._risk_state_path
+        path = getattr(self, "_risk_state_path", None)
         if path is None:
             return
+        self._ensure_member_state_attrs()
         payload = {
             "paused": self._paused,
             "pause_reason": self._pause_reason,
             "pause_day": self._pause_day,
             "kill_done": self._kill_done,
             "peak_pnl": self._peak_pnl,
+            "ledger_offset_usdt": self._ledger_offset,
             "initial_equity_usdt": self._initial_equity,
             "daily_start_equity_usdt": self._daily_start_equity,
             "daily_equity_day": self._daily_equity_day,
+            # Persisted so a restarted leader never reuses a client_order_id
+            # inside the engine's 600 s idempotency window (research mode has
+            # no state path and keeps its deterministic 0-based in-memory
+            # sequence).
+            "order_seq": int(getattr(self, "_seq", 0) or 0),
+            "member_daily_day": int(self._member_daily_day),
+            "member_daily_realized": {
+                str(name): float(value)
+                for name, value in sorted(
+                    self._member_daily_realized.items()
+                )
+            },
+            "member_consecutive_losses": {
+                str(name): int(value)
+                for name, value in sorted(
+                    self._member_consecutive_losses.items()
+                )
+            },
+            "member_last_exit_ms": {
+                str(name): int(value)
+                for name, value in sorted(self._member_last_exit_ms.items())
+            },
+            "member_trip_counts": {
+                str(name): int(value)
+                for name, value in sorted(self._member_trip_counts.items())
+            },
         }
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -207,6 +207,12 @@ void TestSecretStore::configMainnet()
     // USD-stop mirror open).
     QVERIFY(rooted.contains(
         QStringLiteral("maxAggregateStopRiskFraction = 0.12")));
+
+    // P0 risk/cost alignment (2026-12-23): the generated [sim_account] must
+    // carry the XAU CFD spread slippage and the 40% cross-margin stop-out.
+    QVERIFY(rooted.contains(QStringLiteral("slippage_bps = 0.12")));
+    QVERIFY(rooted.contains(QStringLiteral("cfd_stop_out_level = 0.4")));
+    QVERIFY(rooted.contains(QStringLiteral("stop_out_enabled = true")));
 }
 
 void TestSecretStore::configEmitsFollowAccounts()
@@ -352,6 +358,7 @@ void TestSecretStore::paperConfigIsCredentialFree()
         QStringLiteral("/repo/data/trades-paper.db")));
     QVERIFY(config.contains(QStringLiteral("symbols = [\"XAUUSD\"]")));
     QVERIFY(config.contains(QStringLiteral("active_market = \"cfd\"")));
+    QVERIFY(config.contains(QStringLiteral("cfd_stop_out_level = 0.4")));
     QVERIFY(!config.contains(QStringLiteral("[gt]")));
     QVERIFY(!config.contains(QStringLiteral("[sim_account]")));
 }

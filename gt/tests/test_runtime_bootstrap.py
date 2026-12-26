@@ -109,6 +109,25 @@ class RuntimeBootstrapTests(unittest.TestCase):
                 },
             }
 
+            # A latched pause persisted by the previous process must be
+            # restored on startup: gt_runtime passes the host's absolute
+            # risk_state_path into TeamLeader's constructor.
+            (tmp / "team-risk.json").write_text(
+                json.dumps(
+                    {
+                        "paused": True,
+                        "pause_reason": "max_drawdown:40.14",
+                        "pause_day": -1,
+                        "kill_done": False,
+                        "peak_pnl": 0.0,
+                        "initial_equity_usdt": None,
+                        "daily_start_equity_usdt": None,
+                        "daily_equity_day": -1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
             import gt_runtime
 
             started = time.monotonic()
@@ -151,7 +170,101 @@ class RuntimeBootstrapTests(unittest.TestCase):
             self.assertIn("net_pnl", ledger["summary"])
             self.assertIn("win_rate", ledger["summary"])
 
+            # The seeded state file was actually loaded, not silently skipped
+            # because of the CWD-relative config path.
+            gt_log = (tmp / "logs/gt.log").read_text(encoding="utf-8")
+            self.assertIn(
+                "team risk state restored: paused=True", gt_log
+            )
+
         sys.modules.pop("_ptbridge", None)
+
+
+class TeamRiskStateLoadTests(unittest.TestCase):
+    def test_absolute_risk_state_path_is_loaded_by_the_constructor(self) -> None:
+        from app.team.leader import TeamLeader
+
+        with tempfile.TemporaryDirectory(prefix="pulse_gt_risk_") as temp:
+            tmp = Path(temp)
+            state = tmp / "team-risk.json"
+            state.write_text(
+                json.dumps(
+                    {
+                        "paused": True,
+                        "pause_reason": "max_drawdown:40.14",
+                        "pause_day": -1,
+                        "kill_done": False,
+                        "peak_pnl": 12.5,
+                        "initial_equity_usdt": 99.0,
+                        "daily_start_equity_usdt": 99.0,
+                        "daily_equity_day": 20809,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            leader = TeamLeader(
+                ROOT / "config/team.paper.json", risk_state_path=state
+            )
+
+        self.assertTrue(leader._paused)
+        self.assertEqual("max_drawdown:40.14", leader._pause_reason)
+        self.assertEqual(12.5, leader._peak_pnl)
+        self.assertEqual(99.0, leader._initial_equity)
+        self.assertEqual(state, leader._risk_state_path)
+
+    def test_relative_config_risk_state_resolves_against_config_root(
+        self,
+    ) -> None:
+        from app.team.leader import TeamLeader
+
+        payload = json.loads(
+            (ROOT / "config/team.paper.json").read_text(encoding="utf-8")
+        )
+        with tempfile.TemporaryDirectory(prefix="pulse_gt_risk_rel_") as temp:
+            root = Path(temp)
+            (root / "config").mkdir()
+            (root / "data").mkdir()
+            payload["team"]["risk_state_file"] = "data/team-risk-state.json"
+            cfg = root / "config" / "team.json"
+            cfg.write_text(json.dumps(payload), encoding="utf-8")
+            state = root / "data" / "team-risk-state.json"
+            state.write_text(
+                json.dumps(
+                    {
+                        "paused": True,
+                        "pause_reason": "max_drawdown:40.14",
+                        "pause_day": -1,
+                        "kill_done": False,
+                        "peak_pnl": 0.0,
+                        "initial_equity_usdt": None,
+                        "daily_start_equity_usdt": None,
+                        "daily_equity_day": -1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            leader = TeamLeader(cfg)
+
+        self.assertTrue(leader._paused)
+        self.assertEqual("max_drawdown:40.14", leader._pause_reason)
+        self.assertEqual(state, leader._risk_state_path)
+
+    def test_malformed_state_file_keeps_defaults(self) -> None:
+        from app.team.leader import TeamLeader
+
+        with tempfile.TemporaryDirectory(prefix="pulse_gt_risk_bad_") as temp:
+            tmp = Path(temp)
+            state = tmp / "team-risk.json"
+            state.write_text("[]", encoding="utf-8")
+            with self.assertLogs("gt.runner", level="WARNING"):
+                leader = TeamLeader(
+                    ROOT / "config/team.paper.json", risk_state_path=state
+                )
+
+        self.assertFalse(leader._paused)
+        self.assertEqual("", leader._pause_reason)
 
 
 class ScopedStateFileTests(unittest.TestCase):

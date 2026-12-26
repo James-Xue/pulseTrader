@@ -167,8 +167,12 @@ int curlAbortCallback(void *clientp, curl_off_t /*dltotal*/, curl_off_t /*dlnow*
 // GateRestClient implementation
 // ---------------------------------------------------------------------------
 
-GateRestClient::GateRestClient(const ExchangeConfig &config, MarketType market_type)
-    : m_config(config), m_marketType(market_type)
+GateRestClient::GateRestClient(const ExchangeConfig &config,
+                               MarketType market_type,
+                               bool http2_prior_knowledge)
+    : m_config(config)
+    , m_marketType(market_type)
+    , m_http2PriorKnowledge(http2_prior_knowledge)
 {
     ensureCurlInit();
 }
@@ -185,6 +189,7 @@ GateRestClient::~GateRestClient()
 GateRestClient::GateRestClient(GateRestClient &&other) noexcept
     : m_config(std::move(other.m_config))
     , m_marketType(other.m_marketType)
+    , m_http2PriorKnowledge(other.m_http2PriorKnowledge)
     , m_abortRequested(other.m_abortRequested.load(std::memory_order_acquire))
 {
     std::lock_guard<std::mutex> lock(other.m_curlMutex);
@@ -206,6 +211,7 @@ GateRestClient &GateRestClient::operator=(GateRestClient &&other) noexcept
         other.m_curl = nullptr;
         m_config = std::move(other.m_config);
         m_marketType = other.m_marketType;
+        m_http2PriorKnowledge = other.m_http2PriorKnowledge;
         m_abortRequested.store(other.m_abortRequested.load(std::memory_order_acquire),
                                std::memory_order_release);
     }
@@ -232,7 +238,9 @@ void GateRestClient::cancelRequests()
 //   3. Configure method-specific options (POST body, DELETE custom request)
 //   4. Set timeout from config
 //   5. Execute and collect response
-//   6. Free the per-request header list (the handle stays alive for reuse)
+//   6. Free the per-request header list; on success keep/reset the handle for
+//      reuse, on a transport failure destroy it so the next attempt/request
+//      starts with an empty connection cache (HTTP/2 stale-tunnel recovery)
 // ---------------------------------------------------------------------------
 HttpResponse GateRestClient::doRequest(
         const std::string &method,
@@ -241,7 +249,9 @@ HttpResponse GateRestClient::doRequest(
         const std::string &sign_header_sign,
         const std::string &sign_header_timestamp,
         const std::string &body,
-        bool non_idempotent_post)
+        bool non_idempotent_post,
+        std::uint32_t timeout_ms,
+        std::uint32_t connect_timeout_ms)
 {
     HttpResponse response;
 
@@ -262,10 +272,6 @@ HttpResponse GateRestClient::doRequest(
     // Reset all options (method, POST body, headers, callbacks, timeouts)
     // while keeping live connections, the DNS cache and TLS session state.
     curl_easy_reset(curl);
-    const auto request_started_at = std::chrono::steady_clock::now();
-    const bool recently_used =
-        m_lastRequestAt.time_since_epoch().count() != 0
-        && request_started_at - m_lastRequestAt < std::chrono::seconds(1);
 
     // 1. Build HTTP headers
     struct curl_slist *headers = nullptr;
@@ -282,10 +288,18 @@ HttpResponse GateRestClient::doRequest(
     // 3. Configure the request
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    if (m_http2PriorKnowledge)
+    {
+        // Cleartext HTTP/2 for loopback tests; production HTTPS negotiates
+        // HTTP/2 through ALPN by default.
+        curl_easy_setopt(curl, CURLOPT_HTTP_VERSION,
+                         CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+    }
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curlWriteCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response.body);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(m_config.restTimeoutMs));
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 5000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout_ms));
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS,
+                     static_cast<long>(connect_timeout_ms));
     // Keep-alive policy: proactive keepalive probes and a bounded connection
     // age so a long-idle cached socket is not picked up indefinitely. A dead
     // reused connection on a GET is handled by the normal retry loop.
@@ -293,12 +307,17 @@ HttpResponse GateRestClient::doRequest(
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
     curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 10L);
     curl_easy_setopt(curl, CURLOPT_MAXAGE_CONN, 300L);
-    if (non_idempotent_post && !recently_used)
+    if (non_idempotent_post)
     {
-        // Non-idempotent POSTs must not ride a stale idle keep-alive socket
-        // that died silently (libcurl could resend); force a fresh connect
-        // unless this client just completed a request (e.g. the balance
-        // preflight or order-history GET immediately before this write).
+        // A non-idempotent write must ALWAYS start from a fresh connection.
+        // libcurl transparently resends a request when a REUSED keep-alive
+        // connection fails after the request was written (reproduced with
+        // libcurl 8.18: the server received the full POST body, reset the
+        // socket, and libcurl delivered the identical POST again on a new
+        // connection while returning 200). For a retry=false order, partial
+        // close or transfer that duplicates real money. Fresh connections are
+        // never auto-retried, so FRESH_CONNECT is the safe boundary. Reads
+        // (GET/PUT/DELETE) still reuse healthy keep-alive connections.
         curl_easy_setopt(curl, CURLOPT_FRESH_CONNECT, 1L);
     }
 
@@ -352,28 +371,34 @@ HttpResponse GateRestClient::doRequest(
 
     // 5. Execute
     CURLcode res = curl_easy_perform(curl);
+    const bool transport_failed = CURLE_OK != res;
     if (CURLE_OK == res)
     {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status_code);
-        // A completed transfer leaves a warm connection for a follow-up
-        // write within the reuse window.
-        m_lastRequestAt = std::chrono::steady_clock::now();
     }
     else
     {
         // Transport-level failure (DNS, TCP, TLS, timeout, etc.)
         response.status_code = 0;
         response.body = "curl error " + std::to_string(static_cast<int>(res)) + ": " + curl_easy_strerror(res);
-        // The cached socket may be dead: make the next non-idempotent POST
-        // start from a fresh connection.
-        m_lastRequestAt = {};
     }
 
-    // 6. Clear per-request options (method, URL, callbacks, header pointer)
-    //    while keeping the live connection cache, then free the request's
-    //    header list. The handle stays alive for the next request.
-    curl_easy_reset(curl);
+    // 6. Free the per-request header list. A successful request keeps the
+    //    handle (and its warm connection cache) for reuse; a transport
+    //    failure destroys the entire handle. With HTTP/2 libcurl leaves the
+    //    timed-out connection in the cache and reuses it for retries and
+    //    later polls, so FRESH_CONNECT alone only bypasses it for one request
+    //    and the dead proxy tunnel keeps stalling every sync (2026-12-24).
     curl_slist_free_all(headers);
+    if (transport_failed)
+    {
+        curl_easy_cleanup(curl);
+        m_curl = nullptr;
+    }
+    else
+    {
+        curl_easy_reset(curl);
+    }
 
     return response;
 }
@@ -395,6 +420,18 @@ Result<nlohmann::json> GateRestClient::request(
         const std::string &query,
         const std::string &body,
         bool retry)
+{
+    RequestPolicy policy;
+    policy.retry = retry;
+    return request(method, path, query, body, policy);
+}
+
+Result<nlohmann::json> GateRestClient::request(
+        const std::string &method,
+        const std::string &path,
+        const std::string &query,
+        const std::string &body,
+        const RequestPolicy &policy)
 {
     // 0. Paper-mode guard: refuse private paths before signing, DNS or curl.
     //    This runs ahead of everything else on purpose — a blocked request
@@ -425,19 +462,36 @@ Result<nlohmann::json> GateRestClient::request(
         url += "?" + query;
     }
 
-    PULSE_LOG_DEBUG("exchange", "{} {} (timeout={}ms, retries={})", method, url, m_config.restTimeoutMs, retry ? m_config.maxRetries : 0u);
+    // Effective per-call policy. A non-idempotent POST is always exactly one
+    // attempt regardless of what the caller put in maxAttempts: a timed-out
+    // write may already have been accepted (audit B7, 2026-11-13).
+    const bool non_idempotent_post = !policy.retry && "POST" == method;
+    const std::uint32_t max_attempts =
+        non_idempotent_post
+            ? 1u
+            : (policy.maxAttempts > 0
+                   ? policy.maxAttempts
+                   : (policy.retry ? (m_config.maxRetries + 1) : 1u));
+    const std::uint32_t timeout_ms =
+        policy.timeoutMs > 0 ? policy.timeoutMs : m_config.restTimeoutMs;
+    const std::uint32_t connect_timeout_ms =
+        policy.connectTimeoutMs > 0 ? policy.connectTimeoutMs : 5000u;
+    const std::uint32_t backoff_base_ms =
+        policy.backoffBaseMs > 0 ? policy.backoffBaseMs : 100u;
+
+    PULSE_LOG_DEBUG("exchange",
+                    "{} {} (timeout={}ms, connect_timeout={}ms, attempts={})",
+                    method, url, timeout_ms, connect_timeout_ms, max_attempts);
 
     // 3. Retry loop.
     //
     //    Order-creating POSTs pass retry=false. A POST that timed out may
     //    already have been accepted by the exchange: re-sending the identical
     //    signed body would create a second position (audit B7, 2026-11-13).
-    //    GET/DELETE keep retrying — they are safe to repeat.
-    const std::uint32_t max_attempts = retry ? (m_config.maxRetries + 1) : 1;
+    //    GET/DELETE keep retrying — they are safe to repeat. Read callers can
+    //    pass RequestPolicy::boundedRead() to cap the attempt count/timeout
+    //    tail.
     HttpResponse response;
-    // Non-idempotent writes (order/close/transfer POSTs): doRequest decides
-    // whether the keep-alive socket is warm enough to reuse safely.
-    const bool non_idempotent_post = !retry && "POST" == method;
     // Latency instrumentation (2026-12-17): time every attempt and carry the
     // method/path + duration into the existing retry and failure log lines.
     // This makes transport stalls (status=0) and the 403 flood attributable
@@ -448,7 +502,8 @@ Result<nlohmann::json> GateRestClient::request(
     {
         const auto attempt_start = std::chrono::steady_clock::now();
         response = doRequest(method, url, m_config.apiKey, sign, timestamp,
-                             body, non_idempotent_post);
+                             body, non_idempotent_post, timeout_ms,
+                             connect_timeout_ms);
         const auto attempt_ms = std::chrono::duration_cast<
             std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - attempt_start).count();
@@ -464,7 +519,8 @@ Result<nlohmann::json> GateRestClient::request(
         {
             if (attempt < max_attempts && !m_abortRequested.load(std::memory_order_acquire))
             {
-                const auto backoff_ms = std::chrono::milliseconds(100 * (1u << (attempt - 1)));
+                const auto backoff_ms = std::chrono::milliseconds(
+                    backoff_base_ms * (1u << (attempt - 1)));
                 PULSE_LOG_WARN("exchange",
                         "attempt {}/{} failed (status={}) after {}ms on {} {}, "
                         "retrying in {}ms",
@@ -524,15 +580,19 @@ Result<nlohmann::json> GateRestClient::getCfdSymbols()
     return request("GET", EndpointRouter::cfdSymbolsPath());
 }
 
-Result<nlohmann::json> GateRestClient::getCfdTicker(const std::string &symbol)
+Result<nlohmann::json> GateRestClient::getCfdTicker(const std::string &symbol,
+                                                    bool bounded_read)
 {
-    return request("GET", EndpointRouter::cfdTickerPath(symbol));
+    return request("GET", EndpointRouter::cfdTickerPath(symbol), "", "",
+                   bounded_read ? RequestPolicy::boundedRead() : RequestPolicy{});
 }
 
-Result<nlohmann::json> GateRestClient::getCfdKlines(const std::string &symbol, int limit)
+Result<nlohmann::json> GateRestClient::getCfdKlines(const std::string &symbol,
+                                                    int limit, bool bounded_read)
 {
     const std::string query = "kline_type=1m&limit=" + std::to_string(limit);
-    return request("GET", EndpointRouter::cfdKlinesPath(symbol), query);
+    return request("GET", EndpointRouter::cfdKlinesPath(symbol), query, "",
+                   bounded_read ? RequestPolicy::boundedRead() : RequestPolicy{});
 }
 
 // ---------------------------------------------------------------------------
@@ -595,25 +655,28 @@ Result<nlohmann::json> GateRestClient::getCfdSymbolsDetail(const std::vector<std
     return request("GET", EndpointRouter::cfdSymbolsDetailPath(), query);
 }
 
-Result<nlohmann::json> GateRestClient::getCfdAssets()
+Result<nlohmann::json> GateRestClient::getCfdAssets(bool bounded_read)
 {
     if (!hasCredentials())
     {
         return PulseError{ErrorCode::HttpError, "Missing API key/secret — cannot access CFD assets"};
     }
-    return request("GET", EndpointRouter::cfdAssetsPath());
+    return request("GET", EndpointRouter::cfdAssetsPath(), "", "",
+                   bounded_read ? RequestPolicy::boundedRead() : RequestPolicy{});
 }
 
-Result<nlohmann::json> GateRestClient::getCfdPositions()
+Result<nlohmann::json> GateRestClient::getCfdPositions(bool bounded_read)
 {
     if (!hasCredentials())
     {
         return PulseError{ErrorCode::HttpError, "Missing API key/secret — cannot access CFD positions"};
     }
-    return request("GET", EndpointRouter::cfdPositionsPath());
+    return request("GET", EndpointRouter::cfdPositionsPath(), "", "",
+                   bounded_read ? RequestPolicy::boundedRead() : RequestPolicy{});
 }
 
-Result<nlohmann::json> GateRestClient::getCfdTransfers(int page, int limit)
+Result<nlohmann::json> GateRestClient::getCfdTransfers(int page, int limit,
+                                                       bool bounded_read)
 {
     if (!hasCredentials())
     {
@@ -625,7 +688,8 @@ Result<nlohmann::json> GateRestClient::getCfdTransfers(int page, int limit)
     // day. The parser filters by the UTC day start, not by page position.
     const std::string query = "page=" + std::to_string(page)
         + "&limit=" + std::to_string(limit);
-    return request("GET", EndpointRouter::cfdTransactionsPath(), query);
+    return request("GET", EndpointRouter::cfdTransactionsPath(), query, "",
+                   bounded_read ? RequestPolicy::boundedRead() : RequestPolicy{});
 }
 
 Result<nlohmann::json> GateRestClient::postCfdTransfer(const std::string &asset,
@@ -681,17 +745,18 @@ Result<nlohmann::json> GateRestClient::getCfdOrder(const std::string &order_id)
     return request("GET", EndpointRouter::orderPath(MarketType::Cfd, order_id));
 }
 
-Result<nlohmann::json> GateRestClient::getCfdOrders()
+Result<nlohmann::json> GateRestClient::getCfdOrders(bool bounded_read)
 {
     if (!hasCredentials())
     {
         return PulseError{ErrorCode::HttpError, "Missing API key/secret — cannot query CFD orders"};
     }
-    return request("GET", EndpointRouter::ordersPath(MarketType::Cfd));
+    return request("GET", EndpointRouter::ordersPath(MarketType::Cfd), "", "",
+                   bounded_read ? RequestPolicy::boundedRead() : RequestPolicy{});
 }
 
 Result<nlohmann::json> GateRestClient::getCfdPositionHistory(
-    const std::string &symbol, int page, int limit)
+    const std::string &symbol, int page, int limit, bool bounded_read)
 {
     if (!hasCredentials())
     {
@@ -701,11 +766,12 @@ Result<nlohmann::json> GateRestClient::getCfdPositionHistory(
     const std::string query = "symbol=" + symbol
         + "&page=" + std::to_string(page)
         + "&limit=" + std::to_string(limit);
-    return request("GET", EndpointRouter::cfdPositionsHistoryPath(), query);
+    return request("GET", EndpointRouter::cfdPositionsHistoryPath(), query, "",
+                   bounded_read ? RequestPolicy::boundedRead() : RequestPolicy{});
 }
 
 Result<nlohmann::json> GateRestClient::getCfdOrderHistory(
-    const std::string &symbol, int page, int limit)
+    const std::string &symbol, int page, int limit, bool bounded_read)
 {
     if (!hasCredentials())
     {
@@ -717,7 +783,8 @@ Result<nlohmann::json> GateRestClient::getCfdOrderHistory(
         + "&limit=" + std::to_string(limit);
     return request("GET",
                    EndpointRouter::ordersPath(MarketType::Cfd) + "/history",
-                   query);
+                   query, "",
+                   bounded_read ? RequestPolicy::boundedRead() : RequestPolicy{});
 }
 
 Result<nlohmann::json> GateRestClient::cancelCfdOrder(const std::string &order_id)

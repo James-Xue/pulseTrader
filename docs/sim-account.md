@@ -140,11 +140,11 @@ taker_fee_rate = 0.0005
 spot_fee_rate = 0.001
 cfd_commission_usdt_per_lot = 6.0
 cfd_swap_usdt_per_lot_per_day = 0.0
-slippage_bps = 0.0
+slippage_bps = 0.0                        # set 0.12 for XAUUSD (~0.10 USD spread)
 fill_ratio = 1.0
 max_mark_age_ms = 5000
 maintenance_rate = 0.005
-cfd_stop_out_level = 0.5
+cfd_stop_out_level = 0.4                  # CFD cross-margin: equity <= 40% of margin
 stop_out_enabled = true
 snapshot_interval_ms = 1000
 

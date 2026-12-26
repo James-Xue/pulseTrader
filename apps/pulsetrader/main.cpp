@@ -669,12 +669,45 @@ static void logSystemHeartbeat(
     // CFD account balance (USD, MT5 account).
     if (cfd_enabled && nullptr != cfd_rest_client)
     {
-        auto cfd_result = cfd_rest_client->getCfdAssets();
+        auto cfd_result = cfd_rest_client->getCfdAssets(/*bounded_read=*/true);
         if (ok(cfd_result))
         {
-            const auto &data = value(cfd_result).value("data", nlohmann::json::object());
-            const auto cfd_equity = pulse::safeParseDouble(data.value("equity", ""));
-            const double free   = pulse::safeParseDouble(data.value("margin_free", "0")).value_or(0.0);
+            // Defensive shape handling: a transient 200 with null /
+            // {"data":null} or a null scalar must read as a failed fetch, not
+            // throw type_error out of the heartbeat on the main thread.
+            const nlohmann::json *data = nullptr;
+            if (const auto &resp = value(cfd_result); resp.is_object())
+            {
+                const auto it = resp.find("data");
+                if (it != resp.end() && it->is_object())
+                {
+                    data = &(*it);
+                }
+            }
+            const auto cfd_number = [&data](const char *key)
+                -> std::optional<double>
+            {
+                if (nullptr == data)
+                {
+                    return std::nullopt;
+                }
+                const auto it = data->find(key);
+                if (it == data->end())
+                {
+                    return std::nullopt;
+                }
+                if (it->is_number())
+                {
+                    return it->get<double>();
+                }
+                if (it->is_string())
+                {
+                    return pulse::safeParseDouble(it->get<std::string>());
+                }
+                return std::nullopt;
+            };
+            const auto cfd_equity = cfd_number("equity");
+            const double free = cfd_number("margin_free").value_or(0.0);
 
             // Same rule as the futures leg: a missing or unparseable equity is
             // a FAILED fetch, not a zero balance. A fabricated zero is
@@ -738,7 +771,8 @@ static void logSystemHeartbeat(
                         const std::int64_t through_s = asset_ts_ms / 1000 - 1;
                         flow_anchor_through_s = through_s;
 
-                        auto transfers = cfd_rest_client->getCfdTransfers();
+                        auto transfers = cfd_rest_client->getCfdTransfers(
+                            1, 100, /*bounded_read=*/true);
                         if (!ok(transfers))
                         {
                             PULSE_LOG_WARN("risk",
@@ -1128,9 +1162,12 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // ------------------------------------------------------------------
     // 3. L1: Exchange clients (tri-market support: spot / futures / CFD)
     // ------------------------------------------------------------------
-    // Shared REST serialization mutex (GateRestClient is not thread-safe;
-    // heartbeat balance queries, control-plane REST calls and the CFD poll
-    // thread all share it). Declared early — the CFD feed needs it.
+    // Shared REST serialization mutex for the private/order REST client.
+    // Heartbeat balance queries, control-plane REST calls, position sync,
+    // the order tracker and order placement/close all share this mutex (and
+    // cfd_rest). The CFD market-data feed does NOT: it has its own client
+    // (cfd_feed_rest) and no shared mutex, so ticker/kline polling can never
+    // delay an order, close or account snapshot.
     std::mutex rest_mutex;
 
     // Detect which market types are needed by enabled strategies.
@@ -1382,7 +1419,12 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     std::unique_ptr<pulse::execution::OrderTracker>   futures_tracker;
 
     // TradFi CFD infrastructure (REST-only — no WebSocket client at all).
+    // cfd_rest serves signed private REST (orders, positions, close, assets,
+    // sync); cfd_feed_rest is the dedicated public market-data client for the
+    // REST-poll feed. Declared before cfd_feed so destruction stops the feed
+    // thread before its client goes away.
     std::unique_ptr<pulse::exchange::GateRestClient> cfd_rest;
+    std::unique_ptr<pulse::exchange::GateRestClient> cfd_feed_rest;
     std::unique_ptr<pulse::market::MarketFeed>       cfd_feed;
     std::unique_ptr<pulse::execution::OrderExecutor>  cfd_executor;
     std::unique_ptr<pulse::execution::IOrderTracker>  cfd_tracker;
@@ -1435,9 +1477,14 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     {
         cfd_rest = std::make_unique<pulse::exchange::GateRestClient>(
             cfg.exchange, MarketType::Cfd);
-        // REST-poll feed: no WS client, shared rest_mutex for poll requests.
+        // REST-poll feed: no WS client. The feed owns its dedicated public
+        // client and holds no shared mutex (nullptr), so its request-latency-
+        // bound ticker polling (~0.3-0.6 s per call) and per-minute kline
+        // backfill never block order placement, close or account/sync REST.
+        cfd_feed_rest = std::make_unique<pulse::exchange::GateRestClient>(
+            cfg.exchange, MarketType::Cfd);
         cfd_feed = std::make_unique<pulse::market::MarketFeed>(
-            nullptr, *cfd_rest, MarketType::Cfd, &rest_mutex);
+            nullptr, *cfd_feed_rest, MarketType::Cfd, nullptr);
         cfd_executor = std::make_unique<pulse::execution::OrderExecutor>(
             *cfd_rest, MarketType::Cfd);
         cfd_tracker = std::make_unique<pulse::execution::OrderTracker>(
@@ -3212,6 +3259,13 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // recorded kline DB (MarketRecorder + the M31 daily sync) BEFORE the feed
     // thread starts; the buffer holds 1000 bars. A missing/empty DB degrades
     // to the live poll — never an error.
+    //
+    // The lookback is a week of wall-clock time, not 1000 wall-clock minutes:
+    // a weekend/CFD market closure makes a 1000-minute window contain only
+    // today's session (2026-12-21: 62 bars after the weekend), while the ring
+    // below keeps the newest 1000 AVAILABLE bars regardless of market-closed
+    // gaps. Loading a week and trimming to the ring capacity keeps the log
+    // count exact without relying on the wall-clock window to be full.
 #ifdef PULSE_ENABLE_SQLITE
     if (kline_db && cfd_feed && !cfd_symbols.empty())
     {
@@ -3219,7 +3273,9 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch())
                 .count();
-        const auto warm_from_ms = warm_now_ms - 1000LL * 60'000;
+        constexpr std::int64_t kCfdWarmupLookbackMs =
+            7LL * 24 * 60 * 60 * 1000;
+        const auto warm_from_ms = warm_now_ms - kCfdWarmupLookbackMs;
         std::size_t seeded = 0;
         for (const auto &symbol : cfd_symbols)
         {
@@ -3232,11 +3288,30 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                 continue;
             }
             auto &buffer = cfd_feed->getKlineBuffer(symbol);
-            for (auto &candle : pulse::value(candles))
+            auto &bars = pulse::value(candles);
+            std::size_t closed_count = 0;
+            for (const auto &candle : bars)
+            {
+                if (candle.open_time + 60'000 <= warm_now_ms)
+                {
+                    ++closed_count;
+                }
+            }
+            const std::size_t excess =
+                closed_count > buffer.capacity()
+                    ? closed_count - buffer.capacity()
+                    : 0;
+            std::size_t skip = excess;
+            for (auto &candle : bars)
             {
                 // Only closed bars seed the strategy warm-up.
                 if (candle.open_time + 60'000 > warm_now_ms)
                 {
+                    continue;
+                }
+                if (skip > 0)
+                {
+                    --skip;
                     continue;
                 }
                 candle.closed = true;
@@ -3588,6 +3663,12 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         g_embedded_stack_stopping();
     }
 #endif
+
+    // Stop the reconcile worker before the control server, GT runtime and
+    // trade recorder are torn down: a round in flight can publish through
+    // control_server and write trades. The destructor repeats this as a
+    // safety net, but `services` outlives those objects at scope exit.
+    services.stopReconcileWorker();
 
 #ifdef PULSE_ENABLE_GT
     // The GT runtime stops FIRST. stop() joins the interpreter thread

@@ -7,6 +7,7 @@ value types and the JSON loader; it deliberately contains no trading logic.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,11 +38,18 @@ class Intent:
     def is_buy(self) -> bool:
         return self.side == "buy"
 
-    def geometry_error(self) -> str | None:
+    def geometry_error(self, entry_price: float | None = None) -> str | None:
         """Return a human-readable problem, or None when the intent is sane.
 
         CFD orders in this project are market orders with a mandatory
         exchange-native stop: buy needs tp > sl, sell needs tp < sl.
+
+        When ``entry_price`` is supplied, the full SL/TP bracket is also
+        validated against the planned entry (buy: sl < entry < tp, sell:
+        tp < entry < sl). The leader passes ``bar.close`` — the same entry
+        basis it uses for the risk/budget math. Callers that only have an
+        intent (for example strategies self-checking their own levels before
+        the leader has the bar close) keep the original two-level behaviour.
         """
         if self.side not in ("buy", "sell"):
             return f"side must be buy|sell, got {self.side!r}"
@@ -59,6 +67,48 @@ class Intent:
                 f"sell geometry invalid: tp ({self.tp_price}) must be below "
                 f"sl ({self.sl_price})"
             )
+        if entry_price is not None:
+            return self.bracket_error(entry_price)
+        return None
+
+    def bracket_error(self, entry_price: float) -> str | None:
+        """Validate SL/TP around a planned entry price.
+
+        Buy: sl_price < entry_price < tp_price.
+        Sell: tp_price < entry_price < sl_price.
+
+        Both levels must sit on the correct side of the entry and must not
+        equal it: an entry at (or beyond) its own stop/target would open a
+        position whose exchange-native exit triggers immediately, so the
+        comparison is strict. Returns a human-readable reason or None.
+        """
+        if self.side not in ("buy", "sell"):
+            return f"side must be buy|sell, got {self.side!r}"
+        entry = float(entry_price)
+        if not math.isfinite(entry) or entry <= 0.0:
+            return f"entry price must be finite and > 0, got {entry_price}"
+        if self.is_buy:
+            if not (self.sl_price < entry):
+                return (
+                    f"buy bracket invalid: sl ({self.sl_price}) must be below "
+                    f"entry ({entry})"
+                )
+            if not (entry < self.tp_price):
+                return (
+                    f"buy bracket invalid: tp ({self.tp_price}) must be above "
+                    f"entry ({entry})"
+                )
+        else:
+            if not (self.tp_price < entry):
+                return (
+                    f"sell bracket invalid: tp ({self.tp_price}) must be below "
+                    f"entry ({entry})"
+                )
+            if not (entry < self.sl_price):
+                return (
+                    f"sell bracket invalid: sl ({self.sl_price}) must be above "
+                    f"entry ({entry})"
+                )
         return None
 
 
@@ -75,6 +125,20 @@ class MemberConfig:
     max_open_positions: int = 1
     priority: int = 100
     params: dict[str, Any] = field(default_factory=dict)
+    #: Optional risk family. Members sharing a non-empty family are counted
+    #: together by TeamConfig.max_positions_per_family. Empty = ungrouped.
+    family: str = ""
+    #: Optional per-member UTC-day realized loss cap in USDT. Once today's
+    #: realized member PnL reaches -cap the leader rejects new entries for
+    #: this member until the next UTC day. None disables the cap.
+    max_daily_loss_usdt: float | None = None
+    #: Optional consecutive-loss circuit breaker: after this many losing
+    #: closed trades in a row the member is paused until a winning closed
+    #: trade resets the streak. None disables the breaker.
+    max_consecutive_losses: int | None = None
+    #: Optional cooldown (seconds) after this member's last observed exit
+    #: during which new entries are rejected. 0 disables the cooldown.
+    exit_cooldown_sec: int = 0
 
 
 @dataclass
@@ -109,6 +173,11 @@ class TeamConfig:
     spike_pct: float = 0.03
     #: Persisted pause/kill/peak state; empty disables persistence.
     risk_state_file: str = ""
+    #: Close team positions on graceful shutdown and, on restart, close any
+    #: team positions that predate this process (an ungraceful stop). Keeps a
+    #: paper position from sitting unprotected while the runtime is down.
+    #: Backtest replays clear this in build_team_leader.
+    flatten_on_stop: bool = False
     #: Operator-approved event blackout calendar (gt.events/1). Empty
     #: disables the gate; a missing file is treated as an empty calendar, so
     #: the mechanism can be enabled before the first FOMC window is approved.
@@ -121,6 +190,14 @@ class TeamConfig:
     contract_volume: dict[str, float] = field(
         default_factory=lambda: {"XAUUSD": 100.0}
     )
+    #: Optional cap on concurrently open positions (plus pending entries)
+    #: belonging to members with the same non-empty MemberConfig.family.
+    #: None disables the cap; 0 blocks every family-tagged entry (fail-closed).
+    max_positions_per_family: int | None = None
+    #: Optional team-wide cap on open positions (plus pending entries) in the
+    #: same direction for one symbol. None disables the cap; 0 blocks all
+    #: same-direction entries (fail-closed).
+    max_same_direction_positions: int | None = None
     members: list[MemberConfig] = field(default_factory=list)
     guard: GuardConfig = field(default_factory=GuardConfig)
 
@@ -173,6 +250,20 @@ class TeamConfig:
             raise TeamConfigError("max_mark_age_ms must be >= 0")
         if not (0.0 <= self.spike_pct < 1.0):
             raise TeamConfigError("spike_pct must be in [0, 1)")
+        if (
+            self.max_positions_per_family is not None
+            and self.max_positions_per_family < 0
+        ):
+            raise TeamConfigError(
+                "max_positions_per_family must be >= 0 or null"
+            )
+        if (
+            self.max_same_direction_positions is not None
+            and self.max_same_direction_positions < 0
+        ):
+            raise TeamConfigError(
+                "max_same_direction_positions must be >= 0 or null"
+            )
         if not self.members:
             raise TeamConfigError("at least one member is required")
         names = set()
@@ -189,6 +280,26 @@ class TeamConfig:
             if member.max_open_positions < 0:
                 raise TeamConfigError(
                     f"member {member.name!r} max_open_positions must be >= 0"
+                )
+            if member.max_daily_loss_usdt is not None and (
+                not math.isfinite(member.max_daily_loss_usdt)
+                or member.max_daily_loss_usdt <= 0.0
+            ):
+                raise TeamConfigError(
+                    f"member {member.name!r} max_daily_loss_usdt must be "
+                    "> 0 or null"
+                )
+            if (
+                member.max_consecutive_losses is not None
+                and member.max_consecutive_losses < 1
+            ):
+                raise TeamConfigError(
+                    f"member {member.name!r} max_consecutive_losses must be "
+                    ">= 1 or null"
+                )
+            if member.exit_cooldown_sec < 0:
+                raise TeamConfigError(
+                    f"member {member.name!r} exit_cooldown_sec must be >= 0"
                 )
 
     # ------------------------------------------------------------------
@@ -217,10 +328,21 @@ class TeamConfig:
             max_mark_age_ms=int(team.get("max_mark_age_ms", 180_000)),
             spike_pct=float(team.get("spike_pct", 0.03)),
             risk_state_file=str(team.get("risk_state_file", "")),
+            flatten_on_stop=bool(team.get("flatten_on_stop", False)),
             events_file=str(team.get("events_file", "")),
             leverage=float(team.get("leverage", 1.0)),
             contract_volume=dict(
                 team.get("contract_volume", {"XAUUSD": 100.0})
+            ),
+            max_positions_per_family=(
+                None
+                if team.get("max_positions_per_family") is None
+                else int(team["max_positions_per_family"])
+            ),
+            max_same_direction_positions=(
+                None
+                if team.get("max_same_direction_positions") is None
+                else int(team["max_same_direction_positions"])
             ),
             guard=GuardConfig(
                 enabled=bool(guard_raw.get("enabled", False)),
@@ -255,6 +377,18 @@ class TeamConfig:
                     max_open_positions=int(raw.get("max_open_positions", 1)),
                     priority=int(raw.get("priority", 100)),
                     params=dict(raw.get("params") or {}),
+                    family=str(raw.get("family", "") or ""),
+                    max_daily_loss_usdt=(
+                        None
+                        if raw.get("max_daily_loss_usdt") is None
+                        else float(raw["max_daily_loss_usdt"])
+                    ),
+                    max_consecutive_losses=(
+                        None
+                        if raw.get("max_consecutive_losses") is None
+                        else int(raw["max_consecutive_losses"])
+                    ),
+                    exit_cooldown_sec=int(raw.get("exit_cooldown_sec", 0) or 0),
                 )
             )
 
@@ -275,11 +409,16 @@ class TeamConfig:
         if not isinstance(payload, dict):
             raise TeamConfigError(f"team config must be a JSON object: {file_path}")
         config = cls.from_dict(payload)
-        # Resolve the optional event calendar against the repository root
-        # (config/..), so the same relative path works from the research tree
-        # and from the vendored runtime regardless of the process CWD.
+        # Resolve the optional event calendar and risk-state file against the
+        # repository root (config/..), so the same relative paths work from
+        # the research tree and from the vendored runtime regardless of the
+        # process CWD.
+        root = file_path.resolve().parent.parent
         if config.events_file and not Path(config.events_file).is_absolute():
-            config.events_file = str(
-                (file_path.resolve().parent.parent / config.events_file)
-            )
+            config.events_file = str(root / config.events_file)
+        if (
+            config.risk_state_file
+            and not Path(config.risk_state_file).is_absolute()
+        ):
+            config.risk_state_file = str(root / config.risk_state_file)
         return config

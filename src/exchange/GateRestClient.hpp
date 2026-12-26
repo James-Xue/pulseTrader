@@ -23,7 +23,7 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
-#include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <string>
 
@@ -44,14 +44,19 @@ struct HttpResponse
 // ---------------------------------------------------------------------------
 // GateRestClient — REST client for Gate.io v4 API
 //
-// Keeps one curl easy handle for the lifetime of the client and calls
-// curl_easy_reset() between requests, so the connection cache (and the TLS
-// session through the HTTP proxy) is reused across calls. Non-idempotent
-// POSTs (retry=false order/close/transfer writes) reuse the socket only when
-// this client just completed another request (<1 s ago, e.g. the balance
-// preflight or order-history GET immediately before them); an idle or failed
-// client forces a fresh connection so libcurl cannot resend them over a
-// silently-dead keep-alive socket.
+// Keeps a persistent curl easy handle and calls curl_easy_reset() between
+// requests, so the connection cache (and the TLS session through the HTTP
+// proxy) is reused across reads (GET/PUT/DELETE). Non-idempotent POSTs
+// (retry=false order/close/transfer writes) ALWAYS force a fresh connection:
+// libcurl transparently resends a request when a reused keep-alive socket
+// fails after the request was written (reproduced with libcurl 8.18), which
+// for a write would duplicate an order, partial close or transfer. Fresh
+// connections are never auto-retried by libcurl.
+// Transport failures (timeouts / curl errors) also drop the entire easy
+// handle: with HTTP/2 a timed-out stream leaves the dead connection in the
+// cache and later reads/retries keep reusing it, stalling every poll even
+// though fresh connections work. Recreating the handle clears that cache so
+// the retry and the following requests open a healthy connection.
 // ---------------------------------------------------------------------------
 class GateRestClient
 {
@@ -65,7 +70,12 @@ class GateRestClient
     /// The generic request() method accepts any path regardless of market_type.
     ///
     /// Initialises curl_global_init() on first construction (process-wide).
-    explicit GateRestClient(const ExchangeConfig &config, MarketType market_type = MarketType::Spot);
+    ///
+    /// http2_prior_knowledge forces cleartext HTTP/2 (h2c) for loopback mock
+    /// servers; production HTTPS negotiates HTTP/2 via ALPN automatically.
+    explicit GateRestClient(const ExchangeConfig &config,
+                            MarketType market_type = MarketType::Spot,
+                            bool http2_prior_knowledge = false);
 
     ~GateRestClient();
 
@@ -238,12 +248,15 @@ class GateRestClient
     [[nodiscard]] Result<nlohmann::json> getCfdSymbols();
 
     /// GET /api/v4/tradfi/symbols/{symbol}/tickers — per-symbol CFD ticker (public).
-    [[nodiscard]] Result<nlohmann::json> getCfdTicker(const std::string &symbol);
+    [[nodiscard]] Result<nlohmann::json> getCfdTicker(const std::string &symbol,
+                                                      bool bounded_read = false);
 
     /// GET /api/v4/tradfi/symbols/{symbol}/klines — per-symbol CFD klines.
     ///
     /// Query: kline_type=1m&limit=N (max 500). Times are Unix seconds.
-    [[nodiscard]] Result<nlohmann::json> getCfdKlines(const std::string &symbol, int limit = 500);
+    [[nodiscard]] Result<nlohmann::json> getCfdKlines(const std::string &symbol,
+                                                      int limit = 500,
+                                                      bool bounded_read = false);
 
     /// GET /api/v4/tradfi/symbols/detail?symbols={sym} — contract specs.
     ///
@@ -254,7 +267,8 @@ class GateRestClient
     /// GET /api/v4/tradfi/users/assets — CFD account balance (USD).
     ///
     /// Returns equity, balance, margin, margin_free, unrealized_pnl, storage, outable.
-    [[nodiscard]] Result<nlohmann::json> getCfdAssets();
+    /// bounded_read applies RequestPolicy::boundedRead() (poll/preflight tail cap).
+    [[nodiscard]] Result<nlohmann::json> getCfdAssets(bool bounded_read = false);
 
     /// GET /api/v4/tradfi/transactions — deposit/withdraw history between the
     /// main account and the MT5 CFD account.
@@ -263,7 +277,8 @@ class GateRestClient
     /// start so that an operator withdrawal is not mistaken for a trading
     /// loss (2026-12-10: a 27.68 USDT withdrawal produced a fake 31.6% DD).
     [[nodiscard]] Result<nlohmann::json> getCfdTransfers(int page = 1,
-                                                         int limit = 100);
+                                                         int limit = 100,
+                                                         bool bounded_read = false);
 
     /// POST /api/v4/tradfi/transactions — transfer funds between the main
     /// account and the CFD (MT5) account.
@@ -275,7 +290,8 @@ class GateRestClient
                                                          const std::string &type);
 
     /// GET /api/v4/tradfi/positions — active CFD positions.
-    [[nodiscard]] Result<nlohmann::json> getCfdPositions();
+    /// bounded_read applies RequestPolicy::boundedRead() (poll/sync tail cap).
+    [[nodiscard]] Result<nlohmann::json> getCfdPositions(bool bounded_read = false);
 
     /// Recent CFD position history: GET /api/v4/tradfi/positions/history.
     ///
@@ -285,7 +301,8 @@ class GateRestClient
     /// this is the reconciliation source for live closes and quick fills.
     /// The venue returns 10 rows per page regardless of limit.
     [[nodiscard]] Result<nlohmann::json> getCfdPositionHistory(
-        const std::string &symbol, int page = 1, int limit = 50);
+        const std::string &symbol, int page = 1, int limit = 50,
+        bool bounded_read = false);
 
     /// POST /api/v4/tradfi/positions/{position_id}/close — close a CFD position.
     ///
@@ -302,7 +319,8 @@ class GateRestClient
 
     /// GET /api/v4/tradfi/orders — the open-orders list. Used for CFD order
     /// id resolution and status polling (the single-order GET does not exist).
-    [[nodiscard]] Result<nlohmann::json> getCfdOrders();
+    /// bounded_read applies RequestPolicy::boundedRead() (poll tail cap).
+    [[nodiscard]] Result<nlohmann::json> getCfdOrders(bool bounded_read = false);
 
     /// Recent CFD order history: GET /api/v4/tradfi/orders/history.
     ///
@@ -312,7 +330,8 @@ class GateRestClient
     /// rejected with HTTP 400 "Record not found" (probed 2026-12-10). The
     /// caller matches the position to its filled open order here.
     [[nodiscard]] Result<nlohmann::json> getCfdOrderHistory(
-        const std::string &symbol, int page = 1, int limit = 20);
+        const std::string &symbol, int page = 1, int limit = 20,
+        bool bounded_read = false);
 
     /// DELETE /api/v4/tradfi/orders/{order_id} — cancel a CFD order.
     [[nodiscard]] Result<nlohmann::json> cancelCfdOrder(const std::string &order_id);
@@ -341,6 +360,39 @@ class GateRestClient
     // Generic request (for future expansion)
     // -----------------------------------------------------------------------
 
+    /// Per-call request policy for request(). Zero-valued fields fall back to
+    /// the client's ExchangeConfig / historical defaults (restTimeoutMs,
+    /// maxRetries + 1 attempts, 5000 ms connect timeout, 100 ms backoff base).
+    ///
+    /// Bounded reads cap the multi-second tail: the 10 s timeout with 3
+    /// retries (and a 5 s connect timeout per attempt) let a proxy hiccup
+    /// stall a status poll / preflight / close confirmation for tens of
+    /// seconds (2026-12-17: 7.98 s and 11.66 s mirror opens, 10.5 s
+    /// get_positions). Writes keep retry=false and are always one attempt
+    /// with a fresh connection.
+    struct RequestPolicy
+    {
+        bool retry{ true };                  ///< false = single attempt (writes).
+        std::uint32_t maxAttempts{ 0 };      ///< 0 = config.maxRetries + 1.
+        std::uint32_t timeoutMs{ 0 };        ///< 0 = config.restTimeoutMs.
+        std::uint32_t connectTimeoutMs{ 0 }; ///< 0 = 5000 ms.
+        std::uint32_t backoffBaseMs{ 100 };  ///< Exponential backoff base.
+
+        /// Bounded read for status polls, balance preflight, opening-ticket
+        /// and close-confirmation GETs: two attempts, 4 s total timeout and
+        /// 1.5 s connect timeout per attempt. Normal Gate reads are 0.2-0.9 s,
+        /// so this caps transport-stall tails without starving a slow reply.
+        [[nodiscard]] static RequestPolicy boundedRead()
+        {
+            RequestPolicy policy;
+            policy.maxAttempts = 2;
+            policy.timeoutMs = 4000;
+            policy.connectTimeoutMs = 1500;
+            policy.backoffBaseMs = 100;
+            return policy;
+        }
+    };
+
     /// Send an arbitrary signed request to Gate.io v4 API.
     ///
     /// Parameters:
@@ -363,6 +415,16 @@ class GateRestClient
             const std::string &body = "",
             bool retry = true);
 
+    /// Per-call policy overload (bounded timeouts / attempt counts). A
+    /// retry=false POST is clamped to exactly one attempt regardless of
+    /// maxAttempts, preserving the audit B7 write safety contract.
+    [[nodiscard]] Result<nlohmann::json> request(
+            const std::string &method,
+            const std::string &path,
+            const std::string &query,
+            const std::string &body,
+            const RequestPolicy &policy);
+
     // -----------------------------------------------------------------------
     // Paper-mode guard (2026-11-25)
     //
@@ -382,6 +444,7 @@ class GateRestClient
   private:
     ExchangeConfig m_config;
     MarketType m_marketType;
+    bool m_http2PriorKnowledge{ false };
 
     /// When set to true, in-flight curl requests abort at the next progress tick.
     std::atomic<bool> m_abortRequested{ false };
@@ -391,15 +454,12 @@ class GateRestClient
     /// be shared by incidental callers without data races.
     void *m_curl{ nullptr };
     std::mutex m_curlMutex;
-    /// When this client last completed a request; a non-idempotent POST uses
-    /// the keep-alive connection only while this is fresh (<1 s). Cleared on
-    /// a transport failure so the next write starts from a new socket.
-    std::chrono::steady_clock::time_point m_lastRequestAt{};
 
     /// Perform a single HTTP request (no retry). Returns raw HttpResponse.
-    /// non_idempotent_post forces a fresh connection unless this client just
-    /// completed a request, so a dead idle keep-alive socket cannot make
-    /// libcurl resend a write the caller marked retry=false.
+    /// non_idempotent_post forces a fresh connection unconditionally: libcurl
+    /// auto-retries a request that failed on a reused keep-alive socket, so a
+    /// retry=false write must never ride one. On any transport failure the
+    /// easy handle (and its connection cache) is destroyed.
     [[nodiscard]] HttpResponse doRequest(
             const std::string &method,
             const std::string &url,
@@ -407,7 +467,9 @@ class GateRestClient
             const std::string &sign_header_sign,
             const std::string &sign_header_timestamp,
             const std::string &body,
-            bool non_idempotent_post = false);
+            bool non_idempotent_post,
+            std::uint32_t timeout_ms,
+            std::uint32_t connect_timeout_ms);
 };
 
 } // namespace pulse::exchange

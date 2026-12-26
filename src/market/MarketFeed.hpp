@@ -69,10 +69,16 @@ class MarketFeed
     /// MarketType selects which WS channels to subscribe to (spot.* vs futures.*).
     /// ws_client may be nullptr for MarketType::Cfd (no WebSocket channel exists —
     /// the feed runs a REST polling loop instead).
-    /// rest_mutex (optional) serialises REST polling with the rest of the engine
-    /// (GateRestClient is not thread-safe); ignored for WS-based markets.
+    /// rest_mutex (optional) serialises REST polling with the rest of the engine.
+    /// Pass nullptr (recommended for CFD) when rest_client is dedicated to this
+    /// feed: every request then runs on the feed's own persistent connection and
+    /// never waits for order/close/account REST. Ignored for WS-based markets.
     MarketFeed(exchange::GateWsClient *ws_client, exchange::GateRestClient &rest_client,
                MarketType market_type = MarketType::Spot, std::mutex *rest_mutex = nullptr);
+
+    /// Stops and joins the REST poll thread if stop() was not called. No logging
+    /// (the Logger may already be shut down during static destruction).
+    ~MarketFeed();
 
     /// Start subscribing to market data channels for the given symbols.
     ///
@@ -224,9 +230,10 @@ class MarketFeed
 
     /// REST polling loop for MarketType::Cfd (no WebSocket channel).
     ///
-    /// Polls the ticker once per second and 1m klines once per minute
-    /// (first kline fetch happens immediately as backfill). Holds m_restMutex
-    /// only around each request — never while sleeping.
+    /// Polls the ticker at request-latency cadence (200 ms yield) and 1m klines
+    /// once per minute (first kline fetch happens immediately as backfill).
+    /// Holds m_restMutex only around each request — never while sleeping — and
+    /// skips locking entirely when the mutex is nullptr (dedicated feed client).
     void pollLoop(std::stop_token stoken);
 
 };

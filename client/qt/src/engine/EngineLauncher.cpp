@@ -488,6 +488,12 @@ QString EngineLauncher::buildConfig(const QString& apiKey,
             << "taker_fee_rate = 0.0005\n"
             << "spot_fee_rate = 0.001\n"
             << "cfd_commission_usdt_per_lot = 6.0\n"
+            // P0 cost/risk alignment (2026-12-23): the gold sim account pays
+            // the measured ~0.10 USD XAU CFD spread (~0.12 bp/side) and uses
+            // the venue's CFD cross-margin stop-out (equity <= 40% of margin).
+            << "slippage_bps = 0.12\n"
+            << "cfd_stop_out_level = 0.4\n"
+            << "stop_out_enabled = true\n"
             << "max_mark_age_ms = 5000\n"
             << "\n[sim_account.control]\n"
             << "bind_address = \"127.0.0.1\"\n"
@@ -816,7 +822,10 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
         out << "fill_ratio = 1.0\n";
         out << "max_mark_age_ms = 5000\n";
         out << "maintenance_rate = 0.005\n";
-        out << "cfd_stop_out_level = 0.5\n";
+        // CFD cross-margin stop-out: total CFD equity <= 40% of locked margin.
+        // ETH trades the futures leg (legacy per-position stop-out), so this
+        // value only keeps generated configs aligned with the new default.
+        out << "cfd_stop_out_level = 0.4\n";
         out << "stop_out_enabled = true\n";
         out << "snapshot_interval_ms = 1000\n";
         out << "\n[paper.contract_volume]\n";
@@ -889,7 +898,8 @@ QString EngineLauncher::buildPaperConfig(const QString& proxy,
     out << "fill_ratio = 1.0\n";
     out << "max_mark_age_ms = 5000\n";
     out << "maintenance_rate = 0.005\n";
-    out << "cfd_stop_out_level = 0.5\n";
+    // CFD cross-margin stop-out: total CFD equity <= 40% of locked margin.
+    out << "cfd_stop_out_level = 0.4\n";
     out << "stop_out_enabled = true\n";
     out << "snapshot_interval_ms = 1000\n";
     out << "\n[paper.contract_volume]\n";

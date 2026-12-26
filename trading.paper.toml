@@ -460,7 +460,9 @@ fill_ratio               = 1.0
 # A mark older than this refuses new orders and matches (weekend gate).
 max_mark_age_ms          = 5000
 maintenance_rate         = 0.005
-cfd_stop_out_level       = 0.5
+# CFD cross-margin stop-out: all CFD positions close when total CFD equity
+# falls to 40% of total locked CFD margin (single-position loss is not enough).
+cfd_stop_out_level       = 0.4
 stop_out_enabled         = true
 snapshot_interval_ms     = 1000
 # Contract sizes/tick cannot be fetched without credentials (the TradFi

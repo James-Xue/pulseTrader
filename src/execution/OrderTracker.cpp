@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <utility>
 
 namespace pulse::execution
@@ -260,6 +261,7 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
     std::int64_t timing_orders_ms = 0;
     std::int64_t timing_positions_ms = 0;
     std::int64_t timing_history_ms = 0;
+    int timing_orders_calls = 0;
     int timing_positions_calls = 0;
     int timing_history_calls = 0;
     bool timing_orders_ok = false;
@@ -269,17 +271,118 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
         [&]()
         {
             PULSE_LOG_INFO("execution",
-                "CFD poll timing: order={} orders_ms={} ok={} "
+                "CFD poll timing: order={} orders_ms={} ok={} calls={} "
                 "positions_ms={} calls={} ok={} history_ms={} calls={} "
                 "ok={} total_ms={}",
                 order_id, timing_orders_ms, timing_orders_ok,
-                timing_positions_ms, timing_positions_calls,
-                timing_positions_ok, timing_history_ms, timing_history_calls,
-                timing_history_ok, elapsedMs(timing_start));
+                timing_orders_calls, timing_positions_ms,
+                timing_positions_calls, timing_positions_ok, timing_history_ms,
+                timing_history_calls, timing_history_ok,
+                elapsedMs(timing_start));
         });
 
+    // Snapshot the tracked order up front: a CFD market order fills
+    // immediately and never rests in the open-orders list, so its immediate
+    // poll probes the open-positions list by EXACT venue id first and skips
+    // the guaranteed-miss GET /tradfi/orders (0.33-0.64 s per open, measured
+    // 2026-12-17). The exact-id-only guard matters: a neighbouring position
+    // already on the book must not complete an order that is still resting.
+    // Every other case — resting order types, or a market order the probe
+    // misses — falls through to the unchanged orders -> positions -> history
+    // -> cancellation state machine.
+    std::optional<TrackedOrder> early_tracked;
+    {
+        std::shared_lock<std::shared_mutex> read_lock(m_mutex);
+        auto it = m_trackedOrders.find(order_id);
+        if (it != m_trackedOrders.end())
+        {
+            early_tracked = it->second;
+        }
+    }
+
+    // The early probe may fetch the open-positions list before the orders
+    // lookup. Remember that single fetch so a miss reuses the same rows for
+    // the key-based positions fallback (no second GET), and the cancellation
+    // check still knows whether the position read succeeded.
+    bool positions_attempted = false;
+    bool positions_ok = false;
+    std::optional<nlohmann::json> positions_list;
+    const auto fetch_positions = [&]()
+    {
+        if (positions_attempted)
+        {
+            return;
+        }
+        positions_attempted = true;
+        ++timing_positions_calls;
+        const auto positions_start = std::chrono::steady_clock::now();
+        auto pos_result = m_restClient.getCfdPositions(/*bounded_read=*/true);
+        timing_positions_ms += elapsedMs(positions_start);
+        positions_ok = ok(pos_result);
+        if (positions_ok)
+        {
+            // Documented shape: {"data":{"list":[...]}} with list:null when
+            // empty. A null body/data/list or a non-array list is a malformed
+            // reply, NOT an empty book: mark the read failed so the
+            // cancellation check below stays inconclusive (keeps the order
+            // tracked) instead of throwing type_error out of the poll.
+            const auto &body = value(pos_result);
+            const nlohmann::json *data = nullptr;
+            if (body.is_object())
+            {
+                const auto it = body.find("data");
+                if (it != body.end() && it->is_object())
+                {
+                    data = &(*it);
+                }
+            }
+            const nlohmann::json *list = nullptr;
+            if (nullptr != data)
+            {
+                const auto it = data->find("list");
+                if (it != data->end())
+                {
+                    list = &(*it);
+                }
+            }
+            if (nullptr == list || (!list->is_array() && !list->is_null()))
+            {
+                positions_ok = false;
+            }
+            else if (list->is_array())
+            {
+                positions_list = *list;
+            }
+            // list:null is the documented empty open book (positions_list
+            // stays empty).
+        }
+        timing_positions_ok = positions_ok;
+    };
+
+    // Market orders: try the exact-id position probe first.
+    if (early_tracked && OrderType::Market == early_tracked->type)
+    {
+        fetch_positions();
+        if (positions_ok && positions_list.has_value())
+        {
+            CompletionCallback early_cb;
+            auto early_report = tryCfdPositionFill(
+                order_id, *early_tracked, *positions_list,
+                /*exact_id_only=*/true, early_cb);
+            if (early_report)
+            {
+                if (early_cb)
+                {
+                    early_cb(*early_report);
+                }
+                return early_report->final_status;
+            }
+        }
+    }
+
+    ++timing_orders_calls;
     const auto orders_start = std::chrono::steady_clock::now();
-    auto list_result = m_restClient.getCfdOrders();
+    auto list_result = m_restClient.getCfdOrders(/*bounded_read=*/true);
     timing_orders_ms = elapsedMs(orders_start);
     timing_orders_ok = ok(list_result);
     if (!ok(list_result))
@@ -287,8 +390,39 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
         return error(list_result);
     }
 
-    const auto &data = value(list_result).value("data", nlohmann::json::object());
-    const auto list = data.value("list", nlohmann::json::array());
+    // Defensive shape handling: Gate can answer 200 with null or
+    // {"data":null} under load, and .value() on a non-object throws
+    // type_error.306 out of the synchronous immediate poll (which would
+    // terminate the client, as in the 18:39 crash). An explicit list:null is
+    // the documented empty book; any other malformed shape fails the poll so
+    // the order stays tracked instead of being mistaken for absent.
+    const auto &orders_body = value(list_result);
+    const nlohmann::json *orders_data = nullptr;
+    if (orders_body.is_object())
+    {
+        const auto it = orders_body.find("data");
+        if (it != orders_body.end() && it->is_object())
+        {
+            orders_data = &(*it);
+        }
+    }
+    const nlohmann::json *orders_list = nullptr;
+    if (nullptr != orders_data)
+    {
+        const auto it = orders_data->find("list");
+        if (it != orders_data->end())
+        {
+            orders_list = &(*it);
+        }
+    }
+    if (nullptr == orders_list
+        || (!orders_list->is_array() && !orders_list->is_null()))
+    {
+        return PulseError{ ErrorCode::ExchangeError,
+                           "CFD orders response has unexpected shape" };
+    }
+    const nlohmann::json empty_orders = nlohmann::json::array();
+    const auto &list = orders_list->is_array() ? *orders_list : empty_orders;
     auto found = findCfdOrderInList(list, order_id);
 
     // Prepare callback data under lock, invoke outside lock.
@@ -382,65 +516,23 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
             "for a fill before declaring it cancelled",
             order_id);
 
+        // The open-orders lookup may return an error above; reaching this
+        // point means it succeeded and the order is genuinely absent. Use the
+        // open-positions rows fetched by the early probe when there was one
+        // (no second GET); limit orders fetch them here for the first time.
         bool matched_fill = false;
-        ++timing_positions_calls;
-        const auto positions_start = std::chrono::steady_clock::now();
-        auto pos_result = m_restClient.getCfdPositions();
-        timing_positions_ms += elapsedMs(positions_start);
-        const bool positions_ok = ok(pos_result);
-        timing_positions_ok = positions_ok;
-        if (positions_ok)
+        fetch_positions();
+        if (positions_ok && positions_list.has_value())
         {
-            const auto &pos_data =
-                value(pos_result).value("data", nlohmann::json::object());
-            const auto &pos_list = pos_data.value("list", nlohmann::json::array());
-            if (pos_list.is_array())
+            CompletionCallback fill_cb;
+            auto fill_report = tryCfdPositionFill(
+                order_id, *tracked, *positions_list,
+                /*exact_id_only=*/false, fill_cb);
+            if (fill_report)
             {
-                // Reuse the submit-time window computed for the key-match
-                // fallback above: `tracked` is const here, so the value is
-                // identical. Declaring a second local shadowed the first and
-                // tripped MSVC C4456, which /WX promotes to an error.
-                for (const auto &p : pos_list)
-                {
-                    if (p.value("symbol", "") != tracked->symbol)
-                    {
-                        continue;
-                    }
-                    const bool is_long = ("Long" == p.value("position_dir", ""));
-                    if (is_long != (Side::Buy == tracked->side))
-                    {
-                        continue;
-                    }
-                    if (std::abs(jsonNumOrStr(p, "volume", 0.0)
-                                 - tracked->requested_qty) > 1e-9)
-                    {
-                        continue;
-                    }
-                    // Filled within [submit-5s, submit+120s] — MT5 fill
-                    // registration can lag the POST by tens of seconds.
-                    const std::int64_t opened = p.value("time_create", 0LL);
-                    if (opened < submit_sec - 5 || opened > submit_sec + 120)
-                    {
-                        continue;
-                    }
-
-                    // Synthesize a filled update object from the position.
-                    nlohmann::json fill;
-                    fill["order_id"] = order_id;
-                    fill["state"] = 2; // Terminal (filled).
-                    fill["finished"] = 1;
-                    fill["filled_volume"] = p["volume"];
-                    fill["fill_price"] = p["price_open"];
-                    fill["fee"] = p["commission"];
-                    // The close endpoint needs the EXCHANGE position id (the
-                    // internal position_id is engine-local).
-                    fill["exchange_position_id"] = p["position_id"];
-                    std::unique_lock<std::shared_mutex> write_lock(m_mutex);
-                    completed_report = applyUpdateAndMaybeComplete(order_id, fill);
-                    callback_copy = m_completionCallback;
-                    matched_fill = true;
-                    break;
-                }
+                completed_report = fill_report;
+                callback_copy = fill_cb;
+                matched_fill = true;
             }
         }
         bool history_ok = false;
@@ -453,7 +545,8 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
             // 1-second SL fill was recorded as cancelled at 0 lots).
             const auto history_start = std::chrono::steady_clock::now();
             const auto history =
-                m_restClient.getCfdPositionHistory(tracked->symbol);
+                m_restClient.getCfdPositionHistory(tracked->symbol, 1, 50,
+                                                   /*bounded_read=*/true);
             timing_history_ms += elapsedMs(history_start);
             ++timing_history_calls;
             history_ok = ok(history);
@@ -466,18 +559,7 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
                     // Snapshot the position ids already owned by another
                     // order so the key fallback cannot claim a neighbour's
                     // history row.
-                    std::unordered_set<std::string> claimed;
-                    {
-                        std::shared_lock<std::shared_mutex> read_lock(m_mutex);
-                        claimed = m_claimedPositionIds;
-                        for (const auto &[id, t] : m_trackedOrders)
-                        {
-                            if (!t.exchange_position_id.empty())
-                            {
-                                claimed.insert(t.exchange_position_id);
-                            }
-                        }
-                    }
+                    const auto claimed = claimedCfdPositionIds();
                     const auto submit_ms = std::chrono::duration_cast<
                         std::chrono::milliseconds>(
                         tracked->submit_time.time_since_epoch()).count();
@@ -545,6 +627,135 @@ Result<OrderStatus> OrderTracker::pollCfdOrderStatus(const std::string &order_id
         return completed_report->final_status;
     }
     return getStatus(order_id).value_or(OrderStatus::Pending);
+}
+
+std::unordered_set<std::string> OrderTracker::claimedCfdPositionIds() const
+{
+    // Snapshot the venue ids already owned by another order so a key-based
+    // fallback (open positions or position history) can never claim a
+    // neighbour's fill. A tracked order that already learned its venue id
+    // counts as claimed too.
+    std::shared_lock<std::shared_mutex> read_lock(m_mutex);
+    std::unordered_set<std::string> claimed = m_claimedPositionIds;
+    for (const auto &[id, tracked] : m_trackedOrders)
+    {
+        if (!tracked.exchange_position_id.empty())
+        {
+            claimed.insert(tracked.exchange_position_id);
+        }
+    }
+    return claimed;
+}
+
+std::optional<ExecutionReport> OrderTracker::tryCfdPositionFill(
+    const std::string &order_id, const TrackedOrder &tracked,
+    const nlohmann::json &position_list, bool exact_id_only,
+    CompletionCallback &callback_out)
+{
+    if (!position_list.is_array())
+    {
+        return std::nullopt;
+    }
+
+    const auto claimed = claimedCfdPositionIds();
+    const std::int64_t submit_sec =
+        std::chrono::duration_cast<std::chrono::seconds>(
+            tracked.submit_time.time_since_epoch()).count();
+    const auto string_field = [](const nlohmann::json &row,
+                                 const char *key) -> std::string
+    {
+        const auto it = row.find(key);
+        return (it != row.end() && it->is_string())
+                   ? it->get<std::string>()
+                   : std::string{};
+    };
+
+    // Pick the best matching row: an exact position_id match wins; among
+    // same-class candidates the closest time_create wins (mirrors
+    // findCfdPositionHistoryByKey). The early market-order probe sets
+    // exact_id_only so a still-resting order can never claim a pre-existing
+    // neighbour position.
+    const nlohmann::json *best = nullptr;
+    bool best_exact = false;
+    std::int64_t best_distance = std::numeric_limits<std::int64_t>::max();
+    for (const auto &p : position_list)
+    {
+        if (!p.is_object())
+        {
+            continue;
+        }
+        const auto id_it = p.find("position_id");
+        const std::string venue_id =
+            (id_it == p.end()) ? std::string{} : cfdIdText(*id_it);
+        if (venue_id.empty() || claimed.contains(venue_id))
+        {
+            continue;
+        }
+        const bool exact = (venue_id == order_id);
+        if (exact_id_only && !exact)
+        {
+            continue;
+        }
+        if (string_field(p, "symbol") != tracked.symbol)
+        {
+            continue;
+        }
+        const std::string dir = string_field(p, "position_dir");
+        const bool is_long = ("Long" == dir);
+        const bool is_short = ("Short" == dir);
+        if ((!is_long && !is_short)
+            || (is_long != (Side::Buy == tracked.side)))
+        {
+            continue;
+        }
+        if (std::abs(jsonNumOrStr(p, "volume", 0.0)
+                     - tracked.requested_qty) > 1e-9)
+        {
+            continue;
+        }
+        // Filled within [submit-5s, submit+120s] — MT5 fill registration can
+        // lag the POST by tens of seconds. Parsed number-or-string so a
+        // null/string shape cannot throw type_error out of the poll.
+        const std::int64_t opened = static_cast<std::int64_t>(
+            jsonNumOrStr(p, "time_create", 0.0));
+        if (opened < submit_sec - 5 || opened > submit_sec + 120)
+        {
+            continue;
+        }
+        const std::int64_t distance = std::abs(opened - submit_sec);
+        if (nullptr == best || (exact && !best_exact)
+            || (exact == best_exact && distance < best_distance))
+        {
+            best = &p;
+            best_exact = exact;
+            best_distance = distance;
+        }
+    }
+    if (nullptr == best)
+    {
+        return std::nullopt;
+    }
+
+    // Synthesize a filled update object from the position. Keep the lossless
+    // venue id text: CFD ids exceed 2^53 and the close endpoint keys on it.
+    const auto value_guard = [&best](const char *key) -> nlohmann::json
+    {
+        const auto it = best->find(key);
+        return (it == best->end()) ? nlohmann::json(0.0) : *it;
+    };
+    nlohmann::json fill;
+    fill["order_id"] = order_id;
+    fill["state"] = 2; // Terminal (filled).
+    fill["finished"] = 1;
+    fill["filled_volume"] = value_guard("volume");
+    fill["fill_price"] = value_guard("price_open");
+    fill["fee"] = value_guard("commission");
+    fill["exchange_position_id"] = cfdIdText(best->at("position_id"));
+
+    std::unique_lock<std::shared_mutex> write_lock(m_mutex);
+    auto report = applyUpdateAndMaybeComplete(order_id, fill);
+    callback_out = m_completionCallback;
+    return report;
 }
 
 std::optional<ExecutionReport> OrderTracker::applyUpdateAndMaybeComplete(

@@ -148,14 +148,16 @@ def start(config_json: str) -> None:
         if not config_path:
             raise ValueError("[gt] team is enabled but team_config is empty")
 
-        leader = TeamLeader(config_path)
-
         # The team config's risk_state_file is CWD-relative. The host passes
-        # an absolute path so a client started from any directory writes the
-        # same state file the external runner used.
+        # an absolute path so a client started from any directory restores
+        # and writes the same state file the external runner used. Pass it
+        # into the constructor: TeamLeader loads the persisted pause/kill/
+        # peak state inside __init__, so overriding the path afterwards (as
+        # an earlier version did) silently forgot a latched pause on restart.
         risk_state = _absolute(team.get("risk_state_path"))
-        if risk_state:
-            leader._risk_state_path = Path(risk_state)
+        leader = TeamLeader(
+            config_path, risk_state_path=risk_state or None
+        )
 
         runner_config = RunnerConfig(
             # host/port are unused with a transport, but Runner logs them and

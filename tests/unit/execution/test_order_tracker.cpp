@@ -848,6 +848,299 @@ TEST(OrderTrackerCfdNetTest, KeyFallbackDoesNotReuseAnotherOrdersPosition)
     EXPECT_DOUBLE_EQ(0.0, captured.filled_qty);
 }
 
+namespace
+{
+
+/// Open-positions row shaped like GET /api/v4/tradfi/positions.
+nlohmann::json openCfdPositionRow(nlohmann::json position_id,
+                                  const std::string &dir, double volume,
+                                  double price_open,
+                                  std::int64_t time_create_sec)
+{
+    return nlohmann::json{
+        { "position_id", std::move(position_id) },
+        { "symbol", "XAUUSD" },
+        { "position_dir", dir },
+        { "volume", volume },
+        { "price_open", price_open },
+        { "commission", "-0.06" },
+        { "time_create", time_create_sec },
+    };
+}
+
+std::string positionsListBody(const nlohmann::json &list)
+{
+    return nlohmann::json{ { "data", { { "list", list } } } }.dump();
+}
+
+} // namespace
+
+TEST(OrderTrackerCfdNetTest, MarketOrderPositionsFirstExactIdSkipsOrdersList)
+{
+    // A CFD market order fills instantly and is absent from the open-orders
+    // list, so the immediate poll probes open positions by EXACT venue id first
+    // and skips the guaranteed-miss GET /tradfi/orders (0.33-0.64 s/open).
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    constexpr std::int64_t kPositionId = 72057594059428577LL;
+    pulse::test::HttpMockServer server;
+    server.setHandler(
+        [now_sec, kPositionId](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200,
+                         positionsListBody(nlohmann::json::array(
+                             { openCfdPositionRow(kPositionId, "Long", 0.01,
+                                                  3676.91, now_sec) })) };
+            }
+            if ("/api/v4/tradfi/orders" == req.path)
+            {
+                return { 500, R"({"message":"orders list must be skipped"})" };
+            }
+            return { 404, "{}" };
+        });
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    ExecutionReport captured;
+    tracker.setCompletionCallback(
+        [&captured](const ExecutionReport &report) { captured = report; });
+
+    const std::string order_id = std::to_string(kPositionId);
+    tracker.trackOrder(order_id, "XAUUSD", Side::Buy, OrderType::Market,
+                       0.01, 3676.90, "sim_mirror:pp-1300");
+    const auto status = tracker.pollOrderStatus(order_id);
+    ASSERT_TRUE(ok(status));
+    EXPECT_EQ(OrderStatus::Filled, value(status));
+    EXPECT_EQ(OrderStatus::Filled, captured.final_status);
+    EXPECT_DOUBLE_EQ(0.01, captured.filled_qty);
+    EXPECT_DOUBLE_EQ(3676.91, captured.avg_fill_price);
+    EXPECT_DOUBLE_EQ(0.06, captured.fees);
+    EXPECT_EQ(order_id, captured.exchange_position_id);
+    EXPECT_TRUE(tracker.activeOrders().empty());
+
+    const auto requests = server.requests();
+    ASSERT_EQ(1u, requests.size());
+    EXPECT_EQ("/api/v4/tradfi/positions", requests[0].path);
+}
+
+TEST(OrderTrackerCfdNetTest, MarketOrderPositionsMissFallsBackToOpenOrders)
+{
+    // A market order still resting (lagging fill) misses the exact-id
+    // position probe; the unchanged open-orders lookup must run next and see
+    // it Open rather than declaring a fill or cancelling it.
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    pulse::test::HttpMockServer server;
+    server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, positionsListBody(nlohmann::json::array()) };
+            }
+            if ("/api/v4/tradfi/orders" == req.path)
+            {
+                const nlohmann::json row{
+                    { "order_id", "77001" },
+                    { "state", 1 },
+                    { "finished", 0 },
+                    { "symbol", "XAUUSD" },
+                };
+                return { 200,
+                         nlohmann::json{ { "data",
+                                           { { "list",
+                                               nlohmann::json::array({ row }) } } } }
+                             .dump() };
+            }
+            return { 404, "{}" };
+        });
+    (void)now_sec;
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    bool callback_invoked = false;
+    tracker.setCompletionCallback(
+        [&callback_invoked](const ExecutionReport &)
+        { callback_invoked = true; });
+
+    tracker.trackOrder("77001", "XAUUSD", Side::Buy, OrderType::Market, 0.01,
+                       4400.0, "mirror");
+    const auto status = tracker.pollOrderStatus("77001");
+    ASSERT_TRUE(ok(status));
+    EXPECT_EQ(OrderStatus::Open, value(status));
+    EXPECT_FALSE(callback_invoked);
+    ASSERT_EQ(1u, tracker.activeOrders().size());
+
+    const auto requests = server.requests();
+    ASSERT_EQ(2u, requests.size());
+    EXPECT_EQ("/api/v4/tradfi/positions", requests[0].path);
+    EXPECT_EQ("/api/v4/tradfi/orders", requests[1].path);
+}
+
+TEST(OrderTrackerCfdNetTest, LimitOrderChecksOpenOrdersBeforePositions)
+{
+    // Resting order types keep the open-orders lookup first; a lookalike
+    // position row must not be consulted ahead of it.
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    pulse::test::HttpMockServer server;
+    server.setHandler(
+        [now_sec](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/orders" == req.path)
+            {
+                const nlohmann::json row{
+                    { "order_id", "88001" },
+                    { "state", 1 },
+                    { "finished", 0 },
+                    { "symbol", "XAUUSD" },
+                };
+                return { 200,
+                         nlohmann::json{ { "data",
+                                           { { "list",
+                                               nlohmann::json::array({ row }) } } } }
+                             .dump() };
+            }
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200,
+                         positionsListBody(nlohmann::json::array(
+                             { openCfdPositionRow("88001", "Long", 0.01,
+                                                  4400.0, now_sec) })) };
+            }
+            return { 404, "{}" };
+        });
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    tracker.trackOrder("88001", "XAUUSD", Side::Buy, OrderType::Limit, 0.01,
+                       4400.0, "limit-order");
+    const auto status = tracker.pollOrderStatus("88001");
+    ASSERT_TRUE(ok(status));
+    EXPECT_EQ(OrderStatus::Open, value(status));
+
+    const auto requests = server.requests();
+    ASSERT_EQ(1u, requests.size());
+    EXPECT_EQ("/api/v4/tradfi/orders", requests[0].path);
+}
+
+TEST(OrderTrackerCfdNetTest, PositionKeyFallbackDoesNotReuseAnotherOrdersPosition)
+{
+    // Order A claims the only matching position through the key fallback.
+    // Order B (same key, submitted just after, backdated past the grace) must
+    // witness the claimed venue id and cancel instead of filling twice.
+    const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+    pulse::test::HttpMockServer server;
+    server.setHandler(
+        [now_sec](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200,
+                         positionsListBody(nlohmann::json::array(
+                             { openCfdPositionRow("90001", "Long", 0.01,
+                                                  4400.0, now_sec) })) };
+            }
+            if ("/api/v4/tradfi/orders" == req.path
+                || "/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200,
+                         R"({"data":{"list":[]}})" };
+            }
+            return { 404, "{}" };
+        });
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    ExecutionReport captured;
+    tracker.setCompletionCallback(
+        [&captured](const ExecutionReport &report) { captured = report; });
+
+    tracker.trackOrder("A-INTERNAL", "XAUUSD", Side::Buy, OrderType::Market,
+                       0.01, 4400.0, "order-A");
+    const auto a_status = tracker.pollOrderStatus("A-INTERNAL");
+    ASSERT_TRUE(ok(a_status));
+    EXPECT_EQ(OrderStatus::Filled, value(a_status));
+    EXPECT_EQ("90001", captured.exchange_position_id);
+
+    captured = ExecutionReport{};
+    tracker.trackOrder("B-INTERNAL", "XAUUSD", Side::Buy, OrderType::Market,
+                       0.01, 4400.0, "order-B");
+    tracker.testBackdateTrackedOrder("B-INTERNAL", std::chrono::seconds{ 10 });
+    const auto b_status = tracker.pollOrderStatus("B-INTERNAL");
+    ASSERT_TRUE(ok(b_status));
+    EXPECT_EQ(OrderStatus::Cancelled, value(b_status));
+    EXPECT_EQ(OrderStatus::Cancelled, captured.final_status);
+    EXPECT_DOUBLE_EQ(0.0, captured.filled_qty);
+}
+
+TEST(OrderTrackerCfdNetTest, MalformedOrdersResponseFailsPollWithoutCancelling)
+{
+    // A transient 200 {"data":null} on the open-orders list must not throw
+    // type_error.306 nor be mistaken for "order absent": the poll fails and
+    // the order stays tracked.
+    pulse::test::HttpMockServer server;
+    server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, R"({"data":{"list":[]}})" };
+            }
+            if ("/api/v4/tradfi/orders" == req.path)
+            {
+                return { 200, R"({"data":null})" };
+            }
+            return { 404, "{}" };
+        });
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    tracker.trackOrder("66001", "XAUUSD", Side::Buy, OrderType::Limit, 0.01,
+                       4400.0, "malformed");
+    const auto status = tracker.pollOrderStatus("66001");
+    EXPECT_FALSE(ok(status));
+    ASSERT_EQ(1u, tracker.activeOrders().size());
+}
+
+TEST(OrderTrackerCfdNetTest, MalformedPositionsResponseKeepsOrderTracked)
+{
+    // A malformed open-positions reply is an inconclusive read, not an empty
+    // book: with no history the order must stay tracked (never cancelled).
+    pulse::test::HttpMockServer server;
+    server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/positions" == req.path)
+            {
+                return { 200, R"({"data":null})" };
+            }
+            if ("/api/v4/tradfi/orders" == req.path
+                || "/api/v4/tradfi/positions/history" == req.path)
+            {
+                return { 200, R"({"data":{"list":[]}})" };
+            }
+            return { 404, "{}" };
+        });
+    GateRestClient rest(mockExchangeConfig(server), MarketType::Cfd);
+    OrderTracker tracker(nullptr, rest, MarketType::Cfd, false);
+    tracker.trackOrder("66002", "XAUUSD", Side::Buy, OrderType::Market, 0.01,
+                       4400.0, "malformed-positions");
+    tracker.testBackdateTrackedOrder("66002", std::chrono::seconds{ 10 });
+    const auto status = tracker.pollOrderStatus("66002");
+    ASSERT_TRUE(ok(status));
+    EXPECT_NE(OrderStatus::Cancelled, value(status));
+    EXPECT_EQ(1u, tracker.activeOrders().size());
+}
+
 TEST_F(OrderTrackerCfdTest, FindCfdOrderByKey_MatchesByKeyNotId)
 {
     // The engine may track the POST's data.id ("47777") while the list

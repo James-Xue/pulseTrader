@@ -11,11 +11,15 @@ mechanic (structural SL/TP, the 1R target check, trailing stop, max_risk_usd,
 0.01 lots) inherited and untouched. It is a research/paper candidate, not a
 validated edge: the frozen research gate still decides promotion.
 
-Daily-cap semantics: a plan consumes the cap only when the inherited builder
-accepts it and returns an intent (i.e. after geometry, the minimum-risk and
-the R:R checks). A rejected plan therefore does not exhaust the day, unlike
-the first implementation, where six sub-minimum-risk plans could lock the
-member out with zero fills. The count is per UTC date and resets lazily.
+Daily-cap semantics: a slot is charged only after the leader accepts and
+submits the entry intent returned by ``on_bar`` (``on_entry_accepted``).
+Plans rejected by ``_build_intent`` (geometry, minimum risk, R:R) never
+return an intent, and intents the leader rejects (team pause, stale data,
+risk/budget caps, engine veto) never trigger the hook, so neither consumes
+the day. The first implementation charged inside the plan check and could
+lock the member out with zero fills; charging at intent creation could also
+burn all six slots on leader-rejected signals (observed 2026-12-22). The
+count is per UTC date and resets lazily.
 """
 
 from __future__ import annotations
@@ -64,13 +68,14 @@ class XauBouncyV2(XauBouncy):
     # ------------------------------------------------------------------
 
     def on_bar(self, bar: Any, ctx: MemberContext) -> Intent | None:
-        """Run the inherited bar loop and charge the cap only on a fill.
+        """Run the inherited bar loop and gate entries on the daily cap.
 
         The base ``on_bar`` counts nothing; its ``_entry_plan`` is called
         before ``_build_intent`` applies geometry/risk, so charging the cap
         there would let six rejected plans consume the whole day. This copy
-        keeps the base's aggregation/cooldown/warm-up semantics and moves the
-        cap check before the plan, the charge after the accepted intent.
+        keeps the base's aggregation/cooldown/warm-up semantics, checks the
+        cap before the plan, and leaves the actual charge to
+        :meth:`on_entry_accepted` once the leader accepts the intent.
         """
         if getattr(bar, "closed", False) is not True:
             return None
@@ -119,16 +124,20 @@ class XauBouncyV2(XauBouncy):
                 )
                 continue
 
-            # 4. Charge the cap only when the inherited builder returns an
-            #    intent; a geometry/risk/R:R rejection costs nothing.
+            # 4. Return the intent without charging the cap: the leader may
+            #    still reject it (team pause, risk caps, engine veto). The
+            #    slot is charged in on_entry_accepted after acceptance.
             plan = self._entry_plan(snapshot, ctx)
             if plan is None:
                 continue
             intent = self._build_intent(plan, snapshot, ctx)
             if intent is not None:
-                self._entries_today += 1
                 return intent
         return None
+
+    def on_entry_accepted(self) -> None:
+        """Charge one daily slot after the leader accepts the entry."""
+        self._entries_today += 1
 
     def _entry_plan(
         self, snapshot: Snapshot, ctx: MemberContext
