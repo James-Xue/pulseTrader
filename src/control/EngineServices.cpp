@@ -2175,10 +2175,19 @@ nlohmann::json EngineServices::market(const std::string &symbol,
     book["asks"] = feed->orderbookManager().topAsks(symbol, book_levels);
     j["order_book"] = book;
 
-    // Klines.
+    // Klines. Use the non-inserting lookup: a control/UI query for a symbol
+    // that is not in the active feed must not mutate the feed's buffer map
+    // (previously a lazy insert raced with strategy-thread reads).
     if (klines > 0)
     {
-        j["klines"] = feed->getKlineBuffer(symbol).snapshot(klines);
+        if (const auto *buffer = feed->findKlineBuffer(symbol))
+        {
+            j["klines"] = buffer->snapshot(klines);
+        }
+        else
+        {
+            j["klines"] = nlohmann::json::array();
+        }
     }
 
     return j;

@@ -269,3 +269,94 @@ TEST(MarketFeedStats, LastKlineFetchStartsEmpty)
     MarketFeed feed{ nullptr, rest, MarketType::Cfd };
     EXPECT_FALSE(feed.lastKlineFetchMs("XAUUSD").has_value());
 }
+
+// ---------------------------------------------------------------------------
+// Thread-safe per-symbol K-line buffer map (lazy insert race)
+// ---------------------------------------------------------------------------
+
+TEST(MarketFeedThreadSafety, GetKlineBufferReferenceStableAcrossLazyInserts)
+{
+    exchange::GateRestClient rest{ ExchangeConfig{}, MarketType::Cfd };
+    MarketFeed feed{ nullptr, rest, MarketType::Cfd };
+
+    auto &xau = feed.getKlineBuffer("XAUUSD");
+    Kline k;
+    k.open_time = 1000;
+    k.close_time = 61000;
+    k.open = 4000.0;
+    k.high = 4001.0;
+    k.low = 3999.0;
+    k.close = 4000.0;
+    k.closed = true;
+    ASSERT_TRUE(xau.updateOrPush(k));
+
+    for (int i = 0; i < 1000; ++i)
+    {
+        (void)feed.getKlineBuffer("SYM_" + std::to_string(i));
+    }
+
+    EXPECT_EQ(&xau, &feed.getKlineBuffer("XAUUSD"));
+    const auto latest = xau.latest();
+    ASSERT_TRUE(latest.has_value());
+    EXPECT_DOUBLE_EQ(4000.0, latest->close);
+    EXPECT_EQ(nullptr, feed.findKlineBuffer("UNKNOWN"));
+}
+
+TEST(MarketFeedThreadSafety, FindKlineBufferDoesNotInsert)
+{
+    exchange::GateRestClient rest{ ExchangeConfig{}, MarketType::Cfd };
+    MarketFeed feed{ nullptr, rest, MarketType::Cfd };
+
+    EXPECT_EQ(nullptr, feed.findKlineBuffer("BTC_USDT"));
+    EXPECT_EQ(nullptr, feed.findKlineBuffer("BTC_USDT"));
+
+    auto &created = feed.getKlineBuffer("BTC_USDT");
+    EXPECT_EQ(&created, feed.findKlineBuffer("BTC_USDT"));
+}
+
+TEST(MarketFeedThreadSafety, ConcurrentLazyCreationKeepsExistingData)
+{
+    exchange::GateRestClient rest{ ExchangeConfig{}, MarketType::Cfd };
+    MarketFeed feed{ nullptr, rest, MarketType::Cfd };
+
+    auto &xau = feed.getKlineBuffer("XAUUSD");
+    Kline k;
+    k.open_time = 1000;
+    k.close_time = 61000;
+    k.open = 4000.0;
+    k.high = 4001.0;
+    k.low = 3999.0;
+    k.close = 4000.0;
+    k.closed = true;
+    ASSERT_TRUE(xau.updateOrPush(k));
+
+    std::vector<std::jthread> threads;
+    for (int t = 0; t < 4; ++t)
+    {
+        threads.emplace_back([&feed, t]()
+        {
+            for (int i = 0; i < 250; ++i)
+            {
+                (void)feed.getKlineBuffer(
+                    "SYM_" + std::to_string(t * 1000 + i));
+            }
+        });
+    }
+    for (int t = 0; t < 2; ++t)
+    {
+        threads.emplace_back([&feed]()
+        {
+            for (int i = 0; i < 500; ++i)
+            {
+                const auto snap =
+                    feed.getKlineBuffer("XAUUSD").snapshot(10);
+                (void)snap;
+            }
+        });
+    }
+    threads.clear(); // jthread joins
+
+    const auto latest = feed.getKlineBuffer("XAUUSD").latest();
+    ASSERT_TRUE(latest.has_value());
+    EXPECT_DOUBLE_EQ(4000.0, latest->close);
+}

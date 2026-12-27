@@ -59,10 +59,15 @@ void MarketFeed::start(const std::vector<Symbol> &symbols)
         PULSE_LOG_WARN("market", "Failed to load symbol registry — continuing without metadata");
     }
 
-    // 2. Create per-symbol K-line buffers.
-    for (const auto &symbol : symbols)
+    // 2. Create per-symbol K-line buffers under the same mutex that guards
+    //    lookups/inserts (start() may race with warm-up get_market calls).
     {
-        m_klineBuffers.try_emplace(symbol, kKlineBufferCapacity);
+        std::unique_lock lock(m_klineBuffersMutex);
+        for (const auto &symbol : symbols)
+        {
+            m_klineBuffers.try_emplace(
+                symbol, std::make_unique<KlineBuffer>(kKlineBufferCapacity));
+        }
     }
 
     m_subscribedSymbols = symbols;
@@ -171,14 +176,34 @@ SymbolRegistry &MarketFeed::symbolRegistry()
 
 KlineBuffer &MarketFeed::getKlineBuffer(const Symbol &symbol)
 {
-    // Create buffer if it doesn't exist (lazy initialization).
-    auto it = m_klineBuffers.find(symbol);
-    if (it == m_klineBuffers.end())
+    // Fast path: the buffer already exists (the common case for configured
+    // symbols). The unique_ptr keeps its address stable across rehash, so the
+    // returned reference remains valid after the lock is released.
     {
-        m_klineBuffers.try_emplace(symbol, kKlineBufferCapacity);
-        it = m_klineBuffers.find(symbol);
+        std::shared_lock lock(m_klineBuffersMutex);
+        auto it = m_klineBuffers.find(symbol);
+        if (it != m_klineBuffers.end() && it->second)
+        {
+            return *it->second;
+        }
     }
-    return it->second;
+    // Slow path: lazily create a buffer for an unknown symbol. Multiple
+    // threads (e.g. control get_market + strategy/WS callbacks) may race
+    // here; the unique lock + double check makes the insertion safe.
+    std::unique_lock lock(m_klineBuffersMutex);
+    auto [it, inserted] = m_klineBuffers.try_emplace(symbol, nullptr);
+    if (!it->second)
+    {
+        it->second = std::make_unique<KlineBuffer>(kKlineBufferCapacity);
+    }
+    return *it->second;
+}
+
+const KlineBuffer *MarketFeed::findKlineBuffer(const Symbol &symbol) const
+{
+    std::shared_lock lock(m_klineBuffersMutex);
+    auto it = m_klineBuffers.find(symbol);
+    return it != m_klineBuffers.end() ? it->second.get() : nullptr;
 }
 
 OrderBookManager &MarketFeed::orderbookManager()

@@ -27,6 +27,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -108,6 +109,10 @@ class MarketFeed
     /// Note: KlineBuffer is per-symbol. Use getKlineBuffer(symbol) for a specific symbol.
     [[nodiscard]] KlineBuffer &getKlineBuffer(const Symbol &symbol);
 
+    /// Non-inserting, thread-safe lookup for control/UI read paths.
+    /// Returns nullptr when no buffer exists for `symbol` yet.
+    [[nodiscard]] const KlineBuffer *findKlineBuffer(const Symbol &symbol) const;
+
     /// Access the order book manager (read-only for strategy threads).
     [[nodiscard]] OrderBookManager &orderbookManager();
 
@@ -186,7 +191,10 @@ class MarketFeed
     TickerCache m_tickerCache;
     SymbolRegistry m_symbolRegistry;
     OrderBookManager m_orderbookManager;
-    std::unordered_map<Symbol, KlineBuffer> m_klineBuffers; ///< Per-symbol K-line buffers.
+    /// Per-symbol K-line buffers. unique_ptr keeps element addresses stable
+    /// across rehash; lookups/inserts are guarded by m_klineBuffersMutex.
+    std::unordered_map<Symbol, std::unique_ptr<KlineBuffer>> m_klineBuffers;
+    mutable std::shared_mutex m_klineBuffersMutex;
 
     std::vector<Symbol> m_subscribedSymbols;
 

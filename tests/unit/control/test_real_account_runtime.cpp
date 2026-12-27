@@ -147,6 +147,15 @@ TEST(RealAccountRuntimeTest, StartsServesStatusAndScopesItsTradeDb)
     const auto positions = runtime.services()->positions(/*reconcile=*/false);
     EXPECT_TRUE(positions.contains("positions"));
 
+    // klines>0 for a symbol with no buffer must return [] and MUST NOT insert
+    // into the feed's buffer map (control/UI query must be non-mutating).
+    EXPECT_EQ(nullptr, feed.findKlineBuffer("XAUUSD"));
+    const auto market = runtime.services()->market("XAUUSD", 0, 1, "cfd");
+    ASSERT_TRUE(market.contains("klines")) << market.dump();
+    EXPECT_TRUE(market["klines"].is_array());
+    EXPECT_TRUE(market["klines"].empty());
+    EXPECT_EQ(nullptr, feed.findKlineBuffer("XAUUSD"));
+
     // The effective trade DB is nested under the API-key fingerprint of the
     // follower's configured account directory.
     const AccountTradeDb expected =
