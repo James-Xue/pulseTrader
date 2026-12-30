@@ -8,7 +8,7 @@ import Pulse.Client
 ///
 /// The window is frameless so the sidebar, status toggles and window controls
 /// can share a single chrome band. The three window buttons sit at the
-/// top-right. Everything the native title bar used to provide is
+/// top-left. Everything the native title bar used to provide is
 /// reimplemented here: dragging
 /// (startSystemMove), double-click to maximize, edge and corner resizing
 /// (WindowResizer), and the three window buttons.
@@ -637,12 +637,27 @@ ApplicationWindow {
                 }
             }
 
-            // The title lives in the space left of the controls. Centring it
-            // over the whole bar let the right-aligned status cluster paint
-            // over it once the cluster grew to ~540 px.
-            Text {
+            // Window controls follow the standard macOS order at the top-left
+            // (requirement #14, 2026-12-30): red closes, yellow minimizes,
+            // green maximizes/restores. Red triggers the close request that
+            // the C++ TrayController turns into minimize-to-tray while a tray
+            // is available. Declared after titleBarMouse so it stays on top
+            // and receives clicks.
+            TrafficLights {
+                id: trafficLights
+
                 anchors.left: parent.left
                 anchors.leftMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                target: root
+            }
+
+            // The title lives between the traffic lights and the right-hand
+            // controls. Centring it over the whole bar let the right-aligned
+            // status cluster paint over it once the cluster grew to ~540 px.
+            Text {
+                anchors.left: trafficLights.right
+                anchors.leftMargin: 12
                 anchors.right: controlsRow.left
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
@@ -672,16 +687,6 @@ ApplicationWindow {
 
                 ThemeToggle {
                     anchors.verticalCenter: parent.verticalCenter
-                }
-
-                // Window controls live at the top-right. Colours are the macOS
-                // traffic lights, but the operator chose the mapping
-                // (2026-11-16): green minimizes, yellow maximizes, red closes
-                // at the far right (the C++ TrayController turns that close
-                // request into minimize-to-tray while a tray is available).
-                TrafficLights {
-                    anchors.verticalCenter: parent.verticalCenter
-                    target: root
                 }
             }
         }

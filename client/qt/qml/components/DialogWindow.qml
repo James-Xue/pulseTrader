@@ -9,7 +9,7 @@ import Pulse.Client
 /// do not match the frameless main window, and double-clicking a native title
 /// bar does not reliably maximize. This window reuses the main window's
 /// frameless chrome pattern instead:
-///   1. the same macOS traffic lights at the top-right (TrafficLights);
+///   1. the same macOS traffic lights at the top-left (TrafficLights);
 ///   2. dragging the title bar via startSystemMove, only after the pointer
 ///      travels past a small threshold so double-click still fires;
 ///   3. double-click on the title bar toggles maximized/restored;
@@ -129,11 +129,20 @@ Window {
                     }
                 }
 
-                Text {
+                TrafficLights {
+                    id: trafficLights
+
                     anchors.left: parent.left
                     anchors.leftMargin: 16
-                    anchors.right: controlsRow.left
-                    anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    target: root
+                }
+
+                Text {
+                    anchors.left: trafficLights.right
+                    anchors.leftMargin: 12
+                    anchors.right: parent.right
+                    anchors.rightMargin: 16
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.title
                     color: Style.text
@@ -141,20 +150,6 @@ Window {
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.2
                     elide: Text.ElideRight
-                }
-
-                Row {
-                    id: controlsRow
-
-                    anchors.right: parent.right
-                    anchors.rightMargin: 14
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.gap
-
-                    TrafficLights {
-                        anchors.verticalCenter: parent.verticalCenter
-                        target: root
-                    }
                 }
             }
 
