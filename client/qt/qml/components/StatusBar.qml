@@ -90,22 +90,13 @@ Row {
         font.pixelSize: 10
     }
 
-    Rectangle {
+    StatusPill {
         visible: root.controller && root.controller.tradingHalted
-        width: haltedLabel.implicitWidth + 12
-        height: 18
-        radius: Style.radiusSmall
         anchors.verticalCenter: parent.verticalCenter
-        color: Style.danger
-
-        SelectableText {
-            id: haltedLabel
-            anchors.centerIn: parent
-            text: qsTr("HALTED")
-            color: "white"
-            font.pixelSize: 10
-            font.bold: true
-        }
+        compact: true
+        solid: true
+        tone: "danger"
+        text: qsTr("HALTED")
     }
 
     FreshnessLabel {

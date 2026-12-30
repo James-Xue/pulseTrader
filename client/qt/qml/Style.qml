@@ -13,9 +13,13 @@ QtObject {
     property bool dark: true
 
     // -- Surfaces -----------------------------------------------------------
+    // macOS dark elevation: the window is darkest, cards lift above it, and
+    // controls sit a step above the cards. Cards stay a step below the sidebar
+    // so the two large surfaces stay distinct, and #242427 keeps danger text
+    // (#FF453A) at 4.5:1 on cards (WCAG AA).
     readonly property color windowBackground: dark ? "#1E1E1E" : "#ECECEC"
     readonly property color sidebarBackground: dark ? "#252528" : "#E4E4E7"
-    readonly property color contentBackground: dark ? "#1A1A1C" : "#FFFFFF"
+    readonly property color contentBackground: dark ? "#242427" : "#FFFFFF"
     readonly property color controlBackground: dark ? "#2C2C2E" : "#FFFFFF"
     readonly property color controlBackgroundHover: dark ? "#3A3A3C" : "#F7F7F8"
     readonly property color controlBackgroundPressed: dark ? "#48484A" : "#E8E8EA"
@@ -33,12 +37,14 @@ QtObject {
     readonly property color labelText: dark ? "#B8B8BE" : "#5A5A5F"
 
     // -- Accents ------------------------------------------------------------
-    readonly property color accent: "#0A84FF"
-    readonly property color accentPressed: "#0069D9"
-    readonly property color selection: "#0A84FF"
+    // Light mode uses the darker system variants that stay legible on white;
+    // dark mode uses the brighter dark-appearance variants.
+    readonly property color accent: dark ? "#0A84FF" : "#007AFF"
+    readonly property color accentPressed: dark ? "#0069D9" : "#0062CC"
+    readonly property color selection: dark ? "#0A84FF" : "#007AFF"
     readonly property color success: dark ? "#30D158" : "#30A46C"
     readonly property color warning: dark ? "#FFD60A" : "#E5A000"
-    readonly property color danger: "#FF453A"
+    readonly property color danger: dark ? "#FF453A" : "#D70015"
 
     // -- Engine identity ----------------------------------------------------
     //
@@ -63,7 +69,7 @@ QtObject {
     /// Zebra stripe for dense tables. One step above contentBackground: just
     /// enough contrast to trace a row across many columns, quiet enough that
     /// alternate rows do not compete with the data.
-    readonly property color rowAlternate: dark ? "#232326" : "#F7F7F9"
+    readonly property color rowAlternate: dark ? "#2C2C2E" : "#F7F7F9"
     readonly property color disabledText: dark ? "#6E6E73" : "#AEAEB2"
     readonly property color disabledSurface: dark ? "#242426" : "#F2F2F7"
     readonly property color disabledBorder: dark ? "#3A3A3C" : "#D8D8DC"

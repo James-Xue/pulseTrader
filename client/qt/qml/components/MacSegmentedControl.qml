@@ -21,6 +21,23 @@ Item {
     activeFocusOnTab: true
     opacity: enabled ? 1.0 : 0.45
 
+    /// Mirrors Control.visualFocus on a plain Item: the focus ring shows for
+    /// keyboard focus (Tab / arrow keys) and stays hidden after a mouse click,
+    /// matching MacButton, MacSwitch and MacCheckBox.
+    readonly property bool visualFocus: root.activeFocus && !root._mouseFocus
+    /// Set by mouse activation and cleared when focus leaves, so regaining
+    /// focus with Tab shows the ring again.
+    property bool _mouseFocus: false
+
+    onActiveFocusChanged: {
+        if (!root.activeFocus) {
+            root._mouseFocus = false
+        }
+    }
+
+    /// Inset of the segment trough; shared with the hover-hit calculation.
+    readonly property int _troughMargin: 2
+
     /// Left/right move the selection, matching the visual segment order.
     function activateStep(delta) {
         const next = Math.min(root.items.length - 1,
@@ -30,6 +47,13 @@ Item {
         }
     }
 
+    /// Mouse activation: focus the control without showing the keyboard ring.
+    function activateByMouse(index) {
+        root._mouseFocus = true
+        root.forceActiveFocus()
+        root.activated(index)
+    }
+
     Keys.onLeftPressed: root.activateStep(-1)
     Keys.onRightPressed: root.activateStep(1)
 
@@ -37,6 +61,29 @@ Item {
         Math.max(1, root.items.length) > 0
         ? segments.width / Math.max(1, root.items.length)
         : segments.width
+
+    HoverHandler {
+        id: hoverHandler
+    }
+
+    /// Unselected segment under the pointer, or -1. Driving the highlight from
+    /// the root keeps the Repeater delegate free of extra context lookups.
+    readonly property int hoverIndex: {
+        if (!hoverHandler.hovered || !root.enabled || root.items.length === 0) {
+            return -1
+        }
+        const px = hoverHandler.point.position.x - root._troughMargin
+        const py = hoverHandler.point.position.y - root._troughMargin
+        if (px < 0 || py < 0 || px >= segments.width || py >= segments.height) {
+            return -1
+        }
+        const segment = Math.floor(px / root.segmentWidth)
+        if (segment < 0 || segment >= root.items.length
+            || segment === root.currentIndex) {
+            return -1
+        }
+        return segment
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -50,7 +97,20 @@ Item {
         id: segments
 
         anchors.fill: parent
-        anchors.margins: 2
+        anchors.margins: root._troughMargin
+
+        /// Subtle macOS-style hover cue for unselected segments.
+        Rectangle {
+            id: hoverHighlight
+
+            visible: root.hoverIndex >= 0
+            x: root.hoverIndex * root.segmentWidth + 1
+            y: 1
+            width: Math.max(0, root.segmentWidth - 2)
+            height: segments.height - 2
+            radius: Style.radiusSmall
+            color: Style.hoverRow
+        }
 
         Rectangle {
             id: pill
@@ -90,10 +150,7 @@ Item {
                     anchors.fill: parent
                     enabled: root.enabled
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        root.forceActiveFocus()
-                        root.activated(index)
-                    }
+                    onClicked: root.activateByMouse(index)
                 }
             }
         }
@@ -107,6 +164,6 @@ Item {
         color: "transparent"
         border.width: 2
         border.color: Style.focusRing
-        visible: root.activeFocus && root.enabled
+        visible: root.visualFocus && root.enabled
     }
 }

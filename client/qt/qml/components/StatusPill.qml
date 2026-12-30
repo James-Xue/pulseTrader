@@ -16,6 +16,9 @@ Rectangle {
     /// up | down (up/down follow the global red-up/green-down preference)
     property string tone: "neutral"
     property bool compact: false
+    /// Paint the tone at full strength with a contrasting label instead of a
+    /// low-alpha tint (used for solid danger callouts such as HALTED).
+    property bool solid: false
 
     readonly property color toneColor: {
         if ("success" === root.tone) {
@@ -48,6 +51,12 @@ Rectangle {
         return Style.labelText
     }
 
+    /// Foreground matching the background: the tone itself on a tinted pill,
+    /// or white/near-black on a solid pill (warning yellow needs dark ink).
+    readonly property color labelColor: root.solid && "neutral" !== root.tone
+        ? ("warning" === root.tone ? "#1D1D1F" : "white")
+        : root.toneColor
+
     /// An empty label usually means "the mode is not known yet"; rendering a
     /// coloured blank pill there would imply knowledge the client lacks.
     visible: root.text.length > 0
@@ -57,8 +66,10 @@ Rectangle {
     radius: Style.radiusSmall
     color: "neutral" === root.tone
            ? (Style.dark ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(0, 0, 0, 0.06))
-           : Qt.rgba(root.toneColor.r, root.toneColor.g, root.toneColor.b,
-                     Style.dark ? 0.18 : 0.12)
+           : (root.solid
+              ? root.toneColor
+              : Qt.rgba(root.toneColor.r, root.toneColor.g, root.toneColor.b,
+                        Style.dark ? 0.18 : 0.12))
     border.width: "neutral" === root.tone ? 1 : 0
     border.color: Style.separator
 
@@ -67,7 +78,7 @@ Rectangle {
 
         anchors.centerIn: parent
         text: root.text
-        color: root.toneColor
+        color: root.labelColor
         font.pixelSize: root.compact ? 9 : 10
         font.weight: Font.DemiBold
         font.letterSpacing: 0.3
