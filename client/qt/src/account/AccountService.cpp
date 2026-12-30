@@ -1,10 +1,12 @@
 #include "account/AccountService.hpp"
 
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileDevice>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStringList>
@@ -59,6 +61,141 @@ QString unlockPasswordFilePath(const QString& vaultFilePath)
 
     return QFileInfo(vaultFilePath).absolutePath()
         + QStringLiteral("/vault.pass");
+}
+
+/// Outcome of the shared owner-only guard for the local password file.
+enum class PasswordFileStatus
+{
+    Ready,
+    Missing,
+    Unsafe,
+};
+
+/// Apply the auto-unlock password file policy: a regular, non-symlink file
+/// owned by the current effective user with no group/other permission bits.
+/// `reason` receives a short, non-secret explanation when the file is not
+/// ready. Shared by tryAutoUnlock() and changePassword() so both enforce the
+/// same rules.
+PasswordFileStatus passwordFileStatus(const QFileInfo& info, QString* reason)
+{
+    // Check the link first: exists() and permissions would otherwise follow it
+    // to the target and validate the wrong file.
+    if (info.isSymLink())
+    {
+        if (reason)
+        {
+            *reason = QStringLiteral("password file must not be a symlink");
+        }
+        return PasswordFileStatus::Unsafe;
+    }
+
+    if (!info.exists())
+    {
+        if (reason)
+        {
+            *reason = QStringLiteral("password file is missing");
+        }
+        return PasswordFileStatus::Missing;
+    }
+
+    if (!info.isFile())
+    {
+        if (reason)
+        {
+            *reason = QStringLiteral("password file is not a regular file");
+        }
+        return PasswordFileStatus::Unsafe;
+    }
+
+#ifdef Q_OS_UNIX
+    if (info.ownerId() != static_cast<uint>(::geteuid()))
+    {
+        if (reason)
+        {
+            *reason = QStringLiteral(
+                "password file is not owned by the current user");
+        }
+        return PasswordFileStatus::Unsafe;
+    }
+#endif
+
+    const QFileDevice::Permissions permissions = info.permissions();
+
+    if (permissions.testFlag(QFileDevice::ReadGroup)
+        || permissions.testFlag(QFileDevice::WriteGroup)
+        || permissions.testFlag(QFileDevice::ExeGroup)
+        || permissions.testFlag(QFileDevice::ReadOther)
+        || permissions.testFlag(QFileDevice::WriteOther)
+        || permissions.testFlag(QFileDevice::ExeOther))
+    {
+        if (reason)
+        {
+            *reason = QStringLiteral(
+                "password file permissions are not owner-only");
+        }
+        return PasswordFileStatus::Unsafe;
+    }
+
+    return PasswordFileStatus::Ready;
+}
+
+/// Atomically replace the local password file with the password plus LF. The
+/// 0600 mode is set on the temporary file before commit so the rename cannot
+/// expose a wider mode; the temporary byte buffer is wiped afterwards. `error`
+/// receives a non-secret reason on failure, and the password is never logged.
+bool writeUnlockPasswordFile(const QString& path, const QString& password,
+                             QString* error)
+{
+    QByteArray content = password.toUtf8();
+    content.append('\n');
+
+    QSaveFile out(path);
+
+    if (!out.open(QIODevice::WriteOnly))
+    {
+        SecretStore::wipe(content);
+        if (error)
+        {
+            *error = out.errorString();
+        }
+        return false;
+    }
+
+    if (!out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+    {
+        out.cancelWriting();
+        SecretStore::wipe(content);
+        if (error)
+        {
+            *error = QStringLiteral("cannot set owner-only permissions");
+        }
+        return false;
+    }
+
+    const bool written = (out.write(content) == content.size());
+    SecretStore::wipe(content);
+
+    if (!written)
+    {
+        const QString message = out.errorString();
+        out.cancelWriting();
+        if (error)
+        {
+            *error = message;
+        }
+        return false;
+    }
+
+    if (!out.commit())
+    {
+        if (error)
+        {
+            *error = out.errorString();
+        }
+        return false;
+    }
+
+    return true;
 }
 
 QString profileString(const QJsonObject& payload, const char* key)
@@ -221,32 +358,22 @@ void AccountService::tryAutoUnlock()
 {
     const QString path = unlockPasswordFilePath(vaultPath());
     const QFileInfo info(path);
+    QString reason;
+    const PasswordFileStatus status = passwordFileStatus(info, &reason);
 
-    // 1. Fail closed unless this is a plain file, not a symlink, owned by the
-    //    current effective user and inaccessible to group/other. Check the
-    //    link first: exists() and permissions would otherwise follow it to the
-    //    target and validate the wrong file.
-    if (info.isSymLink() || !info.exists() || !info.isFile())
+    // 1. Fail closed unless the file passes the shared owner-only guard.
+    //    Deleting or renaming the file is the supported opt-out, so a missing
+    //    file is debug-only; unsafe files and failures warn without ever
+    //    logging the password or file contents.
+    if (status == PasswordFileStatus::Missing)
     {
+        qDebug() << "vault auto-unlock skipped: password file is missing";
         return;
     }
 
-#ifdef Q_OS_UNIX
-    if (info.ownerId() != static_cast<uint>(::geteuid()))
+    if (status != PasswordFileStatus::Ready)
     {
-        return;
-    }
-#endif
-
-    const QFileDevice::Permissions permissions = info.permissions();
-
-    if (permissions.testFlag(QFileDevice::ReadGroup)
-        || permissions.testFlag(QFileDevice::WriteGroup)
-        || permissions.testFlag(QFileDevice::ExeGroup)
-        || permissions.testFlag(QFileDevice::ReadOther)
-        || permissions.testFlag(QFileDevice::WriteOther)
-        || permissions.testFlag(QFileDevice::ExeOther))
-    {
+        qWarning().noquote() << "vault auto-unlock skipped:" << reason;
         return;
     }
 
@@ -256,6 +383,7 @@ void AccountService::tryAutoUnlock()
 
     if (!file.open(QIODevice::ReadOnly))
     {
+        qWarning() << "vault auto-unlock skipped: password file could not be opened";
         return;
     }
 
@@ -263,6 +391,7 @@ void AccountService::tryAutoUnlock()
 
     if (!file.atEnd() && !line.endsWith('\n'))
     {
+        qWarning() << "vault auto-unlock skipped: password file first line is too long";
         return;
     }
 
@@ -275,12 +404,13 @@ void AccountService::tryAutoUnlock()
 
     if (line.isEmpty())
     {
+        qWarning() << "vault auto-unlock skipped: password file is empty";
         return;
     }
 
     // 3. One decryption attempt with the derived key kept in memory for this
-    //    session. A failure (wrong password, tampered vault, I/O error) is
-    //    silent and leaves manual login available.
+    //    session. A failure (wrong password, tampered vault, I/O error) leaves
+    //    manual login available.
     QString error;
     QByteArray key;
     const QString password = QString::fromUtf8(line);
@@ -291,6 +421,7 @@ void AccountService::tryAutoUnlock()
     if (!payload.has_value())
     {
         SecretStore::wipe(key);
+        qWarning() << "vault auto-unlock skipped: stored password did not unlock the vault";
         return;
     }
 
@@ -444,6 +575,30 @@ bool AccountService::changePassword(const QString& currentPassword,
 
     SecretStore::wipe(m_key);
     m_key = newKey;
+
+    // 5. Keep an existing owner-only local password file in sync so a
+    //    restarted client can still auto-unlock. Never create it: deleting or
+    //    renaming the file is how the operator disables auto-unlock, and an
+    //    unsafe file is left untouched. A sync failure does not undo the
+    //    successful rotation above; only a warning without the password or
+    //    file contents is emitted, and the next start falls back to manual
+    //    login.
+    const QString passwordPath = unlockPasswordFilePath(vaultPath());
+    const PasswordFileStatus passwordFile =
+        passwordFileStatus(QFileInfo(passwordPath), nullptr);
+
+    if (passwordFile == PasswordFileStatus::Ready)
+    {
+        QString writeError;
+
+        if (!writeUnlockPasswordFile(passwordPath, newPassword, &writeError))
+        {
+            qWarning().noquote()
+                << "vault password file not updated after password change:"
+                << writeError;
+        }
+    }
+
     emit stateChanged();
     return true;
 }

@@ -27,8 +27,11 @@ ETH_USDT quotes, positions, orders, signals and the five strategies.
 for a client restart. The restart is required because the embedded GT
 runtime finalizes CPython when its engine stops and cannot re-initialize in
 the same process (`GtRuntime::start()` refuses with "restart the process").
-The vault password is never stored, so an automatic relaunch could not
-unlock it anyway.
+The vault is unlocked on restart only through the operator-authorized local
+exception (2026-12-30): an owner-only 0600 `vault.pass` next to `vault.bin`
+(or `PULSE_VAULT_PASSWORD_FILE`) lets the client auto-unlock and auto-connect
+without operator input; deleting or renaming that file disables auto-unlock,
+and it is never committed.
 
 ## Generated ETH profile
 

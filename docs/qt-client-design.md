@@ -876,7 +876,7 @@ Do not change `dispatchLine` semantics while doing this: all 12 dispatch tests a
 
 The desktop client adds a local gate in front of the control socket:
 
-1. **Account.** First launch asks for a username and password; later launches ask for the password. The password is never stored. It derives a 256-bit key with PBKDF2-HMAC-SHA256 (600k iterations, random 16-byte salt).
+1. **Account.** First launch asks for a username and password; later launches ask for the password. The password is never stored in the vault. It derives a 256-bit key with PBKDF2-HMAC-SHA256 (600k iterations, random 16-byte salt). Operator-authorized local exception (2026-12-30): an owner-only 0600 `vault.pass` file next to `vault.bin` (or `PULSE_VAULT_PASSWORD_FILE`) enables unattended auto-unlock and startup auto-connect; deleting or renaming that file disables auto-unlock, and it is never committed.
 2. **Vault.** `~/.config/pulseTrader/vault.bin` (0600) holds `{username, profile}` encrypted with AES-256-GCM and a fresh 96-bit IV per save. A wrong password fails the GCM tag check, so no password hash exists on disk.
 3. **Profile.** The unlocked screen selects Gate.io, the network (mainnet/testnet) and the market (spot/futures/cfd), then collects the API key and secret. Gate.io testnet is futures-only, so the market is pinned to futures while testnet is selected.
 4. **Engine ownership.** Connect writes a per-run TOML into the user runtime directory (`$XDG_RUNTIME_DIR/pulseTrader`, tmpfs), spawns `pulsetrader --config <path>`, and deletes the config on stop. The generated config always sets `signal_only = true`: the desktop client streams signals and balances but never places orders.

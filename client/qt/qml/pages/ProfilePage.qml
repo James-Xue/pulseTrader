@@ -57,8 +57,10 @@ Rectangle {
                                      && root.engine.connectionState === EngineController.Connecting)
 
     /// Auto-connect fires once per unlock when a saved profile exists, so the
-    /// operator no longer has to click Connect after typing the password.
-    /// Reset by signOut(); a failed attempt leaves the form visible.
+    /// operator no longer has to click Connect after typing the password or
+    /// after a vault auto-unlock on launch. Latched (never reset) on
+    /// disconnect/sign-out so returning to this page does not re-attach; a
+    /// failed attempt leaves the form visible.
     property bool autoConnectTried: false
 
     /// Once a connection has been requested the shell stays visible even
@@ -69,10 +71,11 @@ Rectangle {
 
     /// Copy the decrypted profile into the form.
     ///
-    /// This must run when the page becomes visible, not only at construction:
-    /// StackLayout instantiates every child at startup, while the vault is
-    /// still locked and the profile getters return empty strings. Reloading on
-    /// unlock is what saves the user from retyping the API key every session.
+    /// This runs both when the page becomes visible and at construction:
+    /// StackLayout instantiates every child at startup, so a manually locked
+    /// vault still returns empty profile getters here and reloading on unlock
+    /// saves the user from retyping the API key every session. With vault
+    /// auto-unlock the profile is already decrypted before QML is created.
     function reloadProfile() {
         if (!root.account) {
             return
@@ -87,22 +90,44 @@ Rectangle {
         symbolsField.text = root.account.profileSymbols
     }
 
-    Component.onCompleted: root.reloadProfile()
+    /// Guarded one-shot auto-connect. Called from both Component.onCompleted
+    /// and onVisibleChanged because the two startup shapes differ: with vault
+    /// auto-unlock the vault is already unlocked and StackLayout makes this
+    /// page its initial current child, so `visible` starts true and
+    /// onVisibleChanged never fires. StackLayout sets non-current children
+    /// visible=false, which also keeps the headless capture / PULSE_CLIENT_HOST
+    /// shell path from auto-connecting while this page is off-screen.
+    function maybeAutoConnect() {
+        if (!root.visible
+            || root.autoConnectTried
+            || !root.engine
+            || !root.account) {
+            return
+        }
+
+        const ready = root.engine.connectionState === EngineController.Disconnected
+            && (root.paperMode
+                || (root.account.profileApiKey.length > 0
+                    && root.account.profileApiSecret.length > 0))
+
+        if (!ready) {
+            return
+        }
+
+        root.autoConnectTried = true
+        Qt.callLater(function() { root.connectNow() })
+    }
+
+    Component.onCompleted: {
+        root.reloadProfile()
+        root.maybeAutoConnect()
+    }
 
     // Fired when the vault unlocks and this page replaces the login form.
     onVisibleChanged: {
         if (visible) {
             root.reloadProfile()
-            if (!root.autoConnectTried
-                && root.engine
-                && root.engine.connectionState === EngineController.Disconnected
-                && root.account
-                && (root.paperMode
-                    || (root.account.profileApiKey.length > 0
-                        && root.account.profileApiSecret.length > 0))) {
-                root.autoConnectTried = true
-                Qt.callLater(function() { root.connectNow() })
-            }
+            root.maybeAutoConnect()
         }
     }
 

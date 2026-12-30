@@ -22,6 +22,24 @@ QFileDevice::Permissions ownerReadWrite()
     return QFileDevice::ReadOwner | QFileDevice::WriteOwner;
 }
 
+/// QFileInfo::permissions() reports the ReadUser/WriteUser alias flags for
+/// owner bits on Unix, so exact flag equality against ownerReadWrite() does
+/// not work; check the effective owner-only 0600 shape instead.
+bool isOwnerReadWriteOnly(const QFileInfo& info)
+{
+    const QFileDevice::Permissions permissions = info.permissions();
+
+    return permissions.testFlag(QFileDevice::ReadOwner)
+        && permissions.testFlag(QFileDevice::WriteOwner)
+        && !permissions.testFlag(QFileDevice::ExeOwner)
+        && !permissions.testFlag(QFileDevice::ReadGroup)
+        && !permissions.testFlag(QFileDevice::WriteGroup)
+        && !permissions.testFlag(QFileDevice::ExeGroup)
+        && !permissions.testFlag(QFileDevice::ReadOther)
+        && !permissions.testFlag(QFileDevice::WriteOther)
+        && !permissions.testFlag(QFileDevice::ExeOther);
+}
+
 QString passwordFilePathIn(const QString& directory)
 {
     return directory + QStringLiteral("/vault.pass");
@@ -79,6 +97,7 @@ private slots:
     void autoUnlocksFromOwnerOnlyPasswordFile();
     void autoUnlockRejectsUnsafeFile();
     void autoUnlockRespectsEnvOverride();
+    void changePasswordUpdatesPasswordFile();
 
 private:
     QString m_vaultDirectory;
@@ -438,6 +457,138 @@ void TestAccountService::autoUnlockRespectsEnvOverride()
     QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
     QCOMPARE(service.username(), QStringLiteral("envtester"));
 
+    qunsetenv("PULSE_VAULT_PASSWORD_FILE");
+}
+
+void TestAccountService::changePasswordUpdatesPasswordFile()
+{
+    resetVaultDirectory(m_vaultDirectory);
+
+    const QString oldPassword = QStringLiteral("dummy-old-pass");
+    const QString rotatedPassword = QStringLiteral("dummy-new-pass");
+    const QString nextPassword = QStringLiteral("dummy-next-pass");
+    const QString finalPassword = QStringLiteral("dummy-final-pass");
+    const QString overridePassword = QStringLiteral("dummy-override-pass");
+
+    {
+        AccountService creator;
+        creator.createAccount(QStringLiteral("tester"), oldPassword,
+                              oldPassword);
+        QVERIFY2(creator.unlocked(), qPrintable(creator.lastError()));
+        QVERIFY2(creator.saveProfile(QStringLiteral("mainnet"),
+                                     QStringLiteral("cfd"),
+                                     QStringLiteral("key"),
+                                     QStringLiteral("secret"), QString(),
+                                     QStringLiteral("XAUUSD")),
+                 qPrintable(creator.lastError()));
+    }
+
+    const QString defaultPath = passwordFilePathIn(m_vaultDirectory);
+
+    // 1. An existing owner-only password file is atomically replaced with
+    //    the new password and stays owner-only (0600).
+    QVERIFY(writePasswordFile(defaultPath, oldPassword.toUtf8() + '\n'));
+    {
+        AccountService service;
+        QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+        QVERIFY2(service.changePassword(oldPassword, rotatedPassword,
+                                        rotatedPassword),
+                 qPrintable(service.lastError()));
+        QVERIFY(service.unlocked());
+    }
+    QVERIFY(!QFileInfo(defaultPath).isSymLink());
+    QVERIFY2(isOwnerReadWriteOnly(QFileInfo(defaultPath)),
+             "password file must stay owner-only 0600 after rotation");
+    {
+        QFile rewritten(defaultPath);
+        QVERIFY(rewritten.open(QIODevice::ReadOnly));
+        QCOMPARE(rewritten.readAll(),
+                 QByteArray(rotatedPassword.toUtf8() + '\n'));
+    }
+
+    // A fresh service auto-unlocks with the rotated password: stale file
+    // content would fail the GCM tag check and leave it locked.
+    {
+        AccountService service;
+        QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+        QCOMPARE(service.profileMarket(), QStringLiteral("cfd"));
+    }
+
+    // 2. A missing password file is not created by a rotation; deleting it
+    //    disables auto-unlock and leaves manual login in charge.
+    QVERIFY(QFile::remove(defaultPath));
+    {
+        AccountService service;
+        QVERIFY(!service.unlocked());
+        service.unlock(QStringLiteral("tester"), rotatedPassword);
+        QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+        QVERIFY2(service.changePassword(rotatedPassword, nextPassword,
+                                        nextPassword),
+                 qPrintable(service.lastError()));
+    }
+    QVERIFY(!QFileInfo::exists(defaultPath));
+
+    // 3. A file that fails the owner-only guards is left untouched while the
+    //    vault rotation itself still succeeds.
+    const QByteArray unsafeContent =
+        QByteArrayLiteral("dummy-unsafe-old-password\n");
+    const QFileDevice::Permissions unsafePermissions =
+        ownerReadWrite() | QFileDevice::ReadGroup;
+    QVERIFY(writePasswordFile(defaultPath, unsafeContent, unsafePermissions));
+    const QFileDevice::Permissions unsafePermissionsBefore =
+        QFileInfo(defaultPath).permissions();
+    QVERIFY(unsafePermissionsBefore.testFlag(QFileDevice::ReadGroup));
+    {
+        AccountService service;
+        QVERIFY(!service.unlocked());
+        service.unlock(QStringLiteral("tester"), nextPassword);
+        QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+        QVERIFY2(service.changePassword(nextPassword, finalPassword,
+                                        finalPassword),
+                 qPrintable(service.lastError()));
+    }
+    {
+        QFile stillUnsafe(defaultPath);
+        QVERIFY(stillUnsafe.open(QIODevice::ReadOnly));
+        QCOMPARE(stillUnsafe.readAll(), unsafeContent);
+        QFileInfo info(defaultPath);
+        info.refresh();
+        QCOMPARE(info.permissions(), unsafePermissionsBefore);
+    }
+
+    // 4. PULSE_VAULT_PASSWORD_FILE overrides the default path, so only the
+    //    configured file is kept in sync.
+    QVERIFY(QFile::remove(defaultPath));
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString overridePath =
+        tempDir.filePath(QStringLiteral("override.pass"));
+    QVERIFY(writePasswordFile(overridePath, finalPassword.toUtf8() + '\n'));
+    QVERIFY(qputenv("PULSE_VAULT_PASSWORD_FILE", overridePath.toLocal8Bit()));
+    {
+        AccountService service;
+        QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+        QVERIFY2(service.changePassword(finalPassword, overridePassword,
+                                        overridePassword),
+                 qPrintable(service.lastError()));
+    }
+    qunsetenv("PULSE_VAULT_PASSWORD_FILE");
+
+    {
+        QFile overrideFile(overridePath);
+        QVERIFY(overrideFile.open(QIODevice::ReadOnly));
+        QCOMPARE(overrideFile.readAll(),
+                 QByteArray(overridePassword.toUtf8() + '\n'));
+    }
+    QVERIFY2(isOwnerReadWriteOnly(QFileInfo(overridePath)),
+             "overridden password file must be owner-only 0600 after rotation");
+    QVERIFY(!QFileInfo::exists(defaultPath));
+
+    QVERIFY(qputenv("PULSE_VAULT_PASSWORD_FILE", overridePath.toLocal8Bit()));
+    {
+        AccountService service;
+        QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+    }
     qunsetenv("PULSE_VAULT_PASSWORD_FILE");
 }
 
