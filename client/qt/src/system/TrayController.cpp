@@ -163,9 +163,9 @@ void TrayController::restoreWindow()
         return;
     }
 
-    // 1. Clear Minimized state first: a window that the green button sent to
-    //    the taskbar must come back normally, not minimised. windowStates()
-    //    keeps other flags (for example Maximized) intact.
+    // 1. Clear Minimized state first: a window that the yellow minimize
+    //    button sent to the taskbar must come back normally, not minimised.
+    //    windowStates() keeps other flags (for example Maximized) intact.
     Qt::WindowStates states = m_window->windowStates();
     if (QWindow::Minimized == m_window->visibility()
         || states.testFlag(Qt::WindowMinimized))

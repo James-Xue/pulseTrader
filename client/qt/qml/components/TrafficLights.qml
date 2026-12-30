@@ -54,13 +54,14 @@ Row {
             // Text carries no pointer handling and is declared before the
             // MouseArea, so the MouseArea stays on top and receives every
             // click; being centred on the fixed 12 px dot it never shifts the
-            // Row layout. Black at 0.8 alpha keeps every glyph at least 4.2:1
-            // on the base and hovered dot colours.
+            // Row layout. Black at 0.9 alpha keeps every glyph at least 4.5:1
+            // on the base and hovered dot colours; the tightest case is the
+            // red hover dot at 4.75:1.
             Text {
                 anchors.centerIn: parent
                 visible: root.groupHovered
                 text: dot.modelData.glyph
-                color: Qt.rgba(0.0, 0.0, 0.0, 0.8)
+                color: Qt.rgba(0.0, 0.0, 0.0, 0.9)
                 font.pixelSize: Style.fontSizeCaption
                 font.weight: Font.Bold
             }
