@@ -13,6 +13,18 @@ namespace pulse::risk
 
 using namespace pulse::logging;
 
+namespace
+{
+
+// Positive equity at or below this floor is dust, not a tradable balance: it
+// is treated like a depleted account so the breaker latches once instead of
+// oscillating through the implausible-drop confirmation path on every
+// heartbeat (2026-12-29: 0.002 USD equity printed as "0.00" against a 206.48
+// peak). Kept file-local so thresholds and the public header stay unchanged.
+constexpr double kDepletedEquityFloor = 0.01;
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // Drawdown equity aggregation
 // ---------------------------------------------------------------------------
@@ -153,7 +165,7 @@ void DrawdownGuard::seedEquity(double peak_equity, double daily_start_equity,
         || !std::isfinite(daily_start_equity) || daily_start_equity <= 0.0)
     {
         PULSE_LOG_WARN("risk",
-            "Ignoring invalid drawdown seed (peak {:.2f}, daily {:.2f})",
+            "Ignoring invalid drawdown seed (peak {:.6g}, daily {:.6g})",
             peak_equity, daily_start_equity);
         return;
     }
@@ -166,7 +178,7 @@ void DrawdownGuard::seedEquity(double peak_equity, double daily_start_equity,
     clearPendingSteps();
 
     PULSE_LOG_INFO("risk",
-        "Seeded drawdown baselines — peak {:.2f}, daily start {:.2f}, "
+        "Seeded drawdown baselines — peak {:.6g}, daily start {:.6g}, "
         "UTC day {}",
         m_peakEquity, m_dailyStartEquity, m_dayKey);
 }
@@ -212,9 +224,9 @@ void DrawdownGuard::applyExternalFlow(double flow)
         }
 
         PULSE_LOG_INFO("risk",
-            "External flow {:+.2f} (profit-first: profit {:.2f}, "
-            "principal {:.2f}) applied to drawdown baselines "
-            "(peak {:.2f}, daily start {:.2f})",
+            "External flow {:+.6g} (profit-first: profit {:.6g}, "
+            "principal {:.6g}) applied to drawdown baselines "
+            "(peak {:.6g}, daily start {:.6g})",
             flow, std::min(withdrawal, profit), principal,
             m_peakEquity, m_dailyStartEquity);
         return;
@@ -234,8 +246,8 @@ void DrawdownGuard::applyExternalFlow(double flow)
     }
 
     PULSE_LOG_INFO("risk",
-        "External flow {:+.2f} applied to drawdown baselines "
-        "(peak {:.2f}, daily start {:.2f})",
+        "External flow {:+.6g} applied to drawdown baselines "
+        "(peak {:.6g}, daily start {:.6g})",
         flow, m_peakEquity, m_dailyStartEquity);
 }
 
@@ -272,23 +284,38 @@ bool DrawdownGuard::acceptSnapshotLocked(double equity)
     if (!std::isfinite(equity))
     {
         PULSE_LOG_WARN("risk",
-            "Ignoring non-finite equity snapshot ({:.2f}) — baseline unchanged", equity);
+            "Ignoring non-finite equity snapshot ({:.6g}) — baseline unchanged", equity);
         return false;
     }
 
-    if (equity <= 0.0)
+    if (equity <= kDepletedEquityFloor)
     {
+        // Captured before the store below: only the transition into a halt
+        // logs at warning level; later depleted heartbeats stay at debug.
+        const bool was_halted = m_halted.load(std::memory_order_relaxed);
         if (m_peakEquity > 0.0)
         {
-            PULSE_LOG_WARN("risk",
-                "Equity {:.2f} is not positive — halting (account depleted)", equity);
+            if (!was_halted)
+            {
+                PULSE_LOG_WARN("risk",
+                    "Equity {:.6g} is below the depletion floor {:.6g} — halting "
+                    "(account depleted)",
+                    equity, kDepletedEquityFloor);
+            }
+            else
+            {
+                PULSE_LOG_DEBUG("risk",
+                    "Equity {:.6g} is below the depletion floor {:.6g} — halt "
+                    "already latched (account depleted)",
+                    equity, kDepletedEquityFloor);
+            }
             m_halted.store(true, std::memory_order_release);
             m_haltReason.store(ErrorCode::DrawdownLimitHit, std::memory_order_release);
         }
         else
         {
             PULSE_LOG_WARN("risk",
-                "Ignoring non-positive equity snapshot ({:.2f}) before any baseline",
+                "Ignoring depleted equity snapshot ({:.6g}) before any baseline",
                 equity);
         }
         return false;
@@ -328,7 +355,7 @@ bool DrawdownGuard::acceptSnapshotLocked(double equity)
         if (m_pendingHighCount < kPeakStepConfirmations)
         {
             PULSE_LOG_WARN("risk",
-                "Ignoring implausible equity snapshot {:.2f} vs peak {:.2f} "
+                "Ignoring implausible equity snapshot {:.6g} vs peak {:.6g} "
                 "({:+.1f}%) — awaiting confirmation ({}/{})",
                 equity, m_peakEquity,
                 (equity / m_peakEquity - 1.0) * 100.0,
@@ -337,7 +364,7 @@ bool DrawdownGuard::acceptSnapshotLocked(double equity)
         }
 
         PULSE_LOG_WARN("risk",
-            "Confirmed equity step {:.2f} -> {:.2f} ({:+.1f}%) — rebasing peak and "
+            "Confirmed equity step {:.6g} -> {:.6g} ({:+.1f}%) — rebasing peak and "
             "daily baseline (treated as an external cash flow)",
             m_peakEquity, equity, (equity / m_peakEquity - 1.0) * 100.0);
 
@@ -360,19 +387,45 @@ bool DrawdownGuard::acceptSnapshotLocked(double equity)
     }
     m_pendingLowEquity = equity;
 
+    // Log-transition decision only: pending-step semantics and the halt flag
+    // update stay exactly as before. While the guard is already halted, the
+    // grace/confirmation repeats are demoted to debug so a persistent drop
+    // does not re-warn on every heartbeat.
+    const bool was_halted = m_halted.load(std::memory_order_relaxed);
+
     if (m_pendingLowCount < kPeakStepConfirmations)
     {
-        PULSE_LOG_WARN("risk",
-            "Ignoring implausible equity drop {:.2f} vs peak {:.2f} ({:+.1f}%) — "
-            "one grace snapshot before the breaker acts",
-            equity, m_peakEquity,
-            (equity / m_peakEquity - 1.0) * 100.0);
+        if (!was_halted)
+        {
+            PULSE_LOG_WARN("risk",
+                "Ignoring implausible equity drop {:.6g} vs peak {:.6g} ({:+.1f}%) — "
+                "one grace snapshot before the breaker acts",
+                equity, m_peakEquity,
+                (equity / m_peakEquity - 1.0) * 100.0);
+        }
+        else
+        {
+            PULSE_LOG_DEBUG("risk",
+                "Ignoring implausible equity drop {:.6g} vs peak {:.6g} ({:+.1f}%) — "
+                "halt already latched, awaiting confirmation",
+                equity, m_peakEquity,
+                (equity / m_peakEquity - 1.0) * 100.0);
+        }
         return false;
     }
 
-    PULSE_LOG_WARN("risk",
-        "Confirmed equity drop {:.2f} -> {:.2f} ({:+.1f}%) — evaluating drawdown",
-        m_peakEquity, equity, (equity / m_peakEquity - 1.0) * 100.0);
+    if (!was_halted)
+    {
+        PULSE_LOG_WARN("risk",
+            "Confirmed equity drop {:.6g} -> {:.6g} ({:+.1f}%) — evaluating drawdown",
+            m_peakEquity, equity, (equity / m_peakEquity - 1.0) * 100.0);
+    }
+    else
+    {
+        PULSE_LOG_DEBUG("risk",
+            "Confirmed equity drop {:.6g} -> {:.6g} ({:+.1f}%) — halt already latched",
+            m_peakEquity, equity, (equity / m_peakEquity - 1.0) * 100.0);
+    }
 
     clearPendingSteps();
     return true;
@@ -421,7 +474,7 @@ void DrawdownGuard::updateEquity(double equity, std::int64_t utc_day)
         m_strategyPnl.clear();
 
         PULSE_LOG_INFO("risk",
-            "New UTC day {} — daily baseline reset to {:.2f}", utc_day, equity);
+            "New UTC day {} — daily baseline reset to {:.6g}", utc_day, equity);
     }
 
     m_currentEquity = equity;
@@ -438,6 +491,12 @@ void DrawdownGuard::updateEquity(double equity, std::int64_t utc_day)
         m_dailyStartEquity = m_currentEquity;
     }
 
+    // Whether the guard was already halted before this snapshot's threshold
+    // checks: warning lines are emitted only on the false -> true transition,
+    // repeats are demoted to debug. The stores below remain unconditional so
+    // the latch and reason keep their existing fail-closed behaviour.
+    const bool was_halted = m_halted.load(std::memory_order_relaxed);
+
     // 5. Check daily drawdown.
     if (m_dailyStartEquity > 0.0)
     {
@@ -445,9 +504,22 @@ void DrawdownGuard::updateEquity(double equity, std::int64_t utc_day)
 
         if (daily_dd > m_config.maxDailyDrawdown)
         {
-            PULSE_LOG_WARN("risk",
-                "Daily drawdown {:.4f} exceeds threshold {:.4f} - halting trading",
-                daily_dd, m_config.maxDailyDrawdown);
+            if (!was_halted)
+            {
+                PULSE_LOG_WARN("risk",
+                    "Daily drawdown {:.4f} exceeds threshold {:.4f} "
+                    "(equity {:.6g}, daily start {:.6g}) - halting trading",
+                    daily_dd, m_config.maxDailyDrawdown, m_currentEquity,
+                    m_dailyStartEquity);
+            }
+            else
+            {
+                PULSE_LOG_DEBUG("risk",
+                    "Daily drawdown {:.4f} still exceeds threshold {:.4f} "
+                    "(equity {:.6g}, daily start {:.6g}) - halt already latched",
+                    daily_dd, m_config.maxDailyDrawdown, m_currentEquity,
+                    m_dailyStartEquity);
+            }
             m_halted.store(true, std::memory_order_release);
             m_haltReason.store(ErrorCode::DrawdownLimitHit, std::memory_order_release);
         }
@@ -460,9 +532,20 @@ void DrawdownGuard::updateEquity(double equity, std::int64_t utc_day)
 
         if (peak_dd > m_config.maxDrawdown)
         {
-            PULSE_LOG_WARN("risk",
-                "Peak-to-valley drawdown {:.4f} exceeds threshold {:.4f} - halting trading",
-                peak_dd, m_config.maxDrawdown);
+            if (!was_halted)
+            {
+                PULSE_LOG_WARN("risk",
+                    "Peak-to-valley drawdown {:.4f} exceeds threshold {:.4f} "
+                    "(equity {:.6g}, peak {:.6g}) - halting trading",
+                    peak_dd, m_config.maxDrawdown, m_currentEquity, m_peakEquity);
+            }
+            else
+            {
+                PULSE_LOG_DEBUG("risk",
+                    "Peak-to-valley drawdown {:.4f} still exceeds threshold {:.4f} "
+                    "(equity {:.6g}, peak {:.6g}) - halt already latched",
+                    peak_dd, m_config.maxDrawdown, m_currentEquity, m_peakEquity);
+            }
             m_halted.store(true, std::memory_order_release);
             m_haltReason.store(ErrorCode::DrawdownLimitHit, std::memory_order_release);
         }
@@ -550,7 +633,7 @@ void DrawdownGuard::resetDaily()
     m_strategyPnl.clear();
 
     PULSE_LOG_INFO("risk",
-        "Daily counters reset — start equity: {:.2f}", m_dailyStartEquity);
+        "Daily counters reset — start equity: {:.6g}", m_dailyStartEquity);
 }
 
 void DrawdownGuard::clearHalt()

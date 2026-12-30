@@ -1,11 +1,20 @@
 // test_drawdown_guard.cpp — Unit tests for DrawdownGuard (Layer 7 Risk Management)
 
+#include "logging/Logger.hpp"
 #include "risk/DrawdownGuard.hpp"
 
 #include <gtest/gtest.h>
 
+#include <spdlog/sinks/base_sink.h>
+
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
 
 using namespace pulse;
 using namespace pulse::risk;
@@ -27,6 +36,96 @@ static RiskConfig make_profit_first_config(double max_daily = 0.20,
     cfg.drawdownFlowPolicy = DrawdownFlowPolicy::ProfitFirst;
     return cfg;
 }
+
+namespace
+{
+
+/// Captures records emitted by the shared "risk" spdlog logger while it is
+/// attached, so tests can assert which halt lines were emitted and how often.
+/// The logger's previous level and sink list are restored on scope exit.
+class ScopedRiskLogCapture
+{
+  public:
+    struct Entry
+    {
+        spdlog::level::level_enum level;
+        std::string payload;
+    };
+
+    class Sink final : public spdlog::sinks::base_sink<std::mutex>
+    {
+      public:
+        std::vector<Entry> entries;
+
+      protected:
+        void sink_it_(const spdlog::details::log_msg &msg) override
+        {
+            entries.push_back(Entry{ msg.level,
+                std::string(msg.payload.data(), msg.payload.size()) });
+        }
+
+        void flush_() override {}
+    };
+
+    ScopedRiskLogCapture()
+        : m_logger(pulse::logging::Logger::get("risk"))
+        , m_sink(std::make_shared<Sink>())
+        , m_previousLevel(m_logger->level())
+    {
+        m_logger->sinks().push_back(m_sink);
+        m_logger->set_level(spdlog::level::warn);
+    }
+
+    ~ScopedRiskLogCapture()
+    {
+        auto &sinks = m_logger->sinks();
+        sinks.erase(std::remove(sinks.begin(), sinks.end(), m_sink), sinks.end());
+        m_logger->set_level(m_previousLevel);
+    }
+
+    ScopedRiskLogCapture(const ScopedRiskLogCapture &) = delete;
+    ScopedRiskLogCapture &operator=(const ScopedRiskLogCapture &) = delete;
+
+    void clear() { m_sink->entries.clear(); }
+
+    void setLevel(spdlog::level::level_enum level) { m_logger->set_level(level); }
+
+    [[nodiscard]] std::vector<Entry> warnings() const
+    {
+        std::vector<Entry> out;
+        for (const auto &entry : m_sink->entries)
+        {
+            if (entry.level == spdlog::level::warn)
+            {
+                out.push_back(entry);
+            }
+        }
+        return out;
+    }
+
+    [[nodiscard]] std::size_t countWarnings(const std::string &needle) const
+    {
+        const auto entries = warnings();
+        return static_cast<std::size_t>(std::count_if(
+            entries.begin(), entries.end(), [&needle](const Entry &entry)
+            { return entry.payload.find(needle) != std::string::npos; }));
+    }
+
+    [[nodiscard]] std::size_t countAll(const std::string &needle) const
+    {
+        return static_cast<std::size_t>(std::count_if(
+            m_sink->entries.begin(), m_sink->entries.end(),
+            [&needle](const Entry &entry)
+            { return entry.payload.find(needle) != std::string::npos; }));
+    }
+
+  private:
+    std::shared_ptr<spdlog::logger> m_logger;
+    std::shared_ptr<Sink> m_sink;
+    spdlog::level::level_enum m_previousLevel;
+};
+
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Construction
@@ -904,4 +1003,185 @@ TEST(DrawdownGuard, GetBaselinesExposePersistableValues)
     EXPECT_DOUBLE_EQ(87.68, guard.peakEquity());
     EXPECT_DOUBLE_EQ(59.88, guard.dailyStartEquity());
     EXPECT_EQ(utcDayNumber(), guard.dayKey());
+}
+
+
+// ---------------------------------------------------------------------------
+// Dust-equity depletion + idempotent halt logging (2026-12-29 incident:
+// 0.002 USD equity printed "0.00" against a 206.48 peak and re-logged the
+// grace/confirm/halt warnings on every heartbeat)
+// ---------------------------------------------------------------------------
+
+TEST(DrawdownGuard, DustPositiveEquityAfterPeakLatchesDepletedOnce)
+{
+    ScopedRiskLogCapture logs;
+    DrawdownGuard guard(make_config(0.10, /*max_dd=*/0.05));
+
+    guard.updateEquity(206.476, 20000);
+    logs.clear();
+
+    guard.updateEquity(0.002, 20000); // Dust — depleted, not a normal drop.
+
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    // The rejected snapshot never becomes the current equity or the peak
+    // (same state-machine path as the pre-existing equity <= 0 branch).
+    EXPECT_DOUBLE_EQ(206.476, guard.peakEquity());
+    EXPECT_DOUBLE_EQ(0.0, guard.maxDrawdown());
+
+    EXPECT_EQ(1u, logs.countWarnings("account depleted"));
+    EXPECT_EQ(0u, logs.countWarnings("Confirmed equity drop"));
+    EXPECT_EQ(0u, logs.countWarnings("halting trading"));
+    const auto first = logs.warnings();
+    ASSERT_EQ(1u, first.size());
+    // {:.6g} keeps the dust balance visible instead of printing 0.00.
+    EXPECT_NE(std::string::npos, first.front().payload.find("0.002"));
+
+    // Repeated dust heartbeats keep the state latched without new warnings.
+    logs.clear();
+    for (int i = 0; i < 5; ++i)
+    {
+        guard.updateEquity(0.002, 20000);
+        EXPECT_TRUE(guard.isHalted());
+        EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    }
+    EXPECT_TRUE(logs.warnings().empty());
+
+    // The latched repeat is demoted to debug, not dropped.
+    logs.clear();
+    logs.setLevel(spdlog::level::debug);
+    guard.updateEquity(0.002, 20000);
+    EXPECT_TRUE(logs.warnings().empty());
+    EXPECT_GE(logs.countAll("halt already latched"), 1u);
+    logs.setLevel(spdlog::level::warn);
+
+    // A later healthy snapshot does not clear the halt, and dust afterwards
+    // stays silent because the guard is already latched.
+    logs.clear();
+    guard.updateEquity(206.476, 20000);
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    EXPECT_DOUBLE_EQ(206.476, guard.peakEquity());
+    EXPECT_TRUE(logs.warnings().empty());
+
+    guard.updateEquity(0.002, 20000);
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_TRUE(logs.warnings().empty());
+}
+
+TEST(DrawdownGuard, RepeatedSnapshotsAfterHaltDoNotRepeatConfirmOrHaltWarnings)
+{
+    ScopedRiskLogCapture logs;
+    DrawdownGuard guard(make_config(/*max_daily=*/0.99, /*max_dd=*/0.05));
+
+    guard.updateEquity(10000.0, 20000);
+    logs.clear();
+
+    guard.updateEquity(4000.0, 20000); // First sighting — one grace warning.
+    EXPECT_FALSE(guard.isHalted());
+    EXPECT_EQ(1u, logs.countWarnings("Ignoring implausible equity drop"));
+    EXPECT_EQ(0u, logs.countWarnings("Confirmed equity drop"));
+    EXPECT_EQ(0u, logs.countWarnings("halting trading"));
+
+    guard.updateEquity(4000.0, 20000); // Confirms and halts — each line once.
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    EXPECT_NEAR(0.60, guard.maxDrawdown(), 1e-9);
+    EXPECT_EQ(1u, logs.countWarnings("Ignoring implausible equity drop"));
+    EXPECT_EQ(1u, logs.countWarnings("Confirmed equity drop"));
+    EXPECT_EQ(1u, logs.countWarnings("halting trading"));
+
+    // The grace/confirm state machine keeps running (pending steps are still
+    // counted and cleared), but repeats while already halted are debug only.
+    logs.clear();
+    for (int i = 0; i < 6; ++i)
+    {
+        guard.updateEquity(4000.0, 20000);
+        EXPECT_TRUE(guard.isHalted());
+        EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    }
+    EXPECT_NEAR(0.60, guard.maxDrawdown(), 1e-9);
+    EXPECT_TRUE(logs.warnings().empty());
+
+    logs.clear();
+    logs.setLevel(spdlog::level::debug);
+    guard.updateEquity(4000.0, 20000); // Grace repeat.
+    guard.updateEquity(4000.0, 20000); // Confirm + drawdown repeat.
+    EXPECT_TRUE(logs.warnings().empty());
+    EXPECT_GE(logs.countAll("halt already latched"), 3u);
+    logs.setLevel(spdlog::level::warn);
+
+    // Clearing the halt re-arms warnings and the latch (fail-closed).
+    guard.clearHalt();
+    EXPECT_FALSE(guard.isHalted());
+    logs.clear();
+    guard.updateEquity(4000.0, 20000); // Fresh grace snapshot.
+    EXPECT_FALSE(guard.isHalted());
+    guard.updateEquity(4000.0, 20000); // Confirms again and halts again.
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    EXPECT_EQ(1u, logs.countWarnings("Confirmed equity drop"));
+    EXPECT_EQ(1u, logs.countWarnings("halting trading"));
+}
+
+TEST(DrawdownGuard, RepeatedDailyDrawdownSnapshotsAfterHaltLogOnce)
+{
+    ScopedRiskLogCapture logs;
+    DrawdownGuard guard(make_config(/*max_daily=*/0.02, /*max_dd=*/0.40));
+
+    guard.updateEquity(10000.0, 20000);
+    logs.clear();
+
+    guard.updateEquity(9700.0, 20000); // -3% daily, inside the 50% step band.
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    EXPECT_EQ(1u, logs.countWarnings("Daily drawdown"));
+    EXPECT_EQ(1u, logs.countWarnings("halting trading"));
+
+    logs.clear();
+    for (int i = 0; i < 4; ++i)
+    {
+        guard.updateEquity(9700.0, 20000);
+        EXPECT_TRUE(guard.isHalted());
+        EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    }
+    EXPECT_TRUE(logs.warnings().empty());
+}
+
+TEST(DrawdownGuard, DustEquityBeforeAnyBaselineIsIgnored)
+{
+    ScopedRiskLogCapture logs;
+    DrawdownGuard guard(make_config(0.02, /*max_dd=*/0.05));
+
+    guard.updateEquity(0.002, 20000); // Dust with no baseline — must not arm it.
+    EXPECT_FALSE(guard.isHalted());
+    EXPECT_DOUBLE_EQ(0.0, guard.peakEquity());
+    EXPECT_EQ(0u, logs.countWarnings("account depleted"));
+
+    guard.updateEquity(10000.0, 20000);
+    guard.updateEquity(9700.0, 20000);
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_NEAR(0.03, guard.dailyDrawdown(), 1e-9);
+}
+
+TEST(DrawdownGuard, EquityAboveDepletionFloorUsesNormalDrawdownPath)
+{
+    ScopedRiskLogCapture logs;
+    DrawdownGuard guard(make_config(/*max_daily=*/0.99, /*max_dd=*/0.05));
+
+    guard.updateEquity(1.0, 20000);
+    logs.clear();
+
+    // 0.02 is above the 0.01 dust floor: it stays on the normal implausible-
+    // drop path (grace, then confirm + peak drawdown halt), not depleted.
+    guard.updateEquity(0.02, 20000);
+    EXPECT_FALSE(guard.isHalted());
+    EXPECT_EQ(0u, logs.countWarnings("account depleted"));
+
+    guard.updateEquity(0.02, 20000);
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::DrawdownLimitHit, guard.haltReason());
+    EXPECT_EQ(0u, logs.countWarnings("account depleted"));
+    EXPECT_EQ(1u, logs.countWarnings("Confirmed equity drop"));
+    EXPECT_EQ(1u, logs.countWarnings("halting trading"));
 }
