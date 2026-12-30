@@ -55,6 +55,8 @@ SIM-ONLY (`[gt].stack = "sim"` plus `[sim_account] enabled`); see
 sources are vendored under `gt/` and refreshed with `gt/sync-gt-runtime.sh`;
 the strategy research tree stays in `11_gold-trader-mind`.
 
+**MS client (`pulseTraderQt`) builds — Debug vs Release (operator policy, 2026-12-30):** every client build cycle produces **both** a Debug build (`build_debug/` — verification only, never long-running) and a Release build (`build_release/` — the long-running client). Verify changes on the Debug client first; only after verification passes, build the new Release and restart the long-running Release client. See [docs/ms-client-debug-release-policy.md](docs/ms-client-debug-release-policy.md).
+
 Dependencies are managed by **vcpkg** (preferred) or **apt + vendored `third_party/`** (Linux alternative). On Linux, websocketpp is vendored in `third_party/`; do NOT add it to `vcpkg.json` if building without vcpkg.
 
 ## Run Modes

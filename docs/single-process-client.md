@@ -39,6 +39,11 @@ P1–P3 are implemented and pushed on `refactor/single-process-client`:
   (`cmake -S . -B build_single -DPULSE_BUILD_QT_CLIENT=ON
   -DPULSE_ENABLE_SQLITE=ON -DCMAKE_PREFIX_PATH="...Qt 6.12..."`), binary
   `build_single/client/qt/pulseTraderQt`. The desktop entry now points at it.
+  Dual-build policy (2026-12-30): Debug builds (`build_debug/`) are for
+  verification only; the long-running client is the Release build
+  (`build_release/`) — verify on Debug first, then build the new Release and
+  restart the long-running Release client. See
+  [ms-client-debug-release-policy.md](ms-client-debug-release-policy.md).
 - **P3** (`ff52eca`): `McpHttpServer` serves Streamable HTTP `POST /mcp` on
   `127.0.0.1:8095` (`PULSE_MCP_PORT` overrides), reusing
   `pulse::control::McpServer` for `server/discover`, `tools/list` and
