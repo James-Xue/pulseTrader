@@ -928,11 +928,18 @@ static void logSystemHeartbeat(
             && (drawdown_guard->peakEquity() > 0.0
                 || drawdown_guard->isHalted()))
         {
-            (void)drawdown_state->store->save(
+            const bool persisted = drawdown_state->store->save(
                 pulse::risk::snapshotDrawdownState(
                     *drawdown_guard,
                     drawdown_state->flow_applied_through_s,
                     pulse::risk::drawdownLegsKey(futures_enabled, cfd_enabled)));
+            if (!persisted)
+            {
+                PULSE_LOG_ERROR("risk",
+                    "[L7] Failed to persist live drawdown state to {} — the "
+                    "halt latch and baselines may not survive a restart",
+                    drawdown_state->store->path().string());
+            }
         }
     }
 
@@ -2345,10 +2352,17 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
                 return;
             }
             std::lock_guard<std::mutex> lock(drawdown_state.mutex);
-            (void)drawdown_state.store->save(
+            const bool persisted = drawdown_state.store->save(
                 pulse::risk::snapshotDrawdownState(
                     drawdownGuard, drawdown_state.flow_applied_through_s,
                     pulse::risk::drawdownLegsKey(has_futures, has_cfd)));
+            if (!persisted)
+            {
+                PULSE_LOG_ERROR("risk",
+                    "[L7] Failed to persist live drawdown state to {} after "
+                    "halt/resume — the latch may not survive a restart",
+                    drawdown_state.store->path().string());
+            }
         });
 
     if (paper_venue)

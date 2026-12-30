@@ -1845,6 +1845,15 @@ TEST_F(CfdCloseReconcileTest, AccountRejectsMissingNegativeOrNonFiniteCfdBalance
         R"({"data":{"equity":"52.5","margin_free":"inf"}})",
         R"({"data":{"equity":"-1.0","margin_free":"40.0"}})",
         R"({"data":{"equity":"52.5","margin_free":"-0.01"}})",
+        R"({"data":{"equity":"52.5","margin_free":"40.0","margin":"nan"}})",
+        R"({"data":{"equity":"52.5","margin_free":"40.0","margin":"inf"}})",
+        R"({"data":{"equity":"52.5","margin_free":"40.0","margin":"-1.0"}})",
+        R"({"data":{"equity":"52.5","margin_free":"40.0",)"
+        R"("unrealized_pnl":"nan"}})",
+        R"({"data":{"equity":"52.5","margin_free":"40.0",)"
+        R"("unrealized_pnl":"inf"}})",
+        R"({"data":{"equity":"52.5","margin_free":"40.0",)"
+        R"("unrealized_pnl":"-inf"}})",
     };
     std::atomic<int> asset_hits{ 0 };
     for (const auto &payload : payloads)

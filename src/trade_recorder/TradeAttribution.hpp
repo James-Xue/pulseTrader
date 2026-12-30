@@ -15,6 +15,12 @@
 //   closed_net + open_net == attributed_net
 //   residual = db_net - attributed_net, tolerance 0.01 USD
 //
+// summarize() computes the "db" side from the raw rows vector directly
+// (never from trip buckets/legs) and checks row coverage (no dropped or
+// duplicated filled-row leg), the class partition, the closed+open partition
+// and the residual in `reconciliation.ok`; the counts are exposed so a
+// grouping bug cannot hide behind a zero residual.
+//
 // Honest limits (recon-27 §4.6): the trades schema has no swap / financing /
 // funding column, so DB net = sum(pnl) - sum(fees) (commission only). This
 // module proves internal DB-rows <-> attribution consistency; it cannot
@@ -160,6 +166,19 @@ struct AttributionDbSide
 struct AttributionReconciliation
 {
     AttributionDbSide db;
+    /// Leg references summed across the selected trips (must equal
+    /// db.filled_rows; differs when a leg is dropped/duplicated).
+    std::int64_t attributed_rows{ 0 };
+    /// Filled raw rows that appear in no trip leg (grouping dropped them).
+    std::int64_t unmapped_filled_rows{ 0 };
+    /// Filled raw rows referenced by more than one trip leg (grouping
+    /// duplicated them).
+    std::int64_t duplicate_filled_rows{ 0 };
+    /// Leg pointers that are not filled rows of the supplied rows vector.
+    std::int64_t stray_legs{ 0 };
+    /// Legs whose row group key differs from the trip key that contains them
+    /// (a cross-trip mis-grouping).
+    std::int64_t misgrouped_legs{ 0 };
     double attributed_gross{ 0.0 };
     double attributed_fees{ 0.0 };
     double attributed_net{ 0.0 };
@@ -167,6 +186,9 @@ struct AttributionReconciliation
     double open_net{ 0.0 };
     double residual_usd{ 0.0 };
     double tolerance_usd{ 0.01 };
+    /// True only when the residual is within tolerance AND every filled row
+    /// maps to exactly one leg AND strategy+manual==closed AND
+    /// closed+open==attributed.
     bool ok{ true };
     std::int64_t ambiguous_trips{ 0 };
     double ambiguous_net{ 0.0 };
@@ -198,7 +220,11 @@ struct AttributionSummary
 buildTrips(const std::vector<TradeRecord> &rows);
 
 /// Attribute all trips whose when_ns falls inside `scope` and reconcile the
-/// attributed sums against the raw DB rows (summed independently).
+/// attributed sums against the raw DB rows (summed independently from `rows`:
+/// unbounded = every filled row; windowed = filled rows whose group key belongs
+/// to a selected trip). `ok` also requires exact row coverage (every filled
+/// row in exactly one trip leg), strategy+manual == closed, and
+/// closed+open == attributed.
 [[nodiscard]] AttributionSummary
 summarize(const std::vector<AttributionTrip> &trips,
           const std::vector<TradeRecord> &rows,

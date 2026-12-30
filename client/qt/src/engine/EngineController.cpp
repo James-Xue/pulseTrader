@@ -1383,6 +1383,23 @@ QVariantList EngineController::mergedTradeHistory() const
     for (const QVariant& item : m_tradeHistory)
     {
         const QVariantMap row = item.toMap();
+        // Non-filled (cancelled/rejected) rows are not round-trip legs. The
+        // engine includes them in unbounded trade-history pages only so the
+        // reconciliation can count them (trip_status "non_filled" or a fill
+        // status other than "filled"). Folding one into a trip would invent a
+        // strategy/manual class and P&L the server excludes from attribution
+        // totals/by_day; bounded windows omit them entirely, so skipping here
+        // also keeps client output independent of whether a window is set.
+        const QString tripStatus =
+            row.value(QStringLiteral("trip_status")).toString();
+        const QString fillStatus =
+            row.value(QStringLiteral("status")).toString();
+        if (QStringLiteral("non_filled") == tripStatus
+            || (!fillStatus.isEmpty()
+                && QStringLiteral("filled") != fillStatus))
+        {
+            continue;
+        }
         const QString orderId = row.value(QStringLiteral("order_id")).toString();
         // Pairing key priority:
         //   1. exchange_position_id — the venue id groups CFD and paper

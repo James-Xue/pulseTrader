@@ -1,10 +1,12 @@
 # Attribution fixtures — requirement #27
 
 Frozen, read-only evidence for trade/account-level strategy-vs-manual PnL
-attribution and DB reconciliation to the cent. The input to
+attribution and DB reconciliation to the cent. Consumed directly by
 `tests/unit/trade_recorder/test_trade_attribution.cpp` (unit classifier +
-reconciliation) and `tests/unit/control/test_engine_services.cpp` (the
-`get_trade_history.attribution` RPC path).
+reconciliation, plus raw-SQL pins). The `get_trade_history.attribution` RPC
+test in `tests/unit/control/test_engine_services.cpp` does not open this
+fixture; it records its own synthetic rows through the real writer paths in a
+temporary database and asserts the same reconciliation invariants.
 
 **Do not regenerate from `data/`.** This fixture is synthetic and designed to
 cover every evidence branch of `recon-27.md` §2.3 / §4.5. Regenerating it from

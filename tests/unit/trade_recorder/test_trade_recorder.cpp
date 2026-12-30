@@ -9,8 +9,10 @@
 #include <SQLiteCpp/Database.h>
 #include <SQLiteCpp/Statement.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <unistd.h>
 
 using namespace pulse;
 using namespace pulse::trade_recorder;
@@ -55,6 +57,40 @@ TradeRecorder open_memory_db()
     EXPECT_TRUE(ok(result));
     return std::move(value(result));
 }
+
+/// Unique per-process temporary DB path with RAII cleanup (removed even when
+/// an assertion fails or the test returns early).
+class TempDbFile
+{
+  public:
+    explicit TempDbFile(const std::string &name)
+    {
+        static std::atomic<unsigned long> sequence{ 0 };
+        const std::filesystem::path target =
+            std::filesystem::temp_directory_path()
+            / (name + "-" + std::to_string(::getpid()) + "-"
+               + std::to_string(sequence.fetch_add(1)));
+        m_path = target.string();
+        cleanup();
+    }
+    ~TempDbFile() { cleanup(); }
+    TempDbFile(const TempDbFile &) = delete;
+    TempDbFile &operator=(const TempDbFile &) = delete;
+
+    [[nodiscard]] const std::string &str() const noexcept { return m_path; }
+
+  private:
+    void cleanup()
+    {
+        std::error_code ec;
+        std::filesystem::remove(m_path, ec);
+        std::filesystem::remove(m_path + "-wal", ec);
+        std::filesystem::remove(m_path + "-shm", ec);
+        std::filesystem::remove(m_path + "-journal", ec);
+    }
+
+    std::string m_path;
+};
 
 } // anonymous namespace
 
@@ -637,8 +673,8 @@ TEST(TradeRecorder, MigrateV4AppendsAttributionColumns)
 {
     // v4 -> v5 (requirement #27): append-only. A v4 binary reading the first
     // 25 columns by position keeps working; new inserts carry the v5 columns.
-    const std::string path = "/tmp/test_pulse_v4_to_v5.db";
-    std::filesystem::remove(path);
+    const TempDbFile temp_db("test_pulse_v4_to_v5.db");
+    const std::string &path = temp_db.str();
     {
         SQLite::Database db(path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
         db.exec(R"(
@@ -702,8 +738,40 @@ VALUES ('V4ROW', 123, 'XAUUSD', 'buy', 'market', 0.01, 0.01,
     EXPECT_EQ("strategy", value(rows)[0].attribution_class);
     EXPECT_EQ("xau_team:v10", value(rows)[0].attribution_key);
 
-    SQLite::Database db(path, SQLite::OPEN_READONLY);
+    SQLite::Database db(path, SQLite::OPEN_READWRITE);
     EXPECT_EQ(5, db.execAndGet("PRAGMA user_version").getInt());
+    // The v4 binary's explicit 25-column INSERT still succeeds after the
+    // append-only migration; the two new v5 columns take their '' defaults.
+    db.exec(R"(
+INSERT INTO trades (
+    id, order_id, client_order_id, timestamp, symbol, side, order_type,
+    requested_qty, filled_qty, avg_fill_price, submit_mid_price,
+    slippage_bps, fees, pnl, latency_ms, final_status, strategy_name,
+    market_type, leverage, quanto_multiplier, exchange_position_id, epoch,
+    mfe_usd, mae_usd, position_id)
+VALUES (
+    100, 'V4OLDINS', 'momentum_scalper', 124, 'XAUUSD', 'buy', 'market',
+    0.01, 0.01, 4000.0, 0.0, 0.0, 0.06, 0.0, 120, 'filled',
+    'xau_team:v10:000001', 'cfd', 1000.0, 100.0, 'pp-old', 0,
+    NULL, NULL, '')
+)");
+    auto all_rows = rec.getTrades("XAUUSD");
+    ASSERT_TRUE(ok(all_rows)) << error(all_rows).message;
+    ASSERT_EQ(3u, value(all_rows).size());
+    bool seen_old_insert = false;
+    for (const auto &row : value(all_rows))
+    {
+        if ("V4OLDINS" == row.order_id)
+        {
+            seen_old_insert = true;
+            EXPECT_EQ("", row.attribution_class);
+            EXPECT_EQ("", row.attribution_key);
+            EXPECT_EQ("momentum_scalper", row.client_order_id);
+            EXPECT_EQ("xau_team:v10:000001", row.strategy_name);
+        }
+    }
+    EXPECT_TRUE(seen_old_insert);
+
     // Old binary reading the first 25 columns by position still works.
     SQLite::Statement legacy(db,
         "SELECT id, order_id, client_order_id, timestamp, symbol, side, "

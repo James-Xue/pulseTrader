@@ -313,6 +313,19 @@ set(PULSE_QMLTEST_IMPORT_ROOT "${CMAKE_CURRENT_BINARY_DIR}/qmltest-import")
 set(PULSE_QMLTEST_MODULE_DIR "${PULSE_QMLTEST_IMPORT_ROOT}/Pulse/Client")
 set(PULSE_QMLTEST_QML_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
+# Hermetic HOME/XDG roots for the QML and vault tests: nothing may read or
+# write the operator's real ~/.config/pulseTrader, ~/.local/share or ~/.qttest.
+set(PULSE_QT_TEST_HOME "${CMAKE_CURRENT_BINARY_DIR}/test-home")
+file(MAKE_DIRECTORY
+    "${PULSE_QT_TEST_HOME}/config"
+    "${PULSE_QT_TEST_HOME}/data"
+    "${PULSE_QT_TEST_HOME}/cache")
+set(PULSE_QT_TEST_ENV
+    "HOME=${PULSE_QT_TEST_HOME}"
+    "XDG_CONFIG_HOME=${PULSE_QT_TEST_HOME}/config"
+    "XDG_DATA_HOME=${PULSE_QT_TEST_HOME}/data"
+    "XDG_CACHE_HOME=${PULSE_QT_TEST_HOME}/cache")
+
 set(PULSE_QMLTEST_STAGED_QML
     qml/Style.qml
     qml/components/ClipboardNotifier.qml
@@ -340,7 +353,7 @@ function(pulse_add_qml_test name qml_file)
                 -import "${PULSE_QMLTEST_IMPORT_ROOT}"
                 -input "${CMAKE_CURRENT_SOURCE_DIR}/qml/${qml_file}")
     set_tests_properties(${name} PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/qmltest-cache"
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;${PULSE_QT_TEST_ENV}"
         TIMEOUT 60)
 endfunction()
 
@@ -365,4 +378,6 @@ target_link_libraries(tst_vaultautounlock PRIVATE
     Qt6::Test Qt6::Core OpenSSL::Crypto)
 
 add_test(NAME vaultautounlock COMMAND tst_vaultautounlock)
-set_tests_properties(vaultautounlock PROPERTIES TIMEOUT 120)
+set_tests_properties(vaultautounlock PROPERTIES
+    ENVIRONMENT "${PULSE_QT_TEST_ENV}"
+    TIMEOUT 120)

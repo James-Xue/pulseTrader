@@ -14,6 +14,7 @@
 #include <SQLiteCpp/Statement.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -21,6 +22,8 @@
 #include <map>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 namespace
 {
@@ -99,27 +102,43 @@ const AttributionTrip *findTrip(const std::vector<AttributionTrip> &trips,
     return nullptr;
 }
 
-std::string copyFixtureToTemp(const std::filesystem::path &source,
-                              const std::string &name)
+/// Unique per-process copy of a read-only fixture DB with RAII cleanup
+/// (removes the DB and any WAL/SHM/journal side files even on assertion
+/// failure or an early return).
+class TempDbFile
 {
-    const auto target =
-        std::filesystem::temp_directory_path() / ("pulse_attr_" + name);
-    std::error_code ec;
-    std::filesystem::remove(target, ec);
-    std::filesystem::remove(target.string() + "-wal", ec);
-    std::filesystem::remove(target.string() + "-shm", ec);
-    std::filesystem::copy_file(
-        source, target, std::filesystem::copy_options::overwrite_existing);
-    return target.string();
-}
+  public:
+    TempDbFile(const std::filesystem::path &source, const std::string &name)
+    {
+        static std::atomic<unsigned long> sequence{ 0 };
+        const std::filesystem::path target =
+            std::filesystem::temp_directory_path()
+            / ("pulse_attr_" + name + "-" + std::to_string(::getpid()) + "-"
+               + std::to_string(sequence.fetch_add(1)));
+        m_path = target.string();
+        cleanup();
+        std::filesystem::copy_file(
+            source, target, std::filesystem::copy_options::overwrite_existing);
+    }
+    ~TempDbFile() { cleanup(); }
+    TempDbFile(const TempDbFile &) = delete;
+    TempDbFile &operator=(const TempDbFile &) = delete;
 
-void removeTempDb(const std::string &path)
-{
-    std::error_code ec;
-    std::filesystem::remove(path, ec);
-    std::filesystem::remove(path + "-wal", ec);
-    std::filesystem::remove(path + "-shm", ec);
-}
+    operator const std::string &() const noexcept { return m_path; }
+    [[nodiscard]] const std::string &str() const noexcept { return m_path; }
+
+  private:
+    void cleanup()
+    {
+        std::error_code ec;
+        std::filesystem::remove(m_path, ec);
+        std::filesystem::remove(m_path + "-wal", ec);
+        std::filesystem::remove(m_path + "-shm", ec);
+        std::filesystem::remove(m_path + "-journal", ec);
+    }
+
+    std::string m_path;
+};
 
 } // namespace
 
@@ -573,6 +592,143 @@ TEST(TradeAttribution, SummarizeInvariantsAndWindow)
     EXPECT_EQ("2026-12-20", day.by_day[0].date_key);
 }
 
+TEST(TradeAttribution, ReconciliationDetectsDroppedDuplicatedOrPerturbedTrips)
+{
+    const std::int64_t t = 1797739200000000000LL;
+    std::vector<TradeRecord> rows{
+        makeRow("recon-entry-1", "xau_team:m:1", "xau_team:m:1", t, "buy",
+                0.01, 0.0, 0.06, "pp-recon-1"),
+        makeRow("paper_exit_pp-recon-1_1", "xau_team:m:1", "xau_team:m:1",
+                t + 10, "sell", 0.01, 1.0, 0.0, "pp-recon-1"),
+        makeRow("recon-entry-2", "xau_team:m:2", "xau_team:m:2", t + 20,
+                "buy", 0.01, 0.0, 0.04, "pp-recon-2"),
+        makeRow("paper_exit_pp-recon-2_1", "xau_team:m:2", "xau_team:m:2",
+                t + 30, "sell", 0.01, 0.5, 0.0, "pp-recon-2"),
+    };
+    const auto trips = buildTrips(rows);
+    ASSERT_EQ(2u, trips.size());
+    const auto baseline = summarize(trips, rows, unboundedScope());
+    ASSERT_TRUE(baseline.reconciliation.ok);
+    EXPECT_EQ(4, baseline.reconciliation.attributed_rows);
+    EXPECT_EQ(4, baseline.reconciliation.db.filled_rows);
+    EXPECT_EQ(0, baseline.reconciliation.unmapped_filled_rows);
+    EXPECT_EQ(0, baseline.reconciliation.duplicate_filled_rows);
+    EXPECT_EQ(0, baseline.reconciliation.stray_legs);
+    EXPECT_EQ(0, baseline.reconciliation.misgrouped_legs);
+
+    // 1. Drop one leg from a trip: the raw row is still on the DB side, so
+    //    the grouping bug surfaces as an unmapped row, a leg-count mismatch
+    //    and a nonzero residual.
+    {
+        auto broken = trips;
+        broken[0].legs.erase(broken[0].legs.begin());
+        broken[0].is_exit.erase(broken[0].is_exit.begin());
+        broken[0].gross = 1.0;
+        broken[0].fees = 0.0;
+        broken[0].net = 1.0;
+        const auto dropped = summarize(broken, rows, unboundedScope());
+        EXPECT_FALSE(dropped.reconciliation.ok);
+        EXPECT_EQ(1, dropped.reconciliation.unmapped_filled_rows);
+        EXPECT_EQ(3, dropped.reconciliation.attributed_rows);
+        EXPECT_EQ(4, dropped.reconciliation.db.filled_rows);
+        EXPECT_GT(std::fabs(dropped.reconciliation.residual_usd), 0.01);
+    }
+
+    // 2. Duplicate one leg: the raw row is counted once on the DB side but
+    //    twice in the trip buckets -> coverage and residual both fail.
+    {
+        auto broken = trips;
+        const TradeRecord *dup_leg = broken[0].legs.front();
+        const bool dup_exit = broken[0].is_exit.front();
+        broken[0].legs.push_back(dup_leg);
+        broken[0].is_exit.push_back(dup_exit);
+        broken[0].fees += rows[0].fees;
+        broken[0].net = broken[0].gross - broken[0].fees;
+        const auto duplicated = summarize(broken, rows, unboundedScope());
+        EXPECT_FALSE(duplicated.reconciliation.ok);
+        EXPECT_EQ(1, duplicated.reconciliation.duplicate_filled_rows);
+        EXPECT_EQ(5, duplicated.reconciliation.attributed_rows);
+        EXPECT_EQ(4, duplicated.reconciliation.db.filled_rows);
+        EXPECT_GT(std::fabs(duplicated.reconciliation.residual_usd), 0.01);
+    }
+
+    // 3. Duplicate a zero-pnl/zero-fee leg without changing the aggregates:
+    //    the residual stays zero, so only the independent coverage check can
+    //    catch the grouping bug.
+    {
+        auto broken = trips;
+        const TradeRecord *dup_leg = broken[0].legs.front();
+        const bool dup_exit = broken[0].is_exit.front();
+        broken[0].legs.push_back(dup_leg);
+        broken[0].is_exit.push_back(dup_exit);
+        broken[0].gross = trips[0].gross;
+        broken[0].fees = trips[0].fees;
+        broken[0].net = trips[0].net;
+        const auto duplicated = summarize(broken, rows, unboundedScope());
+        EXPECT_FALSE(duplicated.reconciliation.ok);
+        EXPECT_EQ(1, duplicated.reconciliation.duplicate_filled_rows);
+        EXPECT_NEAR(0.0, duplicated.reconciliation.residual_usd, 1e-12);
+    }
+
+    // 4. Perturb a trip aggregate without touching raw rows: the residual
+    //    check alone fails the report.
+    {
+        auto broken = trips;
+        broken[0].gross += 0.49;
+        broken[0].net += 0.49;
+        const auto perturbed = summarize(broken, rows, unboundedScope());
+        EXPECT_FALSE(perturbed.reconciliation.ok);
+        EXPECT_NEAR(-0.49, perturbed.reconciliation.residual_usd, 1e-9);
+        EXPECT_EQ(0, perturbed.reconciliation.unmapped_filled_rows);
+        EXPECT_EQ(0, perturbed.reconciliation.duplicate_filled_rows);
+    }
+
+    // 5. Windowed scope: dropping a leg from a selected trip is caught even
+    //    though the DB side is selected by raw row group key, because the
+    //    raw rows for that key stay on the DB side.
+    {
+        AttributionScope window;
+        window.from_ns = t;
+        window.to_ns = t + 100;
+        auto broken = trips;
+        broken[0].legs.erase(broken[0].legs.begin());
+        broken[0].is_exit.erase(broken[0].is_exit.begin());
+        broken[0].gross = 0.0;
+        broken[0].fees = 0.0;
+        broken[0].net = 0.0;
+        const auto dropped = summarize(broken, rows, window);
+        EXPECT_FALSE(dropped.reconciliation.ok);
+        EXPECT_EQ(4, dropped.reconciliation.db.filled_rows);
+        EXPECT_EQ(3, dropped.reconciliation.attributed_rows);
+        EXPECT_EQ(1, dropped.reconciliation.unmapped_filled_rows);
+    }
+
+    // 6. Swap the entry legs between the two trips: every row still appears
+    //    exactly once and the totals/residual stay identical, so only the
+    //    per-trip group-key check catches the cross-trip mis-grouping.
+    {
+        auto broken = trips;
+        const TradeRecord *leg0 = broken[0].legs.front();
+        const TradeRecord *leg1 = broken[1].legs.front();
+        broken[0].legs.front() = leg1;
+        broken[1].legs.front() = leg0;
+        // Keep identical aggregates so residual stays zero (the two entries
+        // differ only in fees, but totals are preserved by summing trips).
+        broken[0].gross = trips[0].gross;
+        broken[0].fees = trips[0].fees;
+        broken[0].net = trips[0].net;
+        broken[1].gross = trips[1].gross;
+        broken[1].fees = trips[1].fees;
+        broken[1].net = trips[1].net;
+        const auto misgrouped = summarize(broken, rows, unboundedScope());
+        EXPECT_FALSE(misgrouped.reconciliation.ok);
+        EXPECT_EQ(2, misgrouped.reconciliation.misgrouped_legs);
+        EXPECT_EQ(0, misgrouped.reconciliation.unmapped_filled_rows);
+        EXPECT_EQ(0, misgrouped.reconciliation.duplicate_filled_rows);
+        EXPECT_NEAR(0.0, misgrouped.reconciliation.residual_usd, 1e-12);
+    }
+}
+
 TEST(TradeAttribution, UnpairedAndAmbiguousCounters)
 {
     const std::vector<TradeRecord> rows{
@@ -634,8 +790,7 @@ TEST(TradeAttributionFixture, ReconcilesToTheCent)
     }
 
     // 2. Open a copy through the real recorder (never the fixture in place).
-    const std::string temp =
-        copyFixtureToTemp(fixture, "trades-attribution-copy.db");
+    const TempDbFile temp(fixture, "trades-attribution-copy.db");
     {
         auto opened = TradeRecorder::open(temp);
         ASSERT_TRUE(ok(opened)) << error(opened).message;
@@ -702,6 +857,12 @@ TEST(TradeAttributionFixture, ReconcilesToTheCent)
         EXPECT_EQ(30, summary.reconciliation.db.rows);
         EXPECT_EQ(29, summary.reconciliation.db.filled_rows);
         EXPECT_EQ(1, summary.reconciliation.db.non_filled_rows);
+        EXPECT_EQ(29, summary.reconciliation.attributed_rows);
+        EXPECT_EQ(0, summary.reconciliation.unmapped_filled_rows);
+        EXPECT_EQ(0, summary.reconciliation.duplicate_filled_rows);
+        EXPECT_EQ(0, summary.reconciliation.stray_legs);
+        EXPECT_EQ(0, summary.reconciliation.misgrouped_legs);
+        EXPECT_EQ(0, summary.reconciliation.misgrouped_legs);
         EXPECT_NEAR(7.62, summary.reconciliation.db.gross, 1e-9);
         EXPECT_NEAR(1.356, summary.reconciliation.db.fees, 1e-9);
         EXPECT_NEAR(6.264, summary.reconciliation.db.net, 1e-9);
@@ -795,6 +956,9 @@ TEST(TradeAttributionFixture, ReconcilesToTheCent)
         EXPECT_EQ(3, day.totals.open_trips);
         EXPECT_EQ(7, day.totals.filled_rows);
         EXPECT_EQ(1, day.totals.non_filled_rows);
+        EXPECT_EQ(7, day.reconciliation.attributed_rows);
+        EXPECT_EQ(0, day.reconciliation.unmapped_filled_rows);
+        EXPECT_EQ(0, day.reconciliation.duplicate_filled_rows);
         EXPECT_NEAR(1.18, day.totals.gross, 1e-9);
         EXPECT_NEAR(0.66, day.totals.fees, 1e-9);
         EXPECT_NEAR(0.52, day.totals.net, 1e-9);
@@ -848,7 +1012,6 @@ TEST(TradeAttributionFixture, ReconcilesToTheCent)
         EXPECT_FALSE(std::filesystem::exists(fixture.string() + "-wal"));
         EXPECT_FALSE(std::filesystem::exists(fixture.string() + "-shm"));
     }
-    removeTempDb(temp);
 }
 
 // ---------------------------------------------------------------------------
@@ -861,8 +1024,7 @@ TEST(TradeAttributionFixture, LegacyEpochsMigratesAndReconciles)
     ASSERT_TRUE(std::filesystem::exists(fixture));
     const auto size_before = std::filesystem::file_size(fixture);
 
-    const std::string temp =
-        copyFixtureToTemp(fixture, "trades-paper-epochs-copy.db");
+    const TempDbFile temp(fixture, "trades-paper-epochs-copy.db");
     {
         auto opened = TradeRecorder::open(temp);
         ASSERT_TRUE(ok(opened)) << error(opened).message;
@@ -932,7 +1094,6 @@ TEST(TradeAttributionFixture, LegacyEpochsMigratesAndReconciles)
         }
         EXPECT_EQ(27, cols);
     }
-    removeTempDb(temp);
     EXPECT_EQ(size_before, std::filesystem::file_size(fixture));
     EXPECT_FALSE(std::filesystem::exists(fixture.string() + "-wal"));
     EXPECT_FALSE(std::filesystem::exists(fixture.string() + "-shm"));

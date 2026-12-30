@@ -30,7 +30,13 @@ struct AttributionStamp
 ///   1. explicit display attribution (mirror source / signal strategy id) —
 ///      wins even when the legacy origin says "manual" (CFD signal fills carry
 ///      an empty client_order_id);
-///   2. a strategy tag (team/pack/sim_mirror) on the client order id;
+///   2. a parsed strategy tag (team/pack/sim_mirror) on the client order id.
+///      Only tags are accepted here: a plain client id (e.g. a manual
+///      "grid-42") must not override the resolved strategy_name. The read
+///      path prefers a plain strategy_name over a plain client id, so when no
+///      tag is parsed we return an empty key and let recordCompletedTrade
+///      derive it with strategyKeyFor() from the same strategy_name it stores
+///      (falling back to the client id only when there is no instance name);
 ///   3. the computed origin: manual/hedge -> manual, strategy/external ->
 ///      strategy (key left to the resolved strategy name), unknown -> infer.
 AttributionStamp entryStampFor(const execution::OrderRequest &request,
@@ -43,10 +49,12 @@ AttributionStamp entryStampFor(const execution::OrderRequest &request,
     {
         return { "strategy", key };
     }
-    if (trade_recorder::attribution::strategyStampFromTag(report.client_order_id,
-                                                           key))
+    const auto parsed_client_tag =
+        trade_recorder::attribution::parseStrategyTag(
+            report.client_order_id);
+    if (parsed_client_tag.found)
     {
-        return { "strategy", key };
+        return { "strategy", parsed_client_tag.key };
     }
     const std::string mapped =
         trade_recorder::attribution::classForOrigin(origin);
@@ -62,10 +70,11 @@ AttributionStamp entryStampFor(const execution::OrderRequest &request,
 }
 
 /// Stamp an EXIT (close) leg from the position's owner, never from the exit's
-/// own pattern: a strategy position closed in the app stays strategy.
+/// own pattern or the closing order's client tag: a strategy position closed
+/// in the app stays strategy, and an unusable owner must not borrow the
+/// closer's correlation id (possibly another strategy's) as its key.
 AttributionStamp exitStampFor(const std::string &owner,
-                              const std::string &origin,
-                              const execution::ExecutionReport &report)
+                              const std::string &origin)
 {
     std::string key;
     if (trade_recorder::attribution::strategyStampFromTag(owner, key))
@@ -80,13 +89,9 @@ AttributionStamp exitStampFor(const std::string &owner,
     }
     if ("strategy" == mapped)
     {
-        if (trade_recorder::attribution::strategyStampFromTag(
-                report.client_order_id, key))
-        {
-            return { "strategy", key };
-        }
         // Class is known; the owner name is not. Stay honest rather than let
-        // an unrelated instance fallback invent a strategy key.
+        // the closing order's tag (or an unrelated instance fallback) invent
+        // a strategy key.
         return { "strategy", "unattributed" };
     }
     return {};
@@ -1146,7 +1151,7 @@ void OrderFlowExecutor::onOrderComplete(
                 : report.fees * (leg.qty / report.filled_qty);
             fee_left -= leg_report.fees;
             const AttributionStamp stamp =
-                exitStampFor(leg.attribution, leg.origin, report);
+                exitStampFor(leg.attribution, leg.origin);
             recordCompletedTrade(leg_report, leg.pnl, mt, lev,
                                  reservation.request.quanto_multiplier,
                                  leg.attribution, leg.position_id,

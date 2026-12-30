@@ -1846,6 +1846,98 @@ TEST_F(OrderFlowTest, RecordedAttributionForManualExternalAndNettingClose)
     EXPECT_EQ("strategy", strategy_close->attribution_class);
     EXPECT_EQ("xau_team:xau_supertrend_1m", strategy_close->attribution_key);
 }
+
+TEST_F(OrderFlowTest, PlainClientIdDoesNotOverrideResolvedStrategyName)
+{
+    // Requirement #27 review fix: entry attribution precedence must match the
+    // read path. A plain client_order_id ("grid-42") on a symbol with a
+    // configured strategy instance must not become the recorded strategy key:
+    // the read path prefers the resolved strategy_name
+    // ("momentum_scalper") over a plain client id.
+    auto opened = trade_recorder::TradeRecorder::open(":memory:");
+    ASSERT_TRUE(ok(opened)) << error(opened).message;
+    auto recorder = std::move(value(opened));
+    addFuturesInstance(OrderType::Market, 0, 1.0);
+    rebuildWithBook(&recorder);
+
+    OrderRequest req;
+    req.symbol = "BTC_USDT";
+    req.side = Side::Buy;
+    req.type = OrderType::Market;
+    req.quantity = 1.0;
+    req.market_type = MarketType::Futures;
+    req.leverage = 10.0;
+    req.reference_price = 65000.0;
+    req.client_order_id = "grid-42";
+    const auto placed = m_flow->placeOrder(req);
+    ASSERT_TRUE(ok(placed)) << error(placed).message;
+    completeOrder(value(placed).order_id, Side::Buy, 1.0, 65000.0);
+
+    const auto rows_result = recorder.getTrades();
+    ASSERT_TRUE(ok(rows_result));
+    const auto &rows = value(rows_result);
+    ASSERT_EQ(1u, rows.size());
+    EXPECT_EQ("momentum_scalper", rows[0].strategy_name);
+    EXPECT_EQ("strategy", rows[0].attribution_class);
+    EXPECT_EQ("momentum_scalper", rows[0].attribution_key);
+}
+
+TEST_F(OrderFlowTest, UnusableOwnerExitIsUnattributedNotClosingOrderTag)
+{
+    // Requirement #27 review fix: when a closed strategy position has no
+    // usable owner id, the exit must record strategy/unattributed instead of
+    // borrowing the closing order's client_order_id (which may belong to a
+    // different strategy).
+    auto opened = trade_recorder::TradeRecorder::open(":memory:");
+    ASSERT_TRUE(ok(opened)) << error(opened).message;
+    auto recorder = std::move(value(opened));
+    addFuturesInstance(OrderType::Market, 0, 1.0);
+    rebuildWithBook(&recorder);
+
+    const auto place = [this](Side side, double qty, const std::string &client_id,
+                              bool size_authoritative)
+    {
+        OrderRequest req;
+        req.symbol = "BTC_USDT";
+        req.side = side;
+        req.type = OrderType::Market;
+        req.quantity = qty;
+        req.market_type = MarketType::Futures;
+        req.leverage = 10.0;
+        req.reference_price = 65000.0;
+        req.client_order_id = client_id;
+        req.size_authoritative = size_authoritative;
+        return m_flow->placeOrder(req);
+    };
+
+    // External order whose only owner id is order-id-like (unusable) and
+    // carries no display attribution.
+    auto entry = place(Side::Buy, 1.0, "12345", true);
+    ASSERT_TRUE(ok(entry)) << error(entry).message;
+    completeOrder(value(entry).order_id, Side::Buy, 1.0, 65000.0);
+
+    // The closing order carries another strategy's tag; it must NOT become
+    // the exit attribution key.
+    auto exit = place(Side::Sell, 1.0, "xau_team:other:000009", false);
+    ASSERT_TRUE(ok(exit)) << error(exit).message;
+    completeOrder(value(exit).order_id, Side::Sell, 1.0, 65010.0);
+
+    const auto rows_result = recorder.getTrades();
+    ASSERT_TRUE(ok(rows_result));
+    const auto &rows = value(rows_result);
+    ASSERT_EQ(2u, rows.size());
+    const trade_recorder::TradeRecord *close_row = nullptr;
+    for (const auto &row : rows)
+    {
+        if ("filled" == row.final_status && 0.0 != row.pnl)
+        {
+            close_row = &row;
+        }
+    }
+    ASSERT_NE(nullptr, close_row);
+    EXPECT_EQ("strategy", close_row->attribution_class);
+    EXPECT_EQ("unattributed", close_row->attribution_key);
+}
 #endif
 
 TEST_F(OrderFlowTest, MakerFirstNotExpiredNoFallback)

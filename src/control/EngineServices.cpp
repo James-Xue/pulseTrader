@@ -1993,11 +1993,16 @@ Result<nlohmann::json> EngineServices::tradeHistory(
                 { "fees", rec.db.fees },
                 { "net", rec.db.net } } },
             { "attributed",
-              { { "gross", rec.attributed_gross },
+              { { "rows", rec.attributed_rows },
+                { "gross", rec.attributed_gross },
                 { "fees", rec.attributed_fees },
                 { "net", rec.attributed_net },
                 { "closed_net", rec.closed_net },
                 { "open_net", rec.open_net } } },
+            { "unmapped_filled_rows", rec.unmapped_filled_rows },
+            { "duplicate_filled_rows", rec.duplicate_filled_rows },
+            { "stray_legs", rec.stray_legs },
+            { "misgrouped_legs", rec.misgrouped_legs },
             { "residual_usd", rec.residual_usd },
             { "tolerance_usd", rec.tolerance_usd },
             { "ok", rec.ok },
@@ -2020,9 +2025,12 @@ Result<nlohmann::json> EngineServices::tradeHistory(
         // trading. The reply still reports the attributed data.
         PULSE_LOG_WARN("control",
                        "attribution reconciliation: account={} residual={} "
-                       "rows={} legs={}",
+                       "filled_rows={} attributed_rows={} unmapped={} "
+                       "duplicate={} stray_legs={} misgrouped={}",
                        m_cfg.account_id, rec.residual_usd, rec.db.filled_rows,
-                       tot.filled_rows);
+                       rec.attributed_rows, rec.unmapped_filled_rows,
+                       rec.duplicate_filled_rows, rec.stray_legs,
+                       rec.misgrouped_legs);
     }
 
     return nlohmann::json{
@@ -2529,19 +2537,33 @@ EngineServices::cfdBalanceSnapshot(std::chrono::milliseconds max_age) const
                 };
                 // safeParseDouble uses from_chars, which accepts "nan"/"inf";
                 // a malformed 200 payload must not turn the free-margin and
-                // aggregate stop-risk gates into fail-open NaN comparisons.
+                // aggregate stop-risk gates into fail-open NaN comparisons,
+                // nor cache non-finite display fields (margin, unrealised
+                // pnl) that would serialise as JSON null. Validate all four
+                // parsed fields at the parse boundary: equity/margin_free
+                // required, finite and >= 0; margin optional, finite and >= 0;
+                // unrealized_pnl optional and finite (negative is legitimate).
                 const auto parsed_equity = number("equity");
                 const auto parsed_free = number("margin_free");
+                const auto parsed_margin = number("margin");
+                const auto parsed_unrealised = number("unrealized_pnl");
+                const bool margin_ok =
+                    !parsed_margin.has_value()
+                    || (std::isfinite(*parsed_margin) && *parsed_margin >= 0.0);
+                const bool unrealised_ok =
+                    !parsed_unrealised.has_value()
+                    || std::isfinite(*parsed_unrealised);
                 if (parsed_equity.has_value() && parsed_free.has_value()
                     && std::isfinite(*parsed_equity)
                     && std::isfinite(*parsed_free)
-                    && *parsed_equity >= 0.0 && *parsed_free >= 0.0)
+                    && *parsed_equity >= 0.0 && *parsed_free >= 0.0
+                    && margin_ok && unrealised_ok)
                 {
                     fresh.equity = *parsed_equity;
                     fresh.margin_free = *parsed_free;
-                    fresh.margin = number("margin").value_or(0.0);
+                    fresh.margin = parsed_margin.value_or(0.0);
                     fresh.unrealised_pnl =
-                        number("unrealized_pnl").value_or(0.0);
+                        parsed_unrealised.value_or(0.0);
                     fresh.at = std::chrono::steady_clock::now();
                     fresh.valid = true;
                 }
@@ -2549,7 +2571,7 @@ EngineServices::cfdBalanceSnapshot(std::chrono::milliseconds max_age) const
                 {
                     PULSE_LOG_WARN("control",
                         "CFD balance preflight: missing, negative or non-finite "
-                        "equity/margin_free — treating the refresh as failed");
+                        "balance field — treating the refresh as failed");
                 }
             }
         }
@@ -2928,8 +2950,16 @@ EngineServices::openOrder(const nlohmann::json &params)
         req.sl_price.has_value()
         && m_cfg.risk.minAvailableAfterStopUsd.has_value()
         && m_cfg.risk.minAvailableAfterStopUsd.value() > 0.0;
+    // A non-finite configured fraction (e.g. TOML `nan`) is treated as
+    // enabled so the gate runs and evaluateAggregateOpenRisk() rejects it
+    // fail-closed; `nan > 0.0` is false and would otherwise silently disable
+    // the stop-risk budget.
+    const double aggregate_fraction =
+        m_cfg.risk.maxAggregateStopRiskFraction;
+    const bool aggregate_fraction_active =
+        !std::isfinite(aggregate_fraction) || aggregate_fraction > 0.0;
     const bool aggregate_enabled =
-        m_cfg.risk.maxAggregateStopRiskFraction > 0.0
+        aggregate_fraction_active
         || m_cfg.risk.maxSameDirectionPositions > 0;
     if (MarketType::Cfd == req.market_type
         && (nullptr != m_cfdRest || nullptr != m_paperVenue)

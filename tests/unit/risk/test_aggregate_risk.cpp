@@ -193,6 +193,31 @@ TEST(AggregateRisk, NonFiniteStopRiskInputsFailClosed)
         EXPECT_NE(decision.reason.find("non-finite"), std::string::npos);
         EXPECT_FALSE(std::isfinite(decision.limit_usd));
     }
+    // NaN max_fraction must fail closed, not take the "budget disabled"
+    // shortcut (`NaN > 0.0` is false) and approve an entry without a stop.
+    {
+        const std::vector<Position> book;
+        const auto decision = evaluate(book, 3750.0, /*stop=*/0.0, 100.0,
+                                       /*fraction=*/nan);
+        EXPECT_FALSE(decision.approved);
+        EXPECT_NE(decision.reason.find("non-finite"), std::string::npos);
+        EXPECT_FALSE(std::isfinite(decision.limit_usd));
+    }
+    {
+        const std::vector<Position> book;
+        const auto decision = evaluate(book, 3750.0, 3748.0, 100.0,
+                                       /*fraction=*/nan);
+        EXPECT_FALSE(decision.approved);
+        EXPECT_NE(decision.reason.find("non-finite"), std::string::npos);
+    }
+    // -inf is non-finite too and must not become "disabled".
+    {
+        const std::vector<Position> book;
+        const auto decision = evaluate(book, 3750.0, 3748.0, 100.0,
+                                       /*fraction=*/-inf);
+        EXPECT_FALSE(decision.approved);
+        EXPECT_NE(decision.reason.find("non-finite"), std::string::npos);
+    }
 }
 
 TEST(AggregateRisk, NegativeEquityFailsClosed)

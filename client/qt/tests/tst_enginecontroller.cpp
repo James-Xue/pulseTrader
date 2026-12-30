@@ -2065,7 +2065,7 @@ void TestEngineController::attributionFromServerAndDailyPnlSumsToNet()
         };
     };
     const qint64 base = 1797739200000LL; // 2026-12-20 12:00 CST
-    const QJsonArray rows{
+    QJsonArray rows{
         // Closed strategy trip: 3-row duplicate-exit mirror group.
         fill(QStringLiteral("m-entry-1"),
              QStringLiteral("sim_mirror:XAUUSD_Buy_1"),
@@ -2133,8 +2133,24 @@ void TestEngineController::attributionFromServerAndDailyPnlSumsToNet()
              QStringLiteral("pp-srv-4"), QStringLiteral("closed"), 0.50, 0.0,
              0.50, 1, true, false),
     };
+    // Unbounded trade-history pages also carry non-filled (cancelled) rows:
+    // trip_status "non_filled", empty attribution, and deliberately non-zero
+    // pnl/fees so the client must skip them instead of inventing a +0.44
+    // closed strategy trip the server excludes from its totals/by_day.
+    {
+        QJsonObject cancelled = fill(
+            QStringLiteral("cancelled-srv-5"),
+            QStringLiteral("xau_team:cancelled:000005"),
+            QStringLiteral("buy"), 4000.0, base + 50000, 0.06, 0.5,
+            QStringLiteral("xau_team:cancelled:000005"),
+            QStringLiteral("pp-srv-cancelled"), QString(), QString(), QString(),
+            QString(), false, QStringLiteral("row:cancelled-srv-5"),
+            QStringLiteral("non_filled"), 0.5, 0.06, 0.44, 0, false, false);
+        cancelled[QStringLiteral("status")] = QStringLiteral("cancelled");
+        rows.append(cancelled);
+    }
     const QJsonObject summary{
-        { QStringLiteral("count"), 7 },
+        { QStringLiteral("count"), 8 },
         { QStringLiteral("filled"), 7 },
         { QStringLiteral("wins"), 2 },
         { QStringLiteral("win_rate"), 2.0 / 3.0 },
@@ -2163,9 +2179,9 @@ void TestEngineController::attributionFromServerAndDailyPnlSumsToNet()
                          QStringLiteral("trip close-else-entry") } } },
         { QStringLiteral("totals"),
           QJsonObject{
-              { QStringLiteral("rows"), 7 },
+              { QStringLiteral("rows"), 8 },
               { QStringLiteral("filled_rows"), 7 },
-              { QStringLiteral("non_filled_rows"), 0 },
+              { QStringLiteral("non_filled_rows"), 1 },
               { QStringLiteral("trips"), 4 },
               { QStringLiteral("closed_trips"), 3 },
               { QStringLiteral("open_trips"), 1 },
@@ -2347,6 +2363,11 @@ void TestEngineController::attributionFromServerAndDailyPnlSumsToNet()
 
     // 1. Duplicate-exit mirror trip: server class strategy despite an
     //    ext_close_ duplicate leg.
+    // The cancelled row (trip_status "non_filled") must not become an order:
+    // no fabricated key for its venue id or row fallback.
+    QVERIFY(!byKey.contains(QStringLiteral("pp-srv-cancelled")));
+    QVERIFY(!byKey.contains(QStringLiteral("row:cancelled-srv-5")));
+
     const QVariantMap strategy_trip =
         byKey.value(QStringLiteral("pp-srv-1"));
     QCOMPARE(strategy_trip.value(QStringLiteral("attribution_class")).toString(),

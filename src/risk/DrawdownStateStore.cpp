@@ -328,7 +328,11 @@ DrawdownLoadResult DrawdownStateStore::loadDetailed() const
     // 4. The leg key is optional for backward compatibility with state files
     //    written before it existed (legacy = two-leg basis). When present it
     //    must be a known token: an unknown basis cannot be compared safely,
-    //    so refuse the whole state. A zero-baseline v2 state always names it.
+    //    so refuse the whole state. A zero-baseline v2 state always names it,
+    //    but may name no leg ("none" or "") when the live stack has no
+    //    mark-to-market leg wired (a spot-only profile still persists its
+    //    wiring-independent halt latch). Positive baselines keep requiring a
+    //    real leg basis so a saved peak can never be compared across leg sets.
     std::string legs;
     if (const auto it = json.find("legs"); it != json.end())
     {
@@ -341,13 +345,20 @@ DrawdownLoadResult DrawdownStateStore::loadDetailed() const
             return corrupt();
         }
         legs = it->get<std::string>();
-        if ("futures+cfd" != legs && "futures" != legs && "cfd" != legs)
+        const bool known_legs =
+            ("futures+cfd" == legs || "futures" == legs || "cfd" == legs);
+        const bool no_legs = legs.empty() || "none" == legs;
+        if (!known_legs && !(zero_baselines && no_legs))
         {
             PULSE_LOG_WARN("risk",
                            "Drawdown state {} has an unknown legs value '{}' "
                            "— ignoring it",
                            m_path.string(), legs);
             return corrupt();
+        }
+        if ("none" == legs)
+        {
+            legs.clear(); // canonical "no mark-to-market leg" token
         }
     }
     else if (zero_baselines)
@@ -446,17 +457,26 @@ bool DrawdownStateStore::save(const DrawdownState &state) const
         return false;
     }
 
-    // Every new state file must name the leg basis it was summed from so a
-    // later wiring change can never compare two different equity bases.
-    if ("futures+cfd" != state.legs && "futures" != state.legs
-        && "cfd" != state.legs)
+    // Every state file with baselines must name the leg basis it was summed
+    // from so a later wiring change can never compare two different equity
+    // bases. A zero-baseline v2 state (halt-only / empty) carries no equity
+    // basis, so it may also name no leg ("none" or empty) when the live stack
+    // has no mark-to-market leg wired; the halt latch is wiring-independent
+    // and must survive a restart on a spot-only profile too. Normalise the
+    // explicit "none" token to the canonical empty string.
+    const bool known_legs =
+        ("futures+cfd" == state.legs || "futures" == state.legs
+         || "cfd" == state.legs);
+    const bool no_legs = state.legs.empty() || "none" == state.legs;
+    if (!known_legs && !(zero_baselines && no_legs))
     {
         PULSE_LOG_WARN("risk",
-                       "Refusing to persist drawdown baselines with invalid "
-                       "legs key '{}'",
-                       state.legs);
+                       "Refusing to persist drawdown state with invalid "
+                       "legs key '{}' (zero_baselines={})",
+                       state.legs, zero_baselines);
         return false;
     }
+    const std::string legs_token = known_legs ? state.legs : std::string{};
 
     // Canonical halt fields: an unhalted state never carries a stale reason
     // or timestamp, and a halted state always carries a reason.
@@ -502,7 +522,7 @@ bool DrawdownStateStore::save(const DrawdownState &state) const
             { "peak_equity", state.peak_equity },
             { "daily_start_equity", state.daily_start_equity },
             { "flow_applied_through_s", state.flow_applied_through_s },
-            { "legs", state.legs },
+            { "legs", legs_token },
             { "halted", halted },
             { "halt_reason", halt_reason },
             { "halted_at_s", halted_at_s },

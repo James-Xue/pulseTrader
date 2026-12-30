@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace pulse::trade_recorder
@@ -269,6 +270,22 @@ void classifyTrip(AttributionTrip &trip)
     finish("strategy", "unattributed", "legacy_unclassified", true, false);
 }
 
+/// Group key of one raw row: venue position id, else engine position id,
+/// else the legacy single-row key. One definition shared by buildTrips and
+/// summarize's independent DB side.
+std::string rowGroupKey(const TradeRecord &row)
+{
+    if (!row.exchange_position_id.empty())
+    {
+        return row.exchange_position_id;
+    }
+    if (!row.position_id.empty())
+    {
+        return row.position_id;
+    }
+    return "row:" + row.order_id;
+}
+
 } // namespace
 
 std::string beijingDayKey(std::int64_t timestamp_ns)
@@ -319,20 +336,7 @@ buildTrips(const std::vector<TradeRecord> &rows)
         {
             continue; // cancelled / non-filled rows count in reconciliation only
         }
-        std::string key;
-        if (!row.exchange_position_id.empty())
-        {
-            key = row.exchange_position_id;
-        }
-        else if (!row.position_id.empty())
-        {
-            key = row.position_id;
-        }
-        else
-        {
-            key = "row:" + row.order_id;
-        }
-        groups[key].push_back(&row);
+        groups[rowGroupKey(row)].push_back(&row);
     }
 
     std::vector<AttributionTrip> trips;
@@ -450,27 +454,93 @@ AttributionSummary summarize(const std::vector<AttributionTrip> &trips,
         }
     }
 
-    // Non-filled rows inside the window are reported, never summed.
-    std::int64_t non_filled = 0;
-    for (const auto &row : rows)
+    // The scope is windowed when either bound is set. Trips are selected by
+    // their close-else-entry time; the independent DB side then takes every
+    // filled raw row belonging to one of those trip keys (so an entry that
+    // opened before the window still carries its fee), or every filled row
+    // for an unbounded request.
+    const bool bounded = (0 < scope.from_ns || 0 < scope.to_ns);
+    std::set<std::string> selected_keys;
+    std::int64_t attributed_rows = 0;
+    for (const AttributionTrip *trip : selected)
     {
-        if ("filled" != row.final_status && scope.inWindow(row.timestamp_ns))
+        if (bounded)
         {
-            ++non_filled;
+            selected_keys.insert(trip->key);
+        }
+        attributed_rows += static_cast<std::int64_t>(trip->legs.size());
+    }
+
+    // Row coverage: every filled raw row must appear in exactly one trip leg.
+    // A dropped or duplicated leg is counted here and fails reconciliation even
+    // when its pnl/fees happen to be zero.
+    std::map<const TradeRecord *, std::size_t> row_positions;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        row_positions.emplace(&rows[i], i);
+    }
+    std::vector<int> leg_count(rows.size(), 0);
+    std::int64_t stray_legs = 0;
+    std::int64_t misgrouped_legs = 0;
+    for (const auto &trip : trips)
+    {
+        for (const TradeRecord *leg : trip.legs)
+        {
+            const auto found = row_positions.find(leg);
+            if (found == row_positions.end()
+                || "filled" != rows[found->second].final_status)
+            {
+                ++stray_legs;
+                continue;
+            }
+            if (rowGroupKey(*leg) != trip.key)
+            {
+                ++misgrouped_legs;
+            }
+            ++leg_count[found->second];
+        }
+    }
+    std::int64_t unmapped_filled_rows = 0;
+    std::int64_t duplicate_filled_rows = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        if ("filled" != rows[i].final_status)
+        {
+            continue;
+        }
+        if (0 == leg_count[i])
+        {
+            ++unmapped_filled_rows;
+        }
+        else if (leg_count[i] > 1)
+        {
+            ++duplicate_filled_rows;
         }
     }
 
-    // Independent DB side: sum the raw rows belonging to the selected trips,
-    // not the trip buckets, so a grouping bug surfaces as a residual.
+    // Independent DB side: sum the raw `rows` vector directly (never the trip
+    // legs/buckets), so a grouping bug surfaces as a residual or coverage
+    // failure. Non-filled rows inside the window are reported, never summed.
     AttributionDbSide db;
-    for (const AttributionTrip *trip : selected)
+    std::int64_t non_filled = 0;
+    for (const auto &row : rows)
     {
-        for (const TradeRecord *leg : trip->legs)
+        if ("filled" != row.final_status)
         {
-            ++db.filled_rows;
-            db.gross += leg->pnl;
-            db.fees += leg->fees;
+            if (scope.inWindow(row.timestamp_ns))
+            {
+                ++non_filled;
+            }
+            continue;
         }
+        if (bounded
+            && selected_keys.find(rowGroupKey(row)) == selected_keys.end())
+        {
+            continue;
+        }
+        ++db.filled_rows;
+        db.gross += row.pnl;
+        db.fees += row.fees;
     }
     db.net = db.gross - db.fees;
     db.non_filled_rows = non_filled;
@@ -629,14 +699,36 @@ AttributionSummary summarize(const std::vector<AttributionTrip> &trips,
     tot.non_filled_rows = db.non_filled_rows;
     tot.rows = db.rows;
 
+    rec.attributed_rows = attributed_rows;
+    rec.unmapped_filled_rows = unmapped_filled_rows;
+    rec.duplicate_filled_rows = duplicate_filled_rows;
+    rec.stray_legs = stray_legs;
+    rec.misgrouped_legs = misgrouped_legs;
     rec.attributed_gross = tot.gross;
     rec.attributed_fees = tot.fees;
     rec.attributed_net = tot.net;
     rec.closed_net = tot.closed_net;
     rec.open_net = tot.open_net;
     rec.residual_usd = db.net - tot.net;
-    rec.ok = std::fabs(rec.residual_usd) <= rec.tolerance_usd + 1e-9
-             && db.filled_rows == tot.filled_rows && db.rows == tot.rows;
+
+    const auto within_tolerance = [&rec](double lhs, double rhs)
+    {
+        return std::isfinite(lhs) && std::isfinite(rhs)
+               && std::fabs(lhs - rhs) <= rec.tolerance_usd + 1e-9;
+    };
+    const bool residual_ok =
+        std::isfinite(rec.residual_usd)
+        && std::fabs(rec.residual_usd) <= rec.tolerance_usd + 1e-9;
+    const bool rows_ok = (db.filled_rows == attributed_rows
+                          && 0 == unmapped_filled_rows
+                          && 0 == duplicate_filled_rows
+                          && 0 == stray_legs && 0 == misgrouped_legs);
+    const bool class_partition_ok = within_tolerance(
+        out.by_class[0].net + out.by_class[1].net, tot.closed_net);
+    const bool trip_partition_ok =
+        within_tolerance(tot.closed_net + tot.open_net, tot.net);
+    rec.ok = residual_ok && rows_ok && class_partition_ok
+             && trip_partition_ok;
 
     // Deterministic output order.
     std::sort(out.by_strategy.begin(), out.by_strategy.end(),

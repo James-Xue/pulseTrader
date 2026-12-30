@@ -52,8 +52,11 @@
 //              fail closed: restoreDrawdownGuard halts the guard with
 //              DrawdownLimitHit (3001) until the operator resumes trading.
 //              Zero baselines are accepted only for a v2 file that carries
-//              the `halted` key and a valid `legs` token; a legacy file with
-//              positive baselines still requires utc_day >= 0.
+//              the `halted` key and a `legs` token; a zero-baseline state may
+//              name no mark-to-market leg ("" or "none") because the halt
+//              latch is wiring-independent (spot-only live profiles persist
+//              it too). A file with positive baselines still requires a known
+//              mark-to-market leg token and utc_day >= 0.
 
 #include <cstdint>
 #include <filesystem>
@@ -76,7 +79,9 @@ struct DrawdownState
     /// flow is counted exactly once across restarts.
     std::int64_t flow_applied_through_s = 0;
     /// Enabled mark-to-market legs the baselines were summed from, produced
-    /// by drawdownLegsKey(). Empty = legacy file with unknown leg basis.
+    /// by drawdownLegsKey(). Empty = legacy positive-baseline file with
+    /// unknown leg basis, OR a zero-baseline state on a stack with no
+    /// mark-to-market leg wired ("none" is normalised to empty on load/save).
     std::string legs;
     // --- requirement #29: persisted halt/latch (additive, schema v2) ---
     bool halted = false;           ///< Latch state at save time.
@@ -152,7 +157,8 @@ class DrawdownStateStore
 
     /// Atomically replace the file (temp file + rename in the same directory).
     /// Returns false on any I/O or validation failure; the caller keeps
-    /// running with the in-memory baselines regardless.
+    /// running with the in-memory state regardless (a failed save is logged as
+    /// an error by the primary live caller so it cannot go unnoticed).
     [[nodiscard]] bool save(const DrawdownState &state) const;
 
   private:

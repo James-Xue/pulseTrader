@@ -89,13 +89,26 @@ struct AggregateOpenRisk
         }
     }
 
-    // 2. Stop-risk budget disabled? Nothing more to check.
+    // 2. A non-finite limit fails closed BEFORE the disabled shortcut: NaN
+    //    compares false with `> 0.0`, so it would otherwise read as "budget
+    //    disabled" and approve without even requiring an attached stop. +inf
+    //    / -inf are equally unusable as a budget. Populate limit_usd with the
+    //    non-finite product so callers/tests can see why it was rejected.
+    if (!std::isfinite(max_fraction))
+    {
+        out.limit_usd = equity * max_fraction;
+        out.approved = false;
+        out.reason = "aggregate stop-risk gate received a non-finite input";
+        return out;
+    }
+
+    // 3. Stop-risk budget disabled (<= 0)? Nothing more to check.
     if (!(max_fraction > 0.0))
     {
         return out;
     }
 
-    // 3. A positive reference price and contract multiplier are required to
+    // 4. A positive reference price and contract multiplier are required to
     //    size the risk. A market order without a reference was already
     //    rejected by the notional gate, but this helper stays fail-closed.
     if (!(entry_price > 0.0) || !(quantity > 0.0)
@@ -107,7 +120,7 @@ struct AggregateOpenRisk
         return out;
     }
 
-    // 4. The new entry owns its exit: without a stop the risk is unbounded.
+    // 5. The new entry owns its exit: without a stop the risk is unbounded.
     if (!(sl_price > 0.0))
     {
         out.approved = false;

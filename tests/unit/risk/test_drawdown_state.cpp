@@ -10,9 +10,12 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <string>
+
+#include <unistd.h>
 
 using namespace pulse;
 using namespace pulse::risk;
@@ -20,10 +23,40 @@ using namespace pulse::risk;
 namespace
 {
 
-std::filesystem::path tempPath(const std::string &name)
+/// Unique per-process state file with RAII cleanup (removed even when an
+/// assertion fails or the test aborts early).
+class TempPath
 {
-    return std::filesystem::temp_directory_path() / name;
-}
+  public:
+    explicit TempPath(const std::string &name)
+    {
+        static std::atomic<unsigned long> sequence{ 0 };
+        const std::string unique =
+            name + "-" + std::to_string(::getpid()) + "-"
+            + std::to_string(sequence.fetch_add(1));
+        m_path = std::filesystem::temp_directory_path() / unique;
+        cleanup();
+    }
+    ~TempPath() { cleanup(); }
+    TempPath(const TempPath &) = delete;
+    TempPath &operator=(const TempPath &) = delete;
+
+    operator const std::filesystem::path &() const noexcept { return m_path; }
+    [[nodiscard]] const std::filesystem::path &path() const noexcept
+    {
+        return m_path;
+    }
+
+  private:
+    void cleanup()
+    {
+        std::error_code ec;
+        std::filesystem::remove(m_path, ec);
+        std::filesystem::remove(m_path.string() + ".tmp", ec);
+    }
+
+    std::filesystem::path m_path;
+};
 
 RiskConfig make_config()
 {
@@ -45,7 +78,7 @@ void writeRaw(const std::filesystem::path &path, const std::string &body)
 
 TEST(DrawdownStateStore, MissingFileReturnsNullopt)
 {
-    const auto path = tempPath("pulse-dd-missing.json");
+    const auto path = TempPath("pulse-dd-missing.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -55,7 +88,7 @@ TEST(DrawdownStateStore, MissingFileReturnsNullopt)
 
 TEST(DrawdownStateStore, RoundTripsTheBaselines)
 {
-    const auto path = tempPath("pulse-dd-roundtrip.json");
+    const auto path = TempPath("pulse-dd-roundtrip.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -106,7 +139,7 @@ TEST(DrawdownLegs, MatchingKeyIsRequiredForExplicitBases)
 
 TEST(DrawdownStateStore, RoundTripsTheLegsKey)
 {
-    const auto path = tempPath("pulse-dd-legs.json");
+    const auto path = TempPath("pulse-dd-legs.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -123,9 +156,9 @@ TEST(DrawdownStateStore, RoundTripsTheLegsKey)
 
 TEST(DrawdownStateStore, LegacyFileWithoutLegsLoadsAsUnknown)
 {
-    const auto path = tempPath("pulse-dd-legacy.json");
+    const auto path = TempPath("pulse-dd-legacy.json");
     {
-        std::ofstream out(path, std::ios::trunc);
+        std::ofstream out(path.path(), std::ios::trunc);
         out << R"({"utc_day":20797,"peak_equity":87.68,)"
                R"("daily_start_equity":59.88,"flow_applied_through_s":0})";
     }
@@ -145,7 +178,7 @@ TEST(DrawdownStateStore, LegacyFileWithoutLegsLoadsAsUnknown)
 
 TEST(DrawdownStateStore, RejectsUnknownLegsField)
 {
-    const auto path = tempPath("pulse-dd-badlegs.json");
+    const auto path = TempPath("pulse-dd-badlegs.json");
     for (const char *json :
          { R"({"utc_day":20797,"peak_equity":87.68,)"
            R"("daily_start_equity":59.88,"legs":7})",
@@ -155,7 +188,7 @@ TEST(DrawdownStateStore, RejectsUnknownLegsField)
            R"("daily_start_equity":59.88,"legs":""})" })
     {
         {
-            std::ofstream out(path, std::ios::trunc);
+            std::ofstream out(path.path(), std::ios::trunc);
             out << json;
         }
         const DrawdownStateStore store(path);
@@ -168,7 +201,7 @@ TEST(DrawdownStateStore, RejectsUnknownLegsField)
 
 TEST(DrawdownStateStore, RejectsInvalidBaselines)
 {
-    const auto path = tempPath("pulse-dd-invalid.json");
+    const auto path = TempPath("pulse-dd-invalid.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -188,9 +221,9 @@ TEST(DrawdownStateStore, RejectsInvalidBaselines)
 
 TEST(DrawdownStateStore, MalformedFileReturnsNullopt)
 {
-    const auto path = tempPath("pulse-dd-malformed.json");
+    const auto path = TempPath("pulse-dd-malformed.json");
     {
-        std::ofstream out(path, std::ios::trunc);
+        std::ofstream out(path.path(), std::ios::trunc);
         out << "{ this is not json";
     }
 
@@ -207,7 +240,7 @@ TEST(DrawdownStateStore, SameDayStateKeepsTheDailyBaselineAfterRestart)
     // Feed a snapshot BELOW the restored daily start (70.00 vs 82.18): if the
     // seed were lost and the baseline became 70.00, the drawdown would read
     // 0; with the restored seed it must read (82.18 - 70.00) / 82.18.
-    const auto path = tempPath("pulse-dd-sameday.json");
+    const auto path = TempPath("pulse-dd-sameday.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -237,7 +270,7 @@ TEST(DrawdownStateStore, StaleDaySeedRollsTheDailyBaseline)
     // The peak is continuous across days; the daily baseline is not. A state
     // from yesterday must seed the peak and let the first snapshot of today
     // roll the daily start, without re-seeding or tripping the peak breaker.
-    const auto path = tempPath("pulse-dd-staleday.json");
+    const auto path = TempPath("pulse-dd-staleday.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -268,7 +301,7 @@ TEST(DrawdownStateStore, StaleDaySeedRollsTheDailyBaseline)
 
 TEST(DrawdownStateStore, RoundTripsHaltLatchFields)
 {
-    const auto path = tempPath("pulse-dd-halt-roundtrip.json");
+    const auto path = TempPath("pulse-dd-halt-roundtrip.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -307,7 +340,7 @@ TEST(DrawdownStateStore, RoundTripsHaltLatchFields)
 
 TEST(DrawdownStateStore, LegacyFileWithoutHaltFieldsLoadsNotHalted)
 {
-    const auto path = tempPath("pulse-dd-legacy-v1.json");
+    const auto path = TempPath("pulse-dd-legacy-v1.json");
     writeRaw(path,
              R"({"utc_day":20797,"peak_equity":87.68,)"
              R"("daily_start_equity":59.88,"flow_applied_through_s":1796910488,)"
@@ -328,7 +361,7 @@ TEST(DrawdownStateStore, LegacyFileWithoutHaltFieldsLoadsNotHalted)
 
 TEST(DrawdownStateStore, LoadDetailedDistinguishesMissingAndCorrupt)
 {
-    const auto missing_path = tempPath("pulse-dd-req29-missing.json");
+    const auto missing_path = TempPath("pulse-dd-req29-missing.json");
     std::error_code ec;
     std::filesystem::remove(missing_path, ec);
     {
@@ -339,7 +372,7 @@ TEST(DrawdownStateStore, LoadDetailedDistinguishesMissingAndCorrupt)
         EXPECT_FALSE(store.load().has_value());
     }
 
-    const auto path = tempPath("pulse-dd-req29-corrupt.json");
+    const auto path = TempPath("pulse-dd-req29-corrupt.json");
     for (const char *json :
          { R"({ this is not json",
            R"([1,2,3])",
@@ -362,7 +395,11 @@ TEST(DrawdownStateStore, LoadDetailedDistinguishesMissingAndCorrupt)
            R"({"utc_day":20797,"peak_equity":87.68,)"
            R"("daily_start_equity":-1})",
            R"({"utc_day":-1,"peak_equity":87.68,)"
-           R"("daily_start_equity":59.88,"legs":"cfd"})" })
+           R"("daily_start_equity":59.88,"legs":"cfd"})",
+           R"({"utc_day":-1,"peak_equity":0,"daily_start_equity":0,)"
+           R"("halted":true})",
+           R"({"utc_day":-1,"peak_equity":0,"daily_start_equity":0,)"
+           R"("halted":true,"legs":"spot"})" })
     {
         writeRaw(path, json);
         const DrawdownStateStore store(path);
@@ -377,7 +414,7 @@ TEST(DrawdownStateStore, LoadDetailedDistinguishesMissingAndCorrupt)
 
 TEST(DrawdownStateStore, HaltOnlyStateWithoutBaselinesRoundTrips)
 {
-    const auto path = tempPath("pulse-dd-halt-only.json");
+    const auto path = TempPath("pulse-dd-halt-only.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -409,7 +446,7 @@ TEST(DrawdownStateStore, HaltOnlyStateWithoutBaselinesRoundTrips)
 
 TEST(DrawdownStateStore, EmptyStateWithoutBaselinesRoundTripsNotHalted)
 {
-    const auto path = tempPath("pulse-dd-empty-v2.json");
+    const auto path = TempPath("pulse-dd-empty-v2.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -436,9 +473,99 @@ TEST(DrawdownStateStore, EmptyStateWithoutBaselinesRoundTripsNotHalted)
     std::filesystem::remove(path, ec);
 }
 
+TEST(DrawdownStateStore, NoLegHaltLatchPersistsAndRestoresAcrossRestart)
+{
+    // Spot-only live profile: no mark-to-market leg is wired, so the guard
+    // has no baselines yet. A manual halt must still persist and survive a
+    // restart — the latch is wiring-independent (requirement #29).
+    const auto path = TempPath("pulse-dd-noleg-halt.json");
+    const DrawdownStateStore store(path);
+
+    DrawdownGuard guard(make_config());
+    guard.manualHalt(ErrorCode::ManualHalt);
+    ASSERT_TRUE(guard.isHalted());
+    EXPECT_EQ(-1, guard.dayKey());
+    EXPECT_DOUBLE_EQ(0.0, guard.peakEquity());
+    const std::string no_legs = drawdownLegsKey(false, false);
+    ASSERT_TRUE(no_legs.empty());
+    const DrawdownState halted_snapshot =
+        snapshotDrawdownState(guard, /*flow_applied_through_s=*/0, no_legs);
+    ASSERT_FALSE(halted_snapshot.hasBaselines());
+    ASSERT_TRUE(store.save(halted_snapshot));
+
+    {
+        const auto result = store.loadDetailed();
+        ASSERT_EQ(DrawdownLoadStatus::Ok, result.status);
+        ASSERT_TRUE(result.state.has_value());
+        EXPECT_TRUE(result.state->halted);
+        EXPECT_EQ(static_cast<std::uint32_t>(ErrorCode::ManualHalt),
+                  result.state->halt_reason);
+        EXPECT_TRUE(result.state->legs.empty());
+        EXPECT_FALSE(result.state->hasBaselines());
+    }
+
+    // Restart: the fresh no-leg guard starts halted (fail-closed), with no
+    // baselines seeded, no leg mismatch and no corrupt-file fail-closed flag.
+    DrawdownGuard restarted(make_config());
+    const auto restored = restoreDrawdownGuard(
+        store, restarted, /*futures_enabled=*/false, /*cfd_enabled=*/false);
+    EXPECT_EQ(DrawdownLoadStatus::Ok, restored.status);
+    EXPECT_TRUE(restored.halt_restored);
+    EXPECT_FALSE(restored.baselines_seeded);
+    EXPECT_FALSE(restored.legs_mismatch);
+    EXPECT_FALSE(restored.corrupt_halted);
+    EXPECT_TRUE(restarted.isHalted());
+    EXPECT_EQ(ErrorCode::ManualHalt, restarted.haltReason());
+    EXPECT_DOUBLE_EQ(0.0, restarted.peakEquity());
+
+    // Operator resume persists the cleared latch immediately (the same hook
+    // path EngineServices::resumeTrading drives) so the next restart is
+    // unhalted instead of keeping the old on-disk latch.
+    restarted.clearHalt();
+    ASSERT_TRUE(store.save(snapshotDrawdownState(
+        restarted, /*flow_applied_through_s=*/0, no_legs)));
+
+    DrawdownGuard resumed(make_config());
+    const auto after_resume = restoreDrawdownGuard(
+        store, resumed, /*futures_enabled=*/false, /*cfd_enabled=*/false);
+    EXPECT_EQ(DrawdownLoadStatus::Ok, after_resume.status);
+    EXPECT_FALSE(after_resume.halt_restored);
+    EXPECT_FALSE(after_resume.corrupt_halted);
+    EXPECT_FALSE(after_resume.baselines_seeded);
+    EXPECT_FALSE(resumed.isHalted());
+    EXPECT_EQ(ErrorCode::Ok, resumed.haltReason());
+}
+
+TEST(DrawdownStateStore, NoLegZeroBaselineLoadsExplicitNoneToken)
+{
+    const auto path = TempPath("pulse-dd-noleg-none.json");
+    writeRaw(path,
+             R"({"utc_day":-1,"peak_equity":0,"daily_start_equity":0,)"
+             R"("flow_applied_through_s":0,"legs":"none","halted":true,)"
+             R"("halt_reason":3007,"halted_at_s":222})");
+    const DrawdownStateStore store(path);
+    const auto result = store.loadDetailed();
+    ASSERT_EQ(DrawdownLoadStatus::Ok, result.status);
+    ASSERT_TRUE(result.state.has_value());
+    EXPECT_TRUE(result.state->legs.empty());
+    EXPECT_TRUE(result.state->halted);
+    EXPECT_EQ(static_cast<std::uint32_t>(ErrorCode::ManualHalt),
+              result.state->halt_reason);
+    EXPECT_EQ(222, result.state->halted_at_s);
+
+    DrawdownGuard guard(make_config());
+    const auto restored = restoreDrawdownGuard(store, guard, false, false);
+    EXPECT_TRUE(restored.halt_restored);
+    EXPECT_FALSE(restored.baselines_seeded);
+    EXPECT_FALSE(restored.legs_mismatch);
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::ManualHalt, guard.haltReason());
+    EXPECT_EQ(222, guard.haltedAtS());
+}
+
 TEST(DrawdownStateStore, InconsistentHaltFieldsNormalizeFailClosed)
 {
-    const auto path = tempPath("pulse-dd-halt-normalize.json");
+    const auto path = TempPath("pulse-dd-halt-normalize.json");
 
     // halted=false but a reason was recorded: never drop a recorded reason.
     writeRaw(path,
@@ -519,7 +646,7 @@ TEST(DrawdownStateStore, InconsistentHaltFieldsNormalizeFailClosed)
 
 TEST(DrawdownStateStore, SaveCanonicalizesUnhaltedAndRejectsBadHaltFields)
 {
-    const auto path = tempPath("pulse-dd-halt-save.json");
+    const auto path = TempPath("pulse-dd-halt-save.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -563,8 +690,31 @@ TEST(DrawdownStateStore, SaveCanonicalizesUnhaltedAndRejectsBadHaltFields)
     DrawdownState zero_day{ -2, 0.0, 0.0, 0, "cfd" };
     EXPECT_FALSE(store.save(zero_day));
 
+    // Zero-baseline v2 states accept no-leg wiring ("" or "none"): the halt
+    // latch is wiring-independent and must persist on spot-only stacks too.
     DrawdownState zero_no_legs{ -1, 0.0, 0.0, 0, "" };
-    EXPECT_FALSE(store.save(zero_no_legs));
+    zero_no_legs.halted = true;
+    zero_no_legs.halt_reason =
+        static_cast<std::uint32_t>(ErrorCode::ManualHalt);
+    EXPECT_TRUE(store.save(zero_no_legs));
+    {
+        const auto loaded = store.load();
+        ASSERT_TRUE(loaded.has_value());
+        EXPECT_FALSE(loaded->hasBaselines());
+        EXPECT_TRUE(loaded->halted);
+        EXPECT_TRUE(loaded->legs.empty());
+    }
+    std::filesystem::remove(path, ec);
+
+    DrawdownState zero_none_token{ -1, 0.0, 0.0, 0, "none" };
+    EXPECT_TRUE(store.save(zero_none_token));
+    {
+        const auto loaded = store.load();
+        ASSERT_TRUE(loaded.has_value());
+        EXPECT_FALSE(loaded->hasBaselines());
+        EXPECT_TRUE(loaded->legs.empty());
+    }
+    std::filesystem::remove(path, ec);
 
     DrawdownState zero_spot_legs{ -1, 0.0, 0.0, 0, "spot" };
     EXPECT_FALSE(store.save(zero_spot_legs));
@@ -572,12 +722,14 @@ TEST(DrawdownStateStore, SaveCanonicalizesUnhaltedAndRejectsBadHaltFields)
     EXPECT_FALSE(store.save(DrawdownState{ 20797, 0.0, 59.88, 0, "cfd" }));
     EXPECT_FALSE(store.save(DrawdownState{ 20797, 87.68, -1.0, 0, "cfd" }));
     EXPECT_FALSE(store.save(DrawdownState{ -1, 87.68, 59.88, 0, "cfd" }));
+    // Positive baselines still require a real mark-to-market leg basis.
     EXPECT_FALSE(store.save(DrawdownState{ 20797, 87.68, 59.88, 0, "" }));
+    EXPECT_FALSE(store.save(DrawdownState{ 20797, 87.68, 59.88, 0, "none" }));
 }
 
 TEST(DrawdownStateStore, RestoreDrawdownGuardMissingAndNotHalted)
 {
-    const auto path = tempPath("pulse-dd-restore-missing.json");
+    const auto path = TempPath("pulse-dd-restore-missing.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -599,7 +751,7 @@ TEST(DrawdownStateStore, RestoreDrawdownGuardMissingAndNotHalted)
 
 TEST(DrawdownStateStore, RestoreDrawdownGuardHaltedSeedsAndRestoresLatch)
 {
-    const auto path = tempPath("pulse-dd-restore-halted.json");
+    const auto path = TempPath("pulse-dd-restore-halted.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -637,7 +789,7 @@ TEST(DrawdownStateStore, RestoreDrawdownGuardHaltedSeedsAndRestoresLatch)
 
 TEST(DrawdownStateStore, RestoreDrawdownGuardCorruptFileHaltsFailClosed)
 {
-    const auto path = tempPath("pulse-dd-restore-corrupt.json");
+    const auto path = TempPath("pulse-dd-restore-corrupt.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -668,7 +820,7 @@ TEST(DrawdownStateStore, RestoreDrawdownGuardCorruptFileHaltsFailClosed)
 
 TEST(DrawdownStateStore, RestoreDrawdownGuardLegsMismatchStillRestoresHalt)
 {
-    const auto path = tempPath("pulse-dd-restore-legs-mismatch.json");
+    const auto path = TempPath("pulse-dd-restore-legs-mismatch.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -714,7 +866,7 @@ TEST(DrawdownStateStore, RestoreDrawdownGuardLegsMismatchStillRestoresHalt)
 
 TEST(DrawdownStateStore, RestoreDrawdownGuardHaltOnlyAndLegacyFollowerCfds)
 {
-    const auto path = tempPath("pulse-dd-restore-haltonly.json");
+    const auto path = TempPath("pulse-dd-restore-haltonly.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
@@ -781,7 +933,7 @@ TEST(DrawdownStateStore, RestoreDrawdownGuardHaltOnlyAndLegacyFollowerCfds)
 
 TEST(DrawdownStateStore, AutoHaltRoundTripThenResumePersists)
 {
-    const auto path = tempPath("pulse-dd-autohalt.json");
+    const auto path = TempPath("pulse-dd-autohalt.json");
     std::error_code ec;
     std::filesystem::remove(path, ec);
 
