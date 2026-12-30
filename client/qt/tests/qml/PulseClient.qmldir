@@ -1,0 +1,12 @@
+module Pulse.Client
+singleton Style 1.0 qml/Style.qml
+EngineController 1.0 qml/EngineController.qml
+singleton ClipboardNotifier 1.0 qml/components/ClipboardNotifier.qml
+SelectableText 1.0 qml/components/SelectableText.qml
+MacSegmentedControl 1.0 qml/components/MacSegmentedControl.qml
+MacTextField 1.0 qml/components/MacTextField.qml
+MacCheckBox 1.0 qml/components/MacCheckBox.qml
+MacButton 1.0 qml/components/MacButton.qml
+ConfirmDialog 1.0 qml/components/ConfirmDialog.qml
+TrafficLights 1.0 qml/components/TrafficLights.qml
+ProfilePage 1.0 qml/pages/ProfilePage.qml

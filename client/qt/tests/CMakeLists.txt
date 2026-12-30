@@ -298,3 +298,71 @@ qt_add_resources(tst_traycontroller "app_icon"
     FILES "${CMAKE_CURRENT_SOURCE_DIR}/../resources/icons/app.svg")
 
 add_test(NAME traycontroller COMMAND tst_traycontroller)
+
+# QML regression tests (requirements #13, #14, #35). Run offscreen through the
+# Qt 6.12 qmltestrunner tool target; never the Qt 5 qmltestrunner on PATH.
+# The generated build-tree Pulse.Client qmldir has `prefer :/qt/qml/...` and
+# points into the app's compiled resources, which a standalone qmltestrunner
+# process lacks; stage a prefer-free module from the real source QML instead.
+find_package(Qt6 6.12 REQUIRED COMPONENTS QmlTools)
+if(NOT TARGET Qt6::qmltestrunner)
+    message(FATAL_ERROR "Qt6 qmltestrunner target not found (QmlTools component)")
+endif()
+
+set(PULSE_QMLTEST_IMPORT_ROOT "${CMAKE_CURRENT_BINARY_DIR}/qmltest-import")
+set(PULSE_QMLTEST_MODULE_DIR "${PULSE_QMLTEST_IMPORT_ROOT}/Pulse/Client")
+set(PULSE_QMLTEST_QML_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
+set(PULSE_QMLTEST_STAGED_QML
+    qml/Style.qml
+    qml/components/ClipboardNotifier.qml
+    qml/components/SelectableText.qml
+    qml/components/MacSegmentedControl.qml
+    qml/components/MacTextField.qml
+    qml/components/MacCheckBox.qml
+    qml/components/MacButton.qml
+    qml/components/ConfirmDialog.qml
+    qml/components/TrafficLights.qml
+    qml/pages/ProfilePage.qml
+)
+foreach(rel IN LISTS PULSE_QMLTEST_STAGED_QML)
+    configure_file("${PULSE_QMLTEST_QML_SOURCE}/${rel}"
+                   "${PULSE_QMLTEST_MODULE_DIR}/${rel}" COPYONLY)
+endforeach()
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/qml/stubs/EngineController.qml"
+               "${PULSE_QMLTEST_MODULE_DIR}/qml/EngineController.qml" COPYONLY)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/qml/PulseClient.qmldir"
+               "${PULSE_QMLTEST_MODULE_DIR}/qmldir" COPYONLY)
+
+function(pulse_add_qml_test name qml_file)
+    add_test(NAME ${name}
+        COMMAND $<TARGET_FILE:Qt6::qmltestrunner>
+                -import "${PULSE_QMLTEST_IMPORT_ROOT}"
+                -input "${CMAKE_CURRENT_SOURCE_DIR}/qml/${qml_file}")
+    set_tests_properties(${name} PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/qmltest-cache"
+        TIMEOUT 60)
+endfunction()
+
+pulse_add_qml_test(qml_trafficlights tst_trafficlights.qml)
+pulse_add_qml_test(qml_vaultauto_profile tst_vaultauto_profile.qml)
+
+# Vault auto-unlock regression (requirements #13, #35): the real AccountService
+# and SecretStore run against a QStandardPaths test-mode vault; passwords are
+# generated at runtime and never stored in the repository.
+qt_add_executable(tst_vaultautounlock
+    tst_vaultautounlock.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/account/AccountService.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/security/SecretStore.cpp
+)
+
+set_target_properties(tst_vaultautounlock PROPERTIES AUTOMOC ON)
+
+target_include_directories(tst_vaultautounlock PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+target_link_libraries(tst_vaultautounlock PRIVATE
+    Qt6::Test Qt6::Core OpenSSL::Crypto)
+
+add_test(NAME vaultautounlock COMMAND tst_vaultautounlock)
+set_tests_properties(vaultautounlock PROPERTIES TIMEOUT 120)
