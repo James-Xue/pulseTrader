@@ -119,6 +119,12 @@ __pycache__/
 # Combined single-process build tree
 build_single/
 
+# MS client Debug/Release dual-build policy (2026-12-30): verification Debug build,
+# long-running Release build, and the isolated full-test build tree.
+build_debug/
+build_release/
+build_test_release/
+
 # P4: build tree with the embedded GT runtime enabled
 build_gt/
 
