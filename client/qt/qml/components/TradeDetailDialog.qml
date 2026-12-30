@@ -15,6 +15,7 @@ Dialog {
 
     title: qsTr("Trade Detail")
     modal: false
+    closePolicy: Popup.CloseOnEscape
     width: 560
     height: 360
     standardButtons: Dialog.NoButton

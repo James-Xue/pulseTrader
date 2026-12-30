@@ -65,6 +65,19 @@ Window {
         root.requestActivate()
     }
 
+    /// Escape closes through the same path as the dialog's Close button.
+    /// A window-scoped Shortcut fires regardless of which child item holds
+    /// focus, while `enabled` keeps it inert when the window is hidden or
+    /// inactive. A focused child popup (e.g. MacComboBox's list) consumes
+    /// Escape first, so the first press closes the popup and the next closes
+    /// this window.
+    Shortcut {
+        sequence: "Esc"
+        autoRepeat: false
+        enabled: root.visible && root.active
+        onActivated: root.close()
+    }
+
     Rectangle {
         id: frame
 

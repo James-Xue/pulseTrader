@@ -138,6 +138,7 @@ Item {
         height: 236
         modal: true
         focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         padding: Style.gap
 
         background: Rectangle {

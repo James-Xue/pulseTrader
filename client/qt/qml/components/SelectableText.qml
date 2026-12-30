@@ -81,6 +81,7 @@ TextEdit {
         id: contextMenuComponent
 
         Menu {
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
             MenuItem {
                 text: qsTr("Copy")
                 enabled: root.selectedText.length > 0
