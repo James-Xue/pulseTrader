@@ -46,6 +46,8 @@ private slots:
     void dailyPnlRollup();
     void dailyPnlSplitsManualAndStrategy();
     void autoConnectCanBeDisabled();
+    void lowRatePollingIntervals();
+    void lowRatePollingThrottlesRequests();
 
 private:
     QTemporaryDir m_settingsDir;
@@ -2050,6 +2052,187 @@ void TestEngineController::autoConnectCanBeDisabled()
 
     qunsetenv("PULSE_CLIENT_HOST");
     qunsetenv("PULSE_CLIENT_PORT");
+}
+
+void TestEngineController::lowRatePollingIntervals()
+{
+    // Opt-in low-rate poll profile for unattended read-only mirrors (MS Lab
+    // :8182 labEngine card). Default-off must keep the exact shipping cadence
+    // on every timer; enabling the profile slows the read-heavy kinds without
+    // touching the live dashboard's cadence.
+    EngineController controller;
+    QSignalSpy spy(&controller, &EngineController::lowRatePollingChanged);
+
+    // 1. Default: off, and every timer carries the original interval.
+    QVERIFY(!controller.lowRatePolling());
+    QCOMPARE(controller.property("lowRatePolling").toBool(), false);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("status")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("positions")), 500);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("orders")), 500);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("signals")), 10000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("account")), 5000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("strategies")), 5000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("risk")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("goldTrader")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("gtStatus")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("no_such_kind")), -1);
+
+    // 2. Setting the current value is a no-op: no notify, same intervals.
+    controller.setLowRatePolling(false);
+    QCOMPARE(spy.count(), 0);
+
+    // 3. Enable. The notify fires once and every timer drops to the low-rate
+    //    profile; signals stay at 10 s because their default is already slow.
+    controller.setLowRatePolling(true);
+    QCOMPARE(spy.count(), 1);
+    QVERIFY(controller.lowRatePolling());
+    QCOMPARE(controller.property("lowRatePolling").toBool(), true);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("status")), 5000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("positions")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("orders")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("signals")), 10000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("account")), 15000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("strategies")), 10000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("risk")), 5000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("goldTrader")), 5000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("gtStatus")), 5000);
+
+    // 4. Re-setting true is a no-op too.
+    controller.setLowRatePolling(true);
+    QCOMPARE(spy.count(), 1);
+
+    // 5. Turning it off restores the exact default cadence; the QML property
+    //    WRITE path reaches the same setter.
+    controller.setProperty("lowRatePolling", false);
+    QCOMPARE(spy.count(), 2);
+    QVERIFY(!controller.lowRatePolling());
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("status")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("positions")), 500);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("orders")), 500);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("signals")), 10000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("account")), 5000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("strategies")), 5000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("risk")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("goldTrader")), 2000);
+    QCOMPARE(controller.pollIntervalMs(QStringLiteral("gtStatus")), 2000);
+}
+
+void TestEngineController::lowRatePollingThrottlesRequests()
+{
+    // End to end through the scripted control sockets: the low-rate profile
+    // must actually slow the rest socket's get_positions + get_orders pair
+    // (the 4 req/s :8182 mirror traffic), and toggling it must re-arm live
+    // timers in both directions.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    QHash<QString, int> counts;
+    QHash<QTcpSocket*, QByteArray> buffers;
+    QObject context;
+    connect(&server, &QTcpServer::newConnection, &context,
+            [&server, &buffers, &counts, &context]()
+    {
+        while (server.hasPendingConnections())
+        {
+            QTcpSocket* peer = server.nextPendingConnection();
+            buffers.insert(peer, QByteArray{});
+            connect(peer, &QTcpSocket::readyRead, &context,
+                    [peer, &buffers, &counts]()
+            {
+                QByteArray& buffer = buffers[peer];
+                buffer.append(peer->readAll());
+
+                int newline = buffer.indexOf('\n');
+                while (newline >= 0)
+                {
+                    const QByteArray line = buffer.left(newline);
+                    buffer.remove(0, newline + 1);
+                    newline = buffer.indexOf('\n');
+                    if (line.trimmed().isEmpty())
+                    {
+                        continue;
+                    }
+
+                    const QJsonObject request =
+                        QJsonDocument::fromJson(line).object();
+                    const QString method =
+                        request.value(QStringLiteral("method")).toString();
+                    ++counts[method];
+
+                    QJsonValue result;
+                    QJsonObject reply;
+                    reply[QStringLiteral("jsonrpc")] = QStringLiteral("2.0");
+                    reply[QStringLiteral("id")] =
+                        request.value(QStringLiteral("id"));
+                    if (resultFor(request, result))
+                    {
+                        reply[QStringLiteral("result")] = result;
+                    }
+                    else
+                    {
+                        reply[QStringLiteral("error")] = QJsonObject{
+                            { QStringLiteral("code"), -32601 },
+                            { QStringLiteral("message"),
+                              QStringLiteral("method not found: ") + method },
+                        };
+                    }
+                    peer->write(QJsonDocument(reply).toJson(QJsonDocument::Compact)
+                                + '\n');
+                    peer->flush();
+                }
+            });
+        }
+    });
+
+    EngineController controller;
+    controller.connectToEngine(QStringLiteral("127.0.0.1"), server.serverPort(),
+                               false, QString());
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastStatusMs() > 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastPositionsMs() > 0, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(controller.lastOrdersMs() > 0, 5000);
+
+    // 1. Default-off window (2.6 s): positions/orders tick at 2 Hz (~5
+    //    requests) and the 2 s kinds tick at least once.
+    counts.clear();
+    QTest::qWait(2600);
+    QVERIFY2(counts.value(QStringLiteral("get_positions")) >= 3,
+             "default profile did not poll get_positions at 2 Hz");
+    QVERIFY2(counts.value(QStringLiteral("get_orders")) >= 3,
+             "default profile did not poll get_orders at 2 Hz");
+    QVERIFY(counts.value(QStringLiteral("get_status")) >= 1);
+
+    // 2. Low-rate window (2.6 s): the rest pair is restarted onto 2 s, so
+    //    exactly one tick lands; the 5 s kinds are restarted onto 5 s and
+    //    stay silent inside the window, as do the 10 s/15 s kinds.
+    controller.setLowRatePolling(true);
+    counts.clear();
+    QTest::qWait(2600);
+    const int lowPositions = counts.value(QStringLiteral("get_positions"));
+    const int lowOrders = counts.value(QStringLiteral("get_orders"));
+    QVERIFY2(lowPositions >= 1 && lowPositions <= 2,
+             qPrintable(QStringLiteral("low-rate positions polls: %1")
+                            .arg(lowPositions)));
+    QVERIFY2(lowOrders >= 1 && lowOrders <= 2,
+             qPrintable(QStringLiteral("low-rate orders polls: %1")
+                            .arg(lowOrders)));
+    QCOMPARE(counts.value(QStringLiteral("get_status")), 0);
+    QCOMPARE(counts.value(QStringLiteral("get_risk")), 0);
+    QCOMPARE(counts.value(QStringLiteral("get_gold_trader")), 0);
+    QCOMPARE(counts.value(QStringLiteral("get_gt_status")), 0);
+    QCOMPARE(counts.value(QStringLiteral("list_strategies")), 0);
+    QCOMPARE(counts.value(QStringLiteral("get_account")), 0);
+
+    // 3. Turning the profile off re-arms the live rest timers on 500 ms, so
+    //    the pair polls again well inside a 1.4 s window.
+    controller.setLowRatePolling(false);
+    counts.clear();
+    QTest::qWait(1400);
+    QVERIFY2(counts.value(QStringLiteral("get_positions")) >= 1,
+             "default profile did not resume after disabling lowRatePolling");
+    QVERIFY2(counts.value(QStringLiteral("get_orders")) >= 1,
+             "default profile did not resume after disabling lowRatePolling");
+
+    controller.disconnectFromEngine();
 }
 
 QTEST_MAIN(TestEngineController)

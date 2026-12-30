@@ -143,6 +143,13 @@ class EngineController : public QObject
     Q_PROPERTY(double lastGoldMs READ lastGoldMs NOTIFY freshnessChanged)
     Q_PROPERTY(double lastGtMs READ lastGtMs NOTIFY freshnessChanged)
     Q_PROPERTY(bool pollingEnabled READ pollingEnabled NOTIFY pollingEnabledChanged)
+    /// Opt-in low-rate poll profile (default false): slows the read-only
+    /// poll timers so an unattended mirror such as the MS Lab :8182
+    /// labEngine card stops pulling positions/orders at 4 req/s. When off,
+    /// the original cadence is kept unchanged. Runtime-only (not persisted):
+    /// the dashboard sets it per controller.
+    Q_PROPERTY(bool lowRatePolling READ lowRatePolling WRITE setLowRatePolling
+               NOTIFY lowRatePollingChanged)
     Q_PROPERTY(bool spotHoldingsEnabled READ spotHoldingsEnabled
                NOTIFY spotHoldingsEnabledChanged)
     /// Colour convention for price direction / PnL (Settings page checkbox).
@@ -295,6 +302,10 @@ public:
     Q_INVOKABLE void fetchHedgeOrders();
 
     Q_INVOKABLE void setPollingEnabled(bool enabled);
+    /// Enable/disable the low-rate poll profile (`lowRatePolling`). Active
+    /// timers are re-armed on the new cadence immediately; stopped timers
+    /// carry it into the next startPolling().
+    Q_INVOKABLE void setLowRatePolling(bool enabled);
     Q_INVOKABLE void fetchMarket(const QString& symbol);
 
     /// Select a gold instance and fetch its parameters on demand. An empty id
@@ -458,6 +469,13 @@ public:
         return lastSuccessMs(PollKind::GtStatus);
     }
     [[nodiscard]] bool pollingEnabled() const { return m_pollingEnabled; }
+    [[nodiscard]] bool lowRatePolling() const { return m_lowRatePolling; }
+    /// Effective poll interval (ms) currently armed on the timer for one
+    /// kind: "status", "positions", "orders", "signals", "account",
+    /// "strategies", "risk", "goldTrader" or "gtStatus"; -1 when unknown.
+    /// Reads the live QTimer so tests can assert the poll profile without
+    /// waiting for timer ticks.
+    [[nodiscard]] int pollIntervalMs(const QString& kind) const;
     [[nodiscard]] bool spotHoldingsEnabled() const { return m_spotHoldingsEnabled; }
     [[nodiscard]] bool redUp() const { return m_redUp; }
     [[nodiscard]] bool paperMode() const { return m_paperMode; }
@@ -539,6 +557,7 @@ signals:
     /// Fires when any poll kind records a successful reply.
     void freshnessChanged();
     void pollingEnabledChanged();
+    void lowRatePollingChanged();
     void spotHoldingsEnabledChanged();
     void redUpChanged();
     void paperModeChanged();
@@ -591,6 +610,10 @@ private:
         RemoveHedgeOrder,
     };
 
+    /// Arm every poll timer with the interval of the active poll profile
+    /// (default cadence unless lowRatePolling is on). Active timers restart
+    /// on the new interval; stopped timers keep their state.
+    void applyPollIntervals();
     void startPolling();
     void stopPolling();
     void pollStatus();
@@ -762,6 +785,8 @@ private:
     QHash<int, QString> m_kindErrors;
     QHash<int, qint64> m_kindErrorMs;
     bool m_pollingEnabled = true;
+    /// Opt-in low-rate poll profile (default off = the original cadence).
+    bool m_lowRatePolling = false;
     bool m_spotHoldingsEnabled = false;
     bool m_redUp = true;
     bool m_paperMode = false;

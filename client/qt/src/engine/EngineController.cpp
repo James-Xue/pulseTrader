@@ -58,6 +58,22 @@ constexpr int kGoldTraderIntervalMs = 2000;
 // cadence as the gold card is enough and never enters the interpreter.
 constexpr int kGtStatusIntervalMs = 2000;
 
+// Opt-in low-rate poll profile (lowRatePolling). The defaults above drive
+// the operator's live dashboard; an unattended read-only mirror such as the
+// MS Lab :8182 labEngine card never needs 2 Hz, yet the rest socket's
+// get_positions + get_orders pair at 4 req/s was ~212 MB in 3.9 h. With the
+// profile enabled each timer slows to the interval below. Signals have no
+// low-rate tier: their default is already 10 s. With the flag off every
+// timer keeps the exact default interval above.
+constexpr int kLowRateStatusIntervalMs = 5000;
+constexpr int kLowRatePositionsIntervalMs = 2000;
+constexpr int kLowRateOrdersIntervalMs = 2000;
+constexpr int kLowRateAccountIntervalMs = 15000;
+constexpr int kLowRateStrategiesIntervalMs = 10000;
+constexpr int kLowRateRiskIntervalMs = 5000;
+constexpr int kLowRateGoldTraderIntervalMs = 5000;
+constexpr int kLowRateGtStatusIntervalMs = 5000;
+
 // Per-call budgets. The account budget is large because the engine performs up
 // to three serialised REST calls behind a global mutex.
 constexpr int kStatusTimeoutMs = 8000;
@@ -351,16 +367,10 @@ EngineController::EngineController(QObject* parent)
     });
 
     // 2. One timer per method. A timer fires even while a request of the same
-    //    kind is in flight; the poll functions refuse to stack.
-    m_statusTimer.setInterval(kStatusIntervalMs);
-    m_positionsTimer.setInterval(kPositionsIntervalMs);
-    m_ordersTimer.setInterval(kOrdersIntervalMs);
-    m_signalsTimer.setInterval(kSignalsIntervalMs);
-    m_accountTimer.setInterval(kAccountIntervalMs);
-    m_strategiesTimer.setInterval(kStrategiesIntervalMs);
-    m_riskTimer.setInterval(kRiskIntervalMs);
-    m_goldTraderTimer.setInterval(kGoldTraderIntervalMs);
-    m_gtStatusTimer.setInterval(kGtStatusIntervalMs);
+    //    kind is in flight; the poll functions refuse to stack. Intervals come
+    //    from the active poll profile: with lowRatePolling off (the default)
+    //    this is the original cadence constants.
+    applyPollIntervals();
 
     connect(&m_statusTimer, &QTimer::timeout, this, &EngineController::pollStatus);
     connect(&m_positionsTimer, &QTimer::timeout, this, &EngineController::pollPositions);
@@ -515,6 +525,20 @@ void EngineController::setPollingEnabled(bool enabled)
     }
 }
 
+void EngineController::setLowRatePolling(bool enabled)
+{
+    if (enabled == m_lowRatePolling)
+    {
+        return;
+    }
+    m_lowRatePolling = enabled;
+    emit lowRatePollingChanged();
+
+    // Re-arm the timers in place: active timers restart on the new interval,
+    // stopped ones carry it into the next startPolling().
+    applyPollIntervals();
+}
+
 void EngineController::setPaperMode(bool enabled)
 {
     if (enabled == m_paperMode)
@@ -599,6 +623,79 @@ void EngineController::refreshAll()
     // the operator expects "Refresh" to update on every controller (including
     // the paper controller, which no page polls for history).
     fetchTradeHistory();
+}
+
+void EngineController::applyPollIntervals()
+{
+    const auto apply = [this](QTimer& timer, int normalMs, int lowRateMs)
+    {
+        const int interval = m_lowRatePolling ? lowRateMs : normalMs;
+        if (interval == timer.interval())
+        {
+            return;
+        }
+        const bool active = timer.isActive();
+        timer.setInterval(interval);
+        if (active)
+        {
+            // Explicit restart so a live timer lands on the new cadence
+            // immediately instead of waiting out the old interval.
+            timer.start();
+        }
+    };
+
+    apply(m_statusTimer, kStatusIntervalMs, kLowRateStatusIntervalMs);
+    apply(m_positionsTimer, kPositionsIntervalMs, kLowRatePositionsIntervalMs);
+    apply(m_ordersTimer, kOrdersIntervalMs, kLowRateOrdersIntervalMs);
+    // Signals stay at 10 s in both profiles; listed so a profile change is a
+    // no-op for them instead of leaving their interval unset.
+    apply(m_signalsTimer, kSignalsIntervalMs, kSignalsIntervalMs);
+    apply(m_accountTimer, kAccountIntervalMs, kLowRateAccountIntervalMs);
+    apply(m_strategiesTimer, kStrategiesIntervalMs, kLowRateStrategiesIntervalMs);
+    apply(m_riskTimer, kRiskIntervalMs, kLowRateRiskIntervalMs);
+    apply(m_goldTraderTimer, kGoldTraderIntervalMs, kLowRateGoldTraderIntervalMs);
+    apply(m_gtStatusTimer, kGtStatusIntervalMs, kLowRateGtStatusIntervalMs);
+}
+
+int EngineController::pollIntervalMs(const QString& kind) const
+{
+    if (QStringLiteral("status") == kind)
+    {
+        return m_statusTimer.interval();
+    }
+    if (QStringLiteral("positions") == kind)
+    {
+        return m_positionsTimer.interval();
+    }
+    if (QStringLiteral("orders") == kind)
+    {
+        return m_ordersTimer.interval();
+    }
+    if (QStringLiteral("signals") == kind)
+    {
+        return m_signalsTimer.interval();
+    }
+    if (QStringLiteral("account") == kind)
+    {
+        return m_accountTimer.interval();
+    }
+    if (QStringLiteral("strategies") == kind)
+    {
+        return m_strategiesTimer.interval();
+    }
+    if (QStringLiteral("risk") == kind)
+    {
+        return m_riskTimer.interval();
+    }
+    if (QStringLiteral("goldTrader") == kind)
+    {
+        return m_goldTraderTimer.interval();
+    }
+    if (QStringLiteral("gtStatus") == kind)
+    {
+        return m_gtStatusTimer.interval();
+    }
+    return -1;
 }
 
 void EngineController::alignPolling()
