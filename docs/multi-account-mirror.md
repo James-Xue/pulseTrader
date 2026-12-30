@@ -135,6 +135,10 @@ Each distinct Gate API key/secret gets its own trade DB and account state:
 
 - The scope id is a stable 64-bit FNV-1a hash of the API key (a directory
   name, not a security primitive; the key itself is never stored or logged).
+- Each stack's `drawdown-state.json` persists its own halt latch (`halted`,
+  `halt_reason`, `halted_at_s`) and restores it before traffic starts; a
+  manual halt/resume on a follower's control port is written immediately, and
+  a corrupt existing state file starts that follower halted (3001).
 - `[sqlite].dbPath` stays the shared market-data / kline DB and the
   simulated-account warmup source. Only the `TradeRecorder` (and drawdown /
   manual-hedge state) moves under the account scope when

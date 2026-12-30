@@ -226,6 +226,24 @@ class DrawdownGuard
     ///   1. reason — halt reason (default: ErrorCode::ManualHalt)
     void manualHalt(ErrorCode reason = ErrorCode::ManualHalt);
 
+    /// Restore a persisted halt latch after a restart (requirement #29).
+    ///
+    /// Re-arms the latch exactly as it was saved so a restart can never
+    /// fail-open: the breaker stays halted before the first equity snapshot.
+    /// Does NOT touch baselines, PnL or pending plausibility steps, and does
+    /// not evaluate thresholds — clearHalt() (operator resume) remains the
+    /// only way to clear it.
+    ///
+    /// Parameters:
+    ///   1. reason       — persisted ErrorCode (Ok falls back to DrawdownLimitHit)
+    ///   2. halted_at_s  — epoch seconds the latch was set (0 = unknown)
+    void restoreHalt(ErrorCode reason = ErrorCode::DrawdownLimitHit,
+                     std::int64_t halted_at_s = 0);
+
+    /// Epoch seconds when the current halt was latched, or 0 when not halted
+    /// (or the latch predates the timestamp field, e.g. a corrupt-state halt).
+    [[nodiscard]] std::int64_t haltedAtS() const noexcept;
+
   private:
     /// Decide whether a snapshot may touch any baseline. Caller holds m_mutex
     /// exclusively.
@@ -255,6 +273,9 @@ class DrawdownGuard
 
     std::atomic<bool> m_halted{ false };                ///< Circuit breaker flag (lock-free read).
     std::atomic<ErrorCode> m_haltReason{ ErrorCode::Ok }; ///< Reason for halt (lock-free read).
+    /// Epoch seconds the latch was set (set only on a false -> true transition,
+    /// reset by clearHalt). Audit/persistence only — never used by the gate.
+    std::atomic<std::int64_t> m_haltedAtS{ 0 };
 
     std::unordered_map<std::string, double> m_strategyPnl; ///< Per-strategy realized PnL.
 };

@@ -23,6 +23,13 @@ namespace
 // peak). Kept file-local so thresholds and the public header stay unchanged.
 constexpr double kDepletedEquityFloor = 0.01;
 
+/// Wall-clock epoch seconds for the persisted halt timestamp (audit only).
+std::int64_t nowEpochSeconds() noexcept
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -311,6 +318,10 @@ bool DrawdownGuard::acceptSnapshotLocked(double equity)
             }
             m_halted.store(true, std::memory_order_release);
             m_haltReason.store(ErrorCode::DrawdownLimitHit, std::memory_order_release);
+            if (!was_halted)
+            {
+                m_haltedAtS.store(nowEpochSeconds(), std::memory_order_release);
+            }
         }
         else
         {
@@ -522,6 +533,10 @@ void DrawdownGuard::updateEquity(double equity, std::int64_t utc_day)
             }
             m_halted.store(true, std::memory_order_release);
             m_haltReason.store(ErrorCode::DrawdownLimitHit, std::memory_order_release);
+            if (!was_halted)
+            {
+                m_haltedAtS.store(nowEpochSeconds(), std::memory_order_release);
+            }
         }
     }
 
@@ -548,6 +563,10 @@ void DrawdownGuard::updateEquity(double equity, std::int64_t utc_day)
             }
             m_halted.store(true, std::memory_order_release);
             m_haltReason.store(ErrorCode::DrawdownLimitHit, std::memory_order_release);
+            if (!was_halted)
+            {
+                m_haltedAtS.store(nowEpochSeconds(), std::memory_order_release);
+            }
         }
     }
 }
@@ -640,17 +659,46 @@ void DrawdownGuard::clearHalt()
 {
     m_halted.store(false, std::memory_order_release);
     m_haltReason.store(ErrorCode::Ok, std::memory_order_release);
+    m_haltedAtS.store(0, std::memory_order_release);
 
     PULSE_LOG_INFO("risk", "Trading halt cleared manually");
 }
 
 void DrawdownGuard::manualHalt(ErrorCode reason)
 {
-    m_halted.store(true, std::memory_order_release);
+    // exchange() reports the previous latch, so the timestamp is stamped only
+    // when the latch actually arms (a repeated halt keeps the original time).
+    const bool was_halted = m_halted.exchange(true, std::memory_order_acq_rel);
     m_haltReason.store(reason, std::memory_order_release);
+    if (!was_halted)
+    {
+        m_haltedAtS.store(nowEpochSeconds(), std::memory_order_release);
+    }
 
     PULSE_LOG_WARN("risk", "Trading halted manually (reason={})",
                    static_cast<int>(reason));
+}
+
+void DrawdownGuard::restoreHalt(ErrorCode reason, std::int64_t halted_at_s)
+{
+    // A persisted latch must never be downgraded to unhalted: Ok is not a
+    // halt reason, so fall back to the drawdown reason (fail-closed).
+    const ErrorCode effective =
+        (ErrorCode::Ok != reason) ? reason : ErrorCode::DrawdownLimitHit;
+    const std::int64_t stamp = std::max<std::int64_t>(0, halted_at_s);
+
+    m_halted.store(true, std::memory_order_release);
+    m_haltReason.store(effective, std::memory_order_release);
+    m_haltedAtS.store(stamp, std::memory_order_release);
+
+    PULSE_LOG_WARN("risk",
+        "Restored persisted halt latch (reason={}, halted_at_s={})",
+        static_cast<int>(effective), stamp);
+}
+
+std::int64_t DrawdownGuard::haltedAtS() const noexcept
+{
+    return m_haltedAtS.load(std::memory_order_acquire);
 }
 
 } // namespace pulse::risk

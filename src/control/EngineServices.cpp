@@ -4215,14 +4215,65 @@ Result<nlohmann::json> EngineServices::gridResume()
     return pulse::grid::gridSnapshotToJson(value(result));
 }
 
+void EngineServices::setDrawdownStatePersistHook(std::function<void()> hook)
+{
+    m_drawdownPersistHook = std::move(hook);
+}
+
 void EngineServices::haltTrading()
 {
     m_riskMgr.drawdownGuard().manualHalt();
+
+    // Persist the latch before returning (req #29): a crash/restart right
+    // after this RPC must not lose the manual halt. A persistence failure is
+    // logged and swallowed — the in-memory guard stays halted (fail-closed).
+    if (m_drawdownPersistHook)
+    {
+        try
+        {
+            m_drawdownPersistHook();
+        }
+        catch (const std::exception &ex)
+        {
+            PULSE_LOG_WARN("control",
+                           "Drawdown state persist hook failed after halt: {}",
+                           ex.what());
+        }
+        catch (...)
+        {
+            PULSE_LOG_WARN("control",
+                           "Drawdown state persist hook failed after halt "
+                           "(unknown error)");
+        }
+    }
 }
 
 void EngineServices::resumeTrading()
 {
     m_riskMgr.drawdownGuard().clearHalt();
+
+    // Persist the cleared latch before returning (req #29). If the save
+    // fails the old (halted) file remains and the next heartbeat retries;
+    // the in-memory resume still takes effect for this process.
+    if (m_drawdownPersistHook)
+    {
+        try
+        {
+            m_drawdownPersistHook();
+        }
+        catch (const std::exception &ex)
+        {
+            PULSE_LOG_WARN("control",
+                           "Drawdown state persist hook failed after resume: {}",
+                           ex.what());
+        }
+        catch (...)
+        {
+            PULSE_LOG_WARN("control",
+                           "Drawdown state persist hook failed after resume "
+                           "(unknown error)");
+        }
+    }
 }
 
 bool EngineServices::pauseStrategy(const std::string &id)

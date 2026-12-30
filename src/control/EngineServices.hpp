@@ -480,6 +480,15 @@ class EngineServices
 
     void haltTrading();
     void resumeTrading();
+
+    /// Install a callback invoked after haltTrading()/resumeTrading() mutate
+    /// the drawdown guard, so the owning stack persists the latch immediately
+    /// (requirement #29) instead of waiting up to one heartbeat. Optional; a
+    /// null hook preserves the historical in-memory behaviour. Exceptions are
+    /// caught and logged so a persistence fault cannot break the control call
+    /// or undo the in-memory halt/resume.
+    void setDrawdownStatePersistHook(std::function<void()> hook);
+
     bool pauseStrategy(const std::string &id);
     bool resumeStrategy(const std::string &id);
 
@@ -723,6 +732,10 @@ class EngineServices
     execution::PaperVenue *m_paperVenue{ nullptr };
     /// Operator-recorded manual hedge registry (nullable; live CFD only).
     ManualHedgeRegistry *m_manualHedges{ nullptr };
+    /// Optional persistence hook for the drawdown halt latch (req #29). Set
+    /// once by the owning stack before serving; invoked on the control/RPC
+    /// thread by haltTrading()/resumeTrading().
+    std::function<void()> m_drawdownPersistHook;
     /// Serializes hedge tagging/un-tagging against position sync and the
     /// add/remove control methods. Without it a concurrent remove could be
     /// overtaken by a sync that already decided a row was a hedge (or vice

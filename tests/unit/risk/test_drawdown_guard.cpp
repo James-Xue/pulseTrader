@@ -1185,3 +1185,111 @@ TEST(DrawdownGuard, EquityAboveDepletionFloorUsesNormalDrawdownPath)
     EXPECT_EQ(1u, logs.countWarnings("Confirmed equity drop"));
     EXPECT_EQ(1u, logs.countWarnings("halting trading"));
 }
+
+// ---------------------------------------------------------------------------
+// Requirement #29 — persisted halt latch restore + timestamp tracking.
+// ---------------------------------------------------------------------------
+
+TEST(DrawdownGuard, RestoreHaltSetsLatchReasonAndTimestamp)
+{
+    DrawdownGuard guard(make_config());
+    EXPECT_FALSE(guard.isHalted());
+    EXPECT_EQ(0, guard.haltedAtS());
+
+    guard.restoreHalt(ErrorCode::ManualHalt, 1796910999);
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::ManualHalt, guard.haltReason());
+    EXPECT_EQ(1796910999, guard.haltedAtS());
+
+    // Ok is never a valid halt reason: fall back to DrawdownLimitHit, and a
+    // negative timestamp is clamped to 0.
+    DrawdownGuard ok_guard(make_config());
+    ok_guard.restoreHalt(ErrorCode::Ok, -5);
+    EXPECT_TRUE(ok_guard.isHalted());
+    EXPECT_EQ(ErrorCode::DrawdownLimitHit, ok_guard.haltReason());
+    EXPECT_EQ(0, ok_guard.haltedAtS());
+
+    // Custom codes are preserved (still halted).
+    DrawdownGuard custom_guard(make_config());
+    custom_guard.restoreHalt(static_cast<ErrorCode>(4242), 42);
+    EXPECT_TRUE(custom_guard.isHalted());
+    EXPECT_EQ(static_cast<ErrorCode>(4242), custom_guard.haltReason());
+    EXPECT_EQ(42, custom_guard.haltedAtS());
+}
+
+TEST(DrawdownGuard, ManualHaltRecordsTimestampAndClearResetsIt)
+{
+    const auto nowSeconds = []()
+    {
+        return std::chrono::duration_cast<std::chrono::seconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    };
+
+    DrawdownGuard guard(make_config());
+    const auto before = nowSeconds();
+    guard.manualHalt();
+    const auto after = nowSeconds();
+
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::ManualHalt, guard.haltReason());
+    EXPECT_GT(guard.haltedAtS(), 0);
+    EXPECT_GE(guard.haltedAtS(), before);
+    EXPECT_LE(guard.haltedAtS(), after);
+
+    // A repeated manual halt keeps the original timestamp.
+    const auto first = guard.haltedAtS();
+    guard.manualHalt();
+    EXPECT_EQ(first, guard.haltedAtS());
+
+    // clearHalt (operator resume) resets the timestamp.
+    guard.clearHalt();
+    EXPECT_FALSE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::Ok, guard.haltReason());
+    EXPECT_EQ(0, guard.haltedAtS());
+
+    // A subsequent halt arms a fresh, non-zero timestamp.
+    guard.manualHalt();
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_GT(guard.haltedAtS(), 0);
+    EXPECT_GE(guard.haltedAtS(), first);
+}
+
+TEST(DrawdownGuard, RestoreHaltDoesNotTouchBaselinesOrPendingSteps)
+{
+    DrawdownGuard guard(make_config(0.02, 0.05));
+    guard.seedEquity(10000.0, 10000.0, 20000);
+
+    guard.restoreHalt(ErrorCode::ManualHalt, 1234);
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::ManualHalt, guard.haltReason());
+    EXPECT_EQ(1234, guard.haltedAtS());
+    EXPECT_DOUBLE_EQ(10000.0, guard.peakEquity());
+    EXPECT_DOUBLE_EQ(10000.0, guard.dailyStartEquity());
+    EXPECT_EQ(20000, guard.dayKey());
+
+    // A non-breach snapshot keeps the latch, its reason, timestamp and
+    // baselines untouched.
+    guard.updateEquity(9900.0, 20000);
+    EXPECT_TRUE(guard.isHalted());
+    EXPECT_EQ(ErrorCode::ManualHalt, guard.haltReason());
+    EXPECT_EQ(1234, guard.haltedAtS());
+    EXPECT_DOUBLE_EQ(10000.0, guard.peakEquity());
+    EXPECT_DOUBLE_EQ(10000.0, guard.dailyStartEquity());
+
+    // Pending plausibility steps survive restoreHalt: an unconfirmed upward
+    // jump still needs its second snapshot to rebase.
+    DrawdownGuard pending_guard(make_config(0.99, 0.99));
+    pending_guard.seedEquity(10000.0, 10000.0, 20000);
+    pending_guard.updateEquity(20000.0, 20000); // pending high (1/2)
+    EXPECT_DOUBLE_EQ(10000.0, pending_guard.peakEquity());
+
+    pending_guard.restoreHalt(ErrorCode::ManualHalt, 1234);
+    EXPECT_TRUE(pending_guard.isHalted());
+
+    pending_guard.updateEquity(20000.0, 20000); // confirmed: rebase both
+    EXPECT_DOUBLE_EQ(20000.0, pending_guard.peakEquity());
+    EXPECT_DOUBLE_EQ(20000.0, pending_guard.dailyStartEquity());
+    EXPECT_TRUE(pending_guard.isHalted());
+    EXPECT_EQ(ErrorCode::ManualHalt, pending_guard.haltReason());
+}

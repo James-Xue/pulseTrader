@@ -107,6 +107,7 @@ class SignalRecorder;
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -417,17 +418,24 @@ static std::filesystem::path manualHedgePath(const pulse::PulseConfig &cfg,
 
 /// Mutable LIVE cash-flow tracking, threaded through the heartbeat.
 ///
-/// The guard's baselines are persisted in `store`. `flow_applied_through_s`
-/// remembers the newest transfer already folded into them, so the next
-/// heartbeat (or the next process, after a restart) applies each transfer
-/// exactly once. `flow_initialized` is false until the first successful
-/// transfer read: a fresh baseline is the current equity, so historical
-/// transfers must not shift it.
+/// The guard's baselines + halt latch are persisted in `store`.
+/// `flow_applied_through_s` remembers the newest transfer already folded into
+/// them, so the next heartbeat (or the next process, after a restart) applies
+/// each transfer exactly once. `flow_initialized` is false until the first
+/// successful transfer read: a fresh baseline is the current equity, so
+/// historical transfers must not shift it.
+///
+/// `mutex` serializes the guard update + flow checkpoint + save sequence
+/// against the control-plane persist hook (halt_trading / resume_trading),
+/// which snapshots the same guard + checkpoint under this lock
+/// (requirement #29). Lock order: rest_mutex -> drawdown_state.mutex ->
+/// DrawdownStateStore I/O mutex.
 struct LiveDrawdownState
 {
     pulse::risk::DrawdownStateStore* store = nullptr;
     std::int64_t flow_applied_through_s = 0;
     bool flow_initialized = false;
+    std::mutex mutex;
 };
 
 
@@ -780,37 +788,49 @@ static void logSystemHeartbeat(
                                 "evaluating raw equity (a transfer during "
                                 "the outage may read as PnL)");
                         }
-                        else if (const auto delta =
-                                     pulse::exchange::cfdTransferDelta(
-                                         value(transfers),
-                                         drawdown_state->flow_applied_through_s,
-                                         through_s);
-                                 delta.has_value())
-                        {
-                            if (!drawdown_state->flow_initialized)
-                            {
-                                // Fresh baseline: anchor the window at this
-                                // snapshot instead of shifting history.
-                                drawdown_state->flow_initialized = true;
-                            }
-                            else if (0.0 != delta->flow)
-                            {
-                                drawdown_guard->applyExternalFlow(
-                                    delta->flow);
-                            }
-                            drawdown_state->flow_applied_through_s =
-                                std::max(
-                                    drawdown_state->flow_applied_through_s,
-                                    through_s);
-                            msg << " | flow " << std::fixed
-                                << std::setprecision(2) << delta->flow
-                                << " USDT";
-                        }
                         else
                         {
-                            PULSE_LOG_WARN("risk",
-                                "CFD transfer history reply is malformed — "
-                                "evaluating raw equity");
+                            // Hold the stack mutex across read -> apply ->
+                            // checkpoint: the control-plane persist hook can
+                            // snapshot this checkpoint concurrently, and a
+                            // baseline shifted by this flow must never be
+                            // saved with the old checkpoint (it would be
+                            // double-applied after a restart).
+                            std::lock_guard<std::mutex>
+                                drawdown_state_lock(drawdown_state->mutex);
+                            if (const auto delta =
+                                    pulse::exchange::cfdTransferDelta(
+                                        value(transfers),
+                                        drawdown_state->flow_applied_through_s,
+                                        through_s);
+                                delta.has_value())
+                            {
+                                if (!drawdown_state->flow_initialized)
+                                {
+                                    // Fresh baseline: anchor the window at
+                                    // this snapshot instead of shifting
+                                    // history.
+                                    drawdown_state->flow_initialized = true;
+                                }
+                                else if (0.0 != delta->flow)
+                                {
+                                    drawdown_guard->applyExternalFlow(
+                                        delta->flow);
+                                }
+                                drawdown_state->flow_applied_through_s =
+                                    std::max(
+                                        drawdown_state->flow_applied_through_s,
+                                        through_s);
+                                msg << " | flow " << std::fixed
+                                    << std::setprecision(2) << delta->flow
+                                    << " USDT";
+                            }
+                            else
+                            {
+                                PULSE_LOG_WARN("risk",
+                                    "CFD transfer history reply is malformed — "
+                                    "evaluating raw equity");
+                            }
                         }
                     }
                 }
@@ -830,6 +850,15 @@ static void logSystemHeartbeat(
     // aggregation below.
     if (nullptr != drawdown_guard)
     {
+        // Serialize the guard update, flow anchoring and save with the
+        // control-plane persist hook (manual halt/resume), which snapshots
+        // the same guard + flow checkpoint under drawdown_state->mutex.
+        std::unique_lock<std::mutex> drawdown_state_lock;
+        if (nullptr != drawdown_state)
+        {
+            drawdown_state_lock =
+                std::unique_lock<std::mutex>(drawdown_state->mutex);
+        }
         if (nullptr != paper_account)
         {
             const auto paper_snapshot = paper_account->snapshot(
@@ -887,20 +916,23 @@ static void logSystemHeartbeat(
             }
         }
 
-        // Persist the LIVE baselines and the transfer checkpoint so a
-        // restart resumes both the day's drawdown and the cash-flow window
-        // instead of re-arming on the first post-restart snapshot. The
-        // simulated account persists through the paper state file, so this
-        // file is written only when the live guard is active.
+        // Persist the LIVE baselines, the halt latch and the transfer
+        // checkpoint so a restart resumes the day's drawdown, an active halt
+        // and the cash-flow window instead of re-arming on the first
+        // post-restart snapshot. A halt before any baseline (halt-only state)
+        // is persisted too. The simulated account persists through the paper
+        // state file, so this file is written only when the live guard is
+        // active.
         if (nullptr != drawdown_state && nullptr != drawdown_state->store
-            && nullptr == paper_account && drawdown_guard->peakEquity() > 0.0)
+            && nullptr == paper_account
+            && (drawdown_guard->peakEquity() > 0.0
+                || drawdown_guard->isHalted()))
         {
-            (void)drawdown_state->store->save(pulse::risk::DrawdownState{
-                drawdown_guard->dayKey(),
-                drawdown_guard->peakEquity(),
-                drawdown_guard->dailyStartEquity(),
-                drawdown_state->flow_applied_through_s,
-                pulse::risk::drawdownLegsKey(futures_enabled, cfd_enabled)});
+            (void)drawdown_state->store->save(
+                pulse::risk::snapshotDrawdownState(
+                    *drawdown_guard,
+                    drawdown_state->flow_applied_through_s,
+                    pulse::risk::drawdownLegsKey(futures_enabled, cfd_enabled)));
         }
     }
 
@@ -1585,6 +1617,11 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
     // re-armed the daily baseline on whatever equity happened to exist at
     // restart time (2026-12-10: 65.38 instead of the day's ~60), inflating
     // the reported drawdown.
+    //
+    // Requirement #29: the persisted HALT LATCH is restored here too, before
+    // any strategy/control traffic starts, so a restart can never fail-open.
+    // An existing state file that cannot be read is fail-closed (halt 3001)
+    // until the operator resumes trading.
     std::unique_ptr<pulse::risk::DrawdownStateStore> drawdown_state_store;
     LiveDrawdownState drawdown_state;
     if (!paper_mode)
@@ -1593,47 +1630,58 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             std::make_unique<pulse::risk::DrawdownStateStore>(
                 drawdownStatePath(cfg, primaryAccountDb.stateDir));
         drawdown_state.store = drawdown_state_store.get();
-        if (const auto state = drawdown_state_store->load();
-            state.has_value())
+
+        const auto restored = pulse::risk::restoreDrawdownGuard(
+            *drawdown_state_store, drawdownGuard, has_futures, has_cfd);
+
+        if (restored.corrupt_halted)
         {
+            log->error("[L7] Drawdown state {} is corrupt or unreadable — "
+                       "halting new entries fail-closed (reason "
+                       "DrawdownLimitHit 3001) until operator resume_trading",
+                       drawdown_state_store->path().string());
+        }
+        if (restored.legs_mismatch && restored.state.has_value())
+        {
+            // The baselines were summed from a different leg set (e.g. the
+            // profile's market changed under the same API key). Seeding them
+            // would compare one leg set's peak against another leg set's
+            // equity and could read as a >50% drop; re-arm from the next
+            // heartbeat and re-anchor the transfer window instead of switching
+            // baselines or replaying flows. A persisted halt was still
+            // restored — the latch is wiring-independent.
             const std::string current_legs =
                 pulse::risk::drawdownLegsKey(has_futures, has_cfd);
-
-            if (!pulse::risk::drawdownLegsMatch(state->legs, has_futures,
-                                                has_cfd))
-            {
-                // The baselines were summed from a different leg set (e.g.
-                // the profile's market changed under the same API key).
-                // Seeding them would compare one leg set's peak against
-                // another leg set's equity and could read as a >50% drop;
-                // re-arm from the next heartbeat and re-anchor the transfer
-                // window instead of switching baselines or replaying flows.
-                log->warn("[L7] Ignoring persisted drawdown baselines: "
-                          "written for legs '{}', current wiring is '{}' — "
-                          "re-arming on the next heartbeat",
-                          state->legs.empty() ? "futures+cfd (legacy)"
-                                              : state->legs,
-                          current_legs.empty() ? "none" : current_legs);
-            }
-            else
-            {
-                drawdownGuard.seedEquity(state->peak_equity,
-                                         state->daily_start_equity,
-                                         state->utc_day);
-                drawdown_state.flow_applied_through_s =
-                    state->flow_applied_through_s;
-                // A zero checkpoint means no transfer read ever succeeded for
-                // this baseline; leave the window uninitialized so the next
-                // successful read anchors it instead of replaying all history.
-                drawdown_state.flow_initialized =
-                    0 < state->flow_applied_through_s;
-                log->info("[L7] Restored live drawdown baselines "
-                          "(UTC day {}, peak {:.2f}, daily start {:.2f}, "
-                          "flow applied through {})",
-                          state->utc_day, state->peak_equity,
-                          state->daily_start_equity,
-                          state->flow_applied_through_s);
-            }
+            log->warn("[L7] Ignoring persisted drawdown baselines: "
+                      "written for legs '{}', current wiring is '{}' — "
+                      "re-arming on the next heartbeat",
+                      restored.state->legs.empty() ? "futures+cfd (legacy)"
+                                                   : restored.state->legs,
+                      current_legs.empty() ? "none" : current_legs);
+        }
+        if (restored.halt_restored && restored.state.has_value())
+        {
+            log->warn("[L7] Restored persisted halt latch (reason={}, "
+                      "halted_at_s={}) — new entries are rejected until "
+                      "resume_trading",
+                      restored.state->halt_reason,
+                      restored.state->halted_at_s);
+        }
+        if (restored.baselines_seeded && restored.state.has_value())
+        {
+            drawdown_state.flow_applied_through_s =
+                restored.state->flow_applied_through_s;
+            // A zero checkpoint means no transfer read ever succeeded for
+            // this baseline; leave the window uninitialized so the next
+            // successful read anchors it instead of replaying all history.
+            drawdown_state.flow_initialized =
+                0 < restored.state->flow_applied_through_s;
+            log->info("[L7] Restored live drawdown baselines "
+                      "(UTC day {}, peak {:.2f}, daily start {:.2f}, "
+                      "flow applied through {})",
+                      restored.state->utc_day, restored.state->peak_equity,
+                      restored.state->daily_start_equity,
+                      restored.state->flow_applied_through_s);
         }
     }
     pulse::risk::OrderRateLimiter  rateLimiter(cfg.risk.maxOrdersPerSec);
@@ -2283,6 +2331,25 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
         trade_recorder_ptr,
         paper_venue.get(),
         manual_hedges.get());
+
+    // Requirement #29: persist the live halt latch IMMEDIATELY when the
+    // operator halts/resumes through the control plane (halt_trading /
+    // resume_trading) instead of waiting for the next 60 s heartbeat. Paper
+    // runs have no state store → the hook is a no-op. `services` is declared
+    // after these locals, so the captures outlive it.
+    services.setDrawdownStatePersistHook(
+        [&drawdown_state, &drawdownGuard, has_futures, has_cfd]()
+        {
+            if (nullptr == drawdown_state.store)
+            {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(drawdown_state.mutex);
+            (void)drawdown_state.store->save(
+                pulse::risk::snapshotDrawdownState(
+                    drawdownGuard, drawdown_state.flow_applied_through_s,
+                    pulse::risk::drawdownLegsKey(has_futures, has_cfd)));
+        });
 
     if (paper_venue)
     {

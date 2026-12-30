@@ -152,8 +152,13 @@ class RealAccountRuntime
     void tickLoop(std::stop_token stop);
 
     /// Fetch the account's CFD equity, apply the transfer-flow adjustment and
-    /// feed the drawdown guard, then persist the baselines.
+    /// feed the drawdown guard, then persist the baselines + halt latch.
     void refreshDrawdown();
+
+    /// Persist the guard's baselines + halt latch + flow checkpoint now.
+    /// Installed as the EngineServices drawdown persist hook so a manual
+    /// halt/resume (control RPC) is durable before the call returns (#29).
+    void persistDrawdownState();
 
     /// Holds a copy of the primary config with this account's exchange,
     /// control, sqlite and account-identity fields applied.
@@ -179,6 +184,12 @@ class RealAccountRuntime
     std::unique_ptr<pulse::risk::PositionManager> m_positionMgr;
     std::unique_ptr<pulse::risk::DrawdownGuard> m_drawdown;
     std::unique_ptr<pulse::risk::DrawdownStateStore> m_drawdownStore;
+    /// Serializes the guard update + flow checkpoint + save sequence with the
+    /// control-plane persist hook (manual halt/resume), which snapshots the
+    /// same guard + checkpoint under this lock (requirement #29). Declared
+    /// before m_services so it outlives the EngineServices hook capture.
+    /// Lock order: m_restMutex -> m_drawdownStateMutex -> store I/O mutex.
+    std::mutex m_drawdownStateMutex;
     std::unique_ptr<pulse::risk::OrderRateLimiter> m_rateLimiter;
     std::unique_ptr<pulse::risk::RiskManager> m_riskMgr;
 

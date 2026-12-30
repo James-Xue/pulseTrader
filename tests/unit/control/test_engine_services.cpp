@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -4383,4 +4384,55 @@ TEST_F(EngineServicesCfdBalanceTest,
     ASSERT_EQ(1u, logs.size());
     EXPECT_EQ(spdlog::level::warn, logs[0].level);
     EXPECT_NE(std::string::npos, logs[0].message.find("ok=false"));
+}
+
+// ---------------------------------------------------------------------------
+// Requirement #29: halt/resume persist immediately through the persist hook.
+// ---------------------------------------------------------------------------
+
+TEST_F(EngineServicesTest, HaltAndResumeInvokeDrawdownPersistHook)
+{
+    int calls = 0;
+    bool halted_in_hook = false;
+    m_services->setDrawdownStatePersistHook([&]()
+    {
+        ++calls;
+        halted_in_hook = m_riskMgr->isTradingHalted();
+    });
+
+    m_services->haltTrading();
+    EXPECT_EQ(1, calls);
+    EXPECT_TRUE(halted_in_hook);
+    EXPECT_TRUE(m_services->status()["trading_halted"].get<bool>());
+    {
+        const auto risk = m_services->risk();
+        EXPECT_TRUE(risk["trading_halted"].get<bool>());
+        EXPECT_EQ(static_cast<std::uint32_t>(ErrorCode::ManualHalt),
+                  risk["haltReason"].get<std::uint32_t>());
+    }
+
+    m_services->resumeTrading();
+    EXPECT_EQ(2, calls);
+    EXPECT_FALSE(halted_in_hook);
+    {
+        const auto risk = m_services->risk();
+        EXPECT_FALSE(risk["trading_halted"].get<bool>());
+        EXPECT_EQ(0u, risk["haltReason"].get<std::uint32_t>());
+    }
+}
+
+TEST_F(EngineServicesTest, ThrowingPersistHookDoesNotBreakHaltOrResume)
+{
+    m_services->setDrawdownStatePersistHook([]()
+    {
+        throw std::runtime_error("disk full");
+    });
+
+    EXPECT_NO_THROW(m_services->haltTrading());
+    EXPECT_TRUE(m_services->risk()["trading_halted"].get<bool>());
+    EXPECT_TRUE(m_riskMgr->isTradingHalted());
+
+    EXPECT_NO_THROW(m_services->resumeTrading());
+    EXPECT_FALSE(m_services->risk()["trading_halted"].get<bool>());
+    EXPECT_FALSE(m_riskMgr->isTradingHalted());
 }

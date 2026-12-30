@@ -660,3 +660,49 @@ TEST_F(RiskManagerTest, HaltAllowsFuturesReduceOnlyDespiteLeverage)
         << "reason code: " << static_cast<int>(result.reason_code);
     EXPECT_NE(ErrorCode::FuturesLeverageExceeded, result.reason_code);
 }
+
+// ---------------------------------------------------------------------------
+// Requirement #29: a halt restored from persisted state gates orders at once.
+// ---------------------------------------------------------------------------
+
+TEST_F(RiskManagerTest, RestoredHaltRejectsNewOrdersImmediately)
+{
+    m_drawdownGuard.restoreHalt(ErrorCode::ManualHalt, 1796910999);
+
+    EXPECT_TRUE(risk_manager_.isTradingHalted());
+
+    const auto result = risk_manager_.evaluateOrder(make_order());
+    EXPECT_EQ(RiskDecision::Rejected, result.decision);
+    EXPECT_DOUBLE_EQ(0.0, result.approved_qty);
+    EXPECT_EQ(ErrorCode::ManualHalt, result.reason_code);
+
+    const auto snap = risk_manager_.riskSnapshot();
+    EXPECT_TRUE(snap.trading_halted);
+    EXPECT_EQ(ErrorCode::ManualHalt, snap.haltReason);
+}
+
+TEST_F(RiskManagerTest, RestoredHaltAllowsReduceOnlyClose)
+{
+    m_drawdownGuard.restoreHalt(ErrorCode::ManualHalt, 1796910999);
+
+    auto req = make_order();
+    req.reduce_only = true;
+
+    const auto result = risk_manager_.evaluateOrder(req);
+    EXPECT_NE(RiskDecision::Rejected, result.decision)
+        << "reason code: " << static_cast<int>(result.reason_code);
+    EXPECT_NE(ErrorCode::ManualHalt, result.reason_code);
+}
+
+TEST_F(RiskManagerTest, RestoredHaltClearedByResumeAllowsOrders)
+{
+    m_drawdownGuard.restoreHalt(ErrorCode::DrawdownLimitHit, 1796910999);
+    EXPECT_TRUE(risk_manager_.isTradingHalted());
+
+    m_drawdownGuard.clearHalt();
+    EXPECT_FALSE(risk_manager_.isTradingHalted());
+
+    const auto result = risk_manager_.evaluateOrder(make_order());
+    EXPECT_EQ(RiskDecision::Approved, result.decision);
+    EXPECT_EQ(ErrorCode::Ok, result.reason_code);
+}

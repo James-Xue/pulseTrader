@@ -250,6 +250,12 @@ void RealAccountRuntime::build()
         m_services->setMarkSource(m_tickerSource);
     }
 
+    // Requirement #29: manual halt/resume on this account's control port is
+    // persisted to its own drawdown-state.json immediately (the m_drawdown /
+    // m_drawdownStore members outlive m_services; see declaration order).
+    m_services->setDrawdownStatePersistHook(
+        [this]() { persistDrawdownState(); });
+
     auto registry = pulse::control::makeMethodRegistry(*m_services);
     m_server = std::make_unique<pulse::control::JsonRpcServer>(
         m_account.bind_address, m_account.control_port, std::move(registry));
@@ -265,37 +271,52 @@ bool RealAccountRuntime::start(std::string &error)
         return false;
     }
 
-    // 1. Restore the drawdown baselines so a restart resumes the day's
-    //    breaker instead of re-arming on the first snapshot.
-    if (const auto state = m_drawdownStore->load(); state.has_value())
+    // 1. Restore the drawdown baselines AND the halt latch so a restart
+    //    resumes the day's breaker and any active halt instead of re-arming
+    //    or failing open on the first snapshot (requirement #29). Follower
+    //    stacks are CFD-only (docs/multi-account-mirror.md): only a baseline
+    //    written for this same leg set may seed their guard. A legacy file
+    //    without a leg key came from this same CFD-only runtime, so it stays
+    //    acceptable here (unlike the primary's legacy two-leg state).
     {
-        // Follower stacks are CFD-only (docs/multi-account-mirror.md): only a
-        // baseline written for this same leg set may seed their guard. A
-        // legacy file without a leg key came from this same CFD-only runtime,
-        // so it stays acceptable here (unlike the primary's legacy two-leg
-        // state).
-        if (!state->legs.empty()
-            && !pulse::risk::drawdownLegsMatch(state->legs,
-                                               /*futures_enabled=*/false,
-                                               /*cfd_enabled=*/true))
+        std::lock_guard<std::mutex> state_lock(m_drawdownStateMutex);
+        const auto restored = pulse::risk::restoreDrawdownGuard(
+            *m_drawdownStore, *m_drawdown, /*futures_enabled=*/false,
+            /*cfd_enabled=*/true, /*accept_legacy_empty_legs=*/true);
+
+        if (restored.corrupt_halted)
+        {
+            log->error("[real:{}] drawdown state is corrupt or unreadable — "
+                       "halting new entries fail-closed (reason "
+                       "DrawdownLimitHit 3001) until operator resume_trading",
+                       m_account.id);
+        }
+        if (restored.legs_mismatch && restored.state.has_value())
         {
             log->warn("[real:{}] ignoring persisted drawdown baselines: "
                       "written for legs '{}', follower stack is CFD-only — "
                       "re-arming on the next refresh",
-                      m_account.id, state->legs);
+                      m_account.id, restored.state->legs);
         }
-        else
+        if (restored.halt_restored && restored.state.has_value())
         {
-            m_drawdown->seedEquity(state->peak_equity,
-                                   state->daily_start_equity, state->utc_day);
-            m_flowAppliedThroughS = state->flow_applied_through_s;
+            log->warn("[real:{}] restored persisted halt latch (reason={}, "
+                      "halted_at_s={}) — new entries are rejected until "
+                      "resume_trading",
+                      m_account.id, restored.state->halt_reason,
+                      restored.state->halted_at_s);
+        }
+        if (restored.baselines_seeded && restored.state.has_value())
+        {
+            m_flowAppliedThroughS = restored.state->flow_applied_through_s;
             // Zero checkpoint = no transfer read ever succeeded for this
             // baseline; the next successful read anchors the window.
-            m_flowInitialized = 0 < state->flow_applied_through_s;
+            m_flowInitialized = 0 < restored.state->flow_applied_through_s;
             log->info("[real:{}] restored drawdown baselines (UTC day {}, peak "
                       "{:.2f}, daily start {:.2f})",
-                      m_account.id, state->utc_day, state->peak_equity,
-                      state->daily_start_equity);
+                      m_account.id, restored.state->utc_day,
+                      restored.state->peak_equity,
+                      restored.state->daily_start_equity);
         }
     }
 
@@ -485,6 +506,10 @@ void RealAccountRuntime::refreshDrawdown()
 
             if (pulse::ok(transfers))
             {
+                // Hold the stack state mutex across read -> apply ->
+                // checkpoint so the persist hook cannot snapshot a baseline
+                // shifted by this flow with a stale checkpoint.
+                std::lock_guard<std::mutex> state_lock(m_drawdownStateMutex);
                 if (const auto delta = pulse::exchange::cfdTransferDelta(
                         pulse::value(transfers), m_flowAppliedThroughS,
                         throughS);
@@ -512,16 +537,36 @@ void RealAccountRuntime::refreshDrawdown()
         return;
     }
 
-    m_drawdown->updateEquity(*equity);
-
-    if (m_drawdownStore && m_drawdown->peakEquity() > 0.0)
     {
-        (void)m_drawdownStore->save(pulse::risk::DrawdownState{
-            m_drawdown->dayKey(), m_drawdown->peakEquity(),
-            m_drawdown->dailyStartEquity(), m_flowAppliedThroughS,
-            pulse::risk::drawdownLegsKey(/*futures_enabled=*/false,
-                                         /*cfd_enabled=*/true) });
+        std::lock_guard<std::mutex> state_lock(m_drawdownStateMutex);
+        m_drawdown->updateEquity(*equity);
+
+        // Persist baselines + halt latch (incl. a halt before any baseline)
+        // so an auto-halt written by updateEquity() survives a restart.
+        if (m_drawdownStore
+            && (m_drawdown->peakEquity() > 0.0 || m_drawdown->isHalted()))
+        {
+            (void)m_drawdownStore->save(
+                pulse::risk::snapshotDrawdownState(
+                    *m_drawdown, m_flowAppliedThroughS,
+                    pulse::risk::drawdownLegsKey(/*futures_enabled=*/false,
+                                                 /*cfd_enabled=*/true)));
+        }
     }
+}
+
+void RealAccountRuntime::persistDrawdownState()
+{
+    if (!m_drawdown || !m_drawdownStore)
+    {
+        return;
+    }
+
+    std::lock_guard<std::mutex> state_lock(m_drawdownStateMutex);
+    (void)m_drawdownStore->save(pulse::risk::snapshotDrawdownState(
+        *m_drawdown, m_flowAppliedThroughS,
+        pulse::risk::drawdownLegsKey(/*futures_enabled=*/false,
+                                     /*cfd_enabled=*/true)));
 }
 
 } // namespace pulse::control
