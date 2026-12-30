@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 import Pulse.Client
 
@@ -172,6 +173,63 @@ Rectangle {
         return qsTr("Not running")
     }
 
+    /// True only when the attached controller reports a latched trading halt
+    /// from get_status (`trading_halted`). Strictly null-safe: the dashboard
+    /// also mirrors a read-only controller (the MS Lab :8182 paper stack)
+    /// whose trading_halted may be absent or false, and a missing flag must
+    /// read as "not halted" rather than raise a QML error.
+    readonly property bool halted: root.controller !== null
+                                   && root.controller !== undefined
+                                   && root.controller.tradingHalted === true
+
+    /// Engine-wide risk snapshot carrying `haltReasonCode` (get_risk). Absent
+    /// on a controller without a risk model, hence the null guards below.
+    readonly property var risk: root.controller ? root.controller.riskModel
+                                                : null
+
+    /// Human label for the numeric pulse::ErrorCode reported as `haltReason`.
+    /// The constants mirror GoldTradersPage.qml on purpose: the client never
+    /// links engine code, and that page is outside this card's change scope.
+    function haltReasonLabel(code) {
+        switch (code) {
+        case 3001:
+            return qsTr("Drawdown limit")
+        case 3004:
+            return qsTr("Stop loss")
+        case 3005:
+            return qsTr("Take profit")
+        case 3007:
+            return qsTr("Manual halt")
+        case 3008:
+            return qsTr("Inactive market")
+        default:
+            return code > 0 ? qsTr("Code %1").arg(code) : ""
+        }
+    }
+
+    /// Halt reason for the tooltip, or empty when the engine has not reported
+    /// one yet (no get_risk snapshot, or haltReason code 0 = none).
+    readonly property string haltReasonText: {
+        if (!root.risk || root.risk.present !== true) {
+            return ""
+        }
+        const code = Number(root.risk.haltReasonCode)
+        return Number.isFinite(code) ? root.haltReasonLabel(code) : ""
+    }
+
+    /// Tooltip and accessible text for the HALTED pill: always states the
+    /// halt, and names the reason whenever the engine reports one.
+    readonly property string haltTooltipText: {
+        if (!root.halted) {
+            return ""
+        }
+        if (root.haltReasonText.length > 0) {
+            return qsTr("Trading is halted on this account: %1.")
+                    .arg(root.haltReasonText)
+        }
+        return qsTr("Trading is halted on this account (no halt reason reported).")
+    }
+
     implicitHeight: body.implicitHeight + 2 * Style.pad
     radius: Style.radius
     color: Style.contentBackground
@@ -209,6 +267,34 @@ Rectangle {
                 text: root.statusText
                 color: root.ready ? Style.success : Style.secondaryText
                 font.pixelSize: Style.fontSizeSmall
+            }
+
+            // Per-account halt badge. StatusBar's HALTED pill only binds the
+            // primary engine, so follower and mirrored accounts need their
+            // own badge. Hidden unless this card's controller reports a halt,
+            // which keeps the header layout unchanged for running accounts.
+            StatusPill {
+                visible: root.halted
+                text: qsTr("HALTED")
+                tone: "danger"
+                compact: true
+
+                Accessible.role: Accessible.StaticText
+                Accessible.name: root.haltTooltipText
+
+                // StatusPill is a plain Rectangle with no hover state of its
+                // own; this transparent layer only drives the tooltip.
+                MouseArea {
+                    id: haltHover
+
+                    anchors.fill: parent
+                    acceptedButtons: Qt.NoButton
+                    hoverEnabled: true
+                }
+
+                ToolTip.visible: root.halted && haltHover.containsMouse
+                ToolTip.text: root.haltTooltipText
+                ToolTip.delay: 350
             }
 
             Item { Layout.fillWidth: true }
