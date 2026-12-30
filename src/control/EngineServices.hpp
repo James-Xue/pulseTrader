@@ -630,13 +630,16 @@ class EngineServices
     strategy::SignalBoard &m_signalBoard;
     std::mutex &m_restMutex;
 
-    /// CFD balance cache for the open preflight (2026-12-11 latency fix).
+    /// CFD balance cache shared by the open preflight and the account()
+    /// display path (2026-12-11 latency fix; TTL split 2026-12-29 audit).
     ///
     /// The M22 and aggregate gates need equity/free margin. Fetching Gate
     /// REST on every open added 2-6 s to an operation the venue already takes
-    /// 1-3 s to fill. The cache is fresh for kCfdBalanceTtl; a failed refresh
-    /// reuses the last value for at most kCfdBalanceMaxStale, after which the
-    /// caller treats the balance as unavailable (fail-safe).
+    /// 1-3 s to fill. A snapshot is reused for the caller's max age
+    /// (kCfdBalancePreflightMaxAge for opens, kCfdBalanceAccountMaxAge for the
+    /// account() display); a failed refresh reuses the last value for at most
+    /// kCfdBalanceMaxStale, after which the caller treats the balance as
+    /// unavailable (fail-safe).
     struct CfdBalanceSnapshot
     {
         double equity = 0.0;          ///< MT5 equity (USD).
@@ -649,22 +652,52 @@ class EngineServices
     mutable std::mutex m_cfdBalanceMutex;
     mutable CfdBalanceSnapshot m_cfdBalance;
 
+    /// Freshness windows for the CFD balance cache and the latency at which
+    /// a preflight attempt is logged at WARN even when the fetch succeeded.
+    static constexpr std::chrono::milliseconds kCfdBalancePreflightMaxAge{
+        5000
+    };
+    static constexpr std::chrono::milliseconds kCfdBalanceAccountMaxAge{
+        10000
+    };
+    static constexpr std::chrono::milliseconds kCfdBalanceMaxStale{ 30000 };
+    static constexpr std::chrono::milliseconds kCfdBalanceSlowWarn{ 500 };
+
     /// Return the cached CFD balance snapshot, refreshing from Gate REST when
-    /// the 5 s TTL has expired. A failed refresh reuses the last valid value
-    /// for at most 30 s; older/none returns std::nullopt (callers fail closed).
+    /// it is older than max_age. The default keeps the open-preflight 5 s
+    /// freshness; account() passes the 10 s display window so the UI's 5 s
+    /// get_account poll reuses the snapshot instead of refetching every tick.
+    /// A failed refresh reuses the last valid value for at most
+    /// kCfdBalanceMaxStale (30 s); older/none returns std::nullopt (callers
+    /// fail closed).
     ///
-    /// Shared by the open preflight and account(): the UI's 5 s get_account
-    /// poll warms the cache for an open, and an open preflight warms it for
-    /// the next account snapshot, so a stack pays at most one asset GET per
-    /// 5 s and the open path usually skips the cold 0.3-0.6 s fetch.
+    /// Shared by the open preflight and account(): the UI's get_account poll
+    /// warms the cache for an open, and an open preflight warms it for the
+    /// next account snapshot.
     /// The caller must hold neither m_cfdBalanceMutex nor m_restMutex.
     [[nodiscard]] std::optional<CfdBalanceSnapshot>
-    cfdBalanceSnapshot() const;
+    cfdBalanceSnapshot(
+        std::chrono::milliseconds max_age = kCfdBalancePreflightMaxAge) const;
+
+    /// Log one CFD balance preflight timing: DEBUG for a fast successful
+    /// fetch, WARN when fetch_ok is false or either the lock wait or the REST
+    /// fetch reached kCfdBalanceSlowWarn, so slow and failed calls stay
+    /// visible at the production info level. Split out so the level rule is
+    /// unit-testable without sleeping through a real slow REST call.
+    static void logCfdBalancePreflight(std::chrono::milliseconds lock_wait_ms,
+                                       std::chrono::milliseconds fetch_ms,
+                                       bool fetch_ok);
 
     /// Return (equity, margin_free) for the open preflight. Thin wrapper over
-    /// cfdBalanceSnapshot(); the caller must hold neither mutex.
+    /// cfdBalanceSnapshot() using the default 5 s freshness; the caller must
+    /// hold neither mutex.
     [[nodiscard]] std::optional<std::pair<double, double>>
     cfdBalanceForPreflight() const;
+
+    /// Test seam (tests/unit/control/test_engine_services.cpp): seeds and
+    /// calls the private cache directly so TTL/staleness cases stay fast and
+    /// deterministic instead of sleeping through real 5/10/30 s windows.
+    friend struct CfdBalanceTestAccess;
     core::ParamChangeLog *m_paramChangeLog{ nullptr }; ///< Audit (nullable).
     trade_recorder::TradeRecorder *m_tradeRecorder{ nullptr }; ///< Stats (nullable).
     /// Startup offline-close reconciliation state: claim the one-shot only

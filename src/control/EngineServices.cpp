@@ -1172,13 +1172,16 @@ nlohmann::json EngineServices::account(bool include_spot_balances)
         }
     }
 
-    // TradFi CFD account (USD settlement, MT5 account). Shares the 5 s balance
-    // cache with the open preflight: the UI's 5 s get_account poll and an
-    // open_order preflight warm each other, so this leg usually costs no REST
-    // (and an open usually skips a cold 0.3-0.6 s preflight fetch).
+    // TradFi CFD account (USD settlement, MT5 account). Shares the balance
+    // cache with the open preflight, but the display path may reuse a
+    // snapshot for up to 10 s: the UI's 5 s get_account poll then refetches
+    // every other tick instead of every tick, while an open_order preflight
+    // keeps its fresher 5 s window. A failed refresh still falls back to the
+    // bounded 30 s stale snapshot and then fails closed (no "cfd" key).
     if (m_cfdRest)
     {
-        if (const auto cfd = cfdBalanceSnapshot(); cfd.has_value())
+        if (const auto cfd = cfdBalanceSnapshot(kCfdBalanceAccountMaxAge);
+            cfd.has_value())
         {
             j["cfd"] = {
                 { "total",          cfd->equity },
@@ -2272,18 +2275,41 @@ nlohmann::json EngineServices::market(const std::string &symbol,
     return j;
 }
 
-std::optional<EngineServices::CfdBalanceSnapshot>
-EngineServices::cfdBalanceSnapshot() const
+void EngineServices::logCfdBalancePreflight(
+    std::chrono::milliseconds lock_wait_ms, std::chrono::milliseconds fetch_ms,
+    bool fetch_ok)
 {
-    // 1. A cache younger than 5 s is used as-is. Opens are sparse; this
-    //    mainly absorbs a mirror burst/back-to-back orders and lets the UI's
-    //    get_account poll and an open preflight share one asset fetch.
-    constexpr auto kTtl = std::chrono::seconds(5);
-    constexpr auto kMaxStale = std::chrono::seconds(30);
+    // WARN keeps failed or slow preflights visible at the production info
+    // level; healthy fast calls drop to DEBUG so the 5 s account poll no
+    // longer floods the log with ~80% preflight lines (2026-12-29 audit).
+    const bool slow = lock_wait_ms >= kCfdBalanceSlowWarn
+                      || fetch_ms >= kCfdBalanceSlowWarn;
+    if (!fetch_ok || slow)
+    {
+        PULSE_LOG_WARN("control",
+            "CFD balance preflight: lock_wait_ms={} fetch_ms={} ok={}",
+            lock_wait_ms.count(), fetch_ms.count(), fetch_ok);
+    }
+    else
+    {
+        PULSE_LOG_DEBUG("control",
+            "CFD balance preflight: lock_wait_ms={} fetch_ms={} ok={}",
+            lock_wait_ms.count(), fetch_ms.count(), fetch_ok);
+    }
+}
+
+std::optional<EngineServices::CfdBalanceSnapshot>
+EngineServices::cfdBalanceSnapshot(std::chrono::milliseconds max_age) const
+{
+    // 1. A cache younger than the caller's max_age is used as-is: 5 s for
+    //    open preflight (opens are sparse; absorbs a mirror burst/back-to-back
+    //    orders) and 10 s for the account() display path so the UI's 5 s poll
+    //    does not refetch on every tick. get_account and an open preflight
+    //    still share one asset fetch.
     const auto now = std::chrono::steady_clock::now();
     {
         std::lock_guard lock(m_cfdBalanceMutex);
-        if (m_cfdBalance.valid && now - m_cfdBalance.at <= kTtl)
+        if (m_cfdBalance.valid && now - m_cfdBalance.at <= max_age)
         {
             return m_cfdBalance;
         }
@@ -2307,12 +2333,11 @@ EngineServices::cfdBalanceSnapshot() const
         auto cfd = m_cfdRest->getCfdAssets(/*bounded_read=*/true);
         const auto fetched_at = std::chrono::steady_clock::now();
         const bool fetch_ok = ok(cfd);
-        PULSE_LOG_INFO("control",
-            "CFD balance preflight: lock_wait_ms={} fetch_ms={} ok={}",
+        logCfdBalancePreflight(
             std::chrono::duration_cast<std::chrono::milliseconds>(
-                locked_at - lock_start).count(),
+                locked_at - lock_start),
             std::chrono::duration_cast<std::chrono::milliseconds>(
-                fetched_at - fetch_start).count(),
+                fetched_at - fetch_start),
             fetch_ok);
         if (fetch_ok)
         {
@@ -2371,7 +2396,8 @@ EngineServices::cfdBalanceSnapshot() const
     // 3. A failed refresh may reuse a bounded stale value; older than that
     //    the caller must fail closed (the aggregate gate rejects the open).
     if (m_cfdBalance.valid
-        && std::chrono::steady_clock::now() - m_cfdBalance.at <= kMaxStale)
+        && std::chrono::steady_clock::now() - m_cfdBalance.at
+               <= kCfdBalanceMaxStale)
     {
         const auto age = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::steady_clock::now() - m_cfdBalance.at).count();
@@ -2754,9 +2780,10 @@ EngineServices::openOrder(const nlohmann::json &params)
         }
         else
         {
-            // Cached balance (5 s TTL): the open path no longer pays a Gate
-            // REST round trip before every order. A failed refresh reuses a
-            // bounded stale value; with none, the rules below fail closed.
+            // Cached balance (5 s preflight TTL): the open path no longer
+            // pays a Gate REST round trip before every order. A failed
+            // refresh reuses a bounded stale value; with none, the rules
+            // below fail closed.
             if (const auto balance = cfdBalanceForPreflight();
                 balance.has_value())
             {

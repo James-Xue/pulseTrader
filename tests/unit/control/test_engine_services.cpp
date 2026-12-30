@@ -16,8 +16,10 @@
 #include "risk/OrderRateLimiter.hpp"
 #include "risk/PositionManager.hpp"
 #include "risk/RiskManager.hpp"
+#include "logging/Logger.hpp"
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/base_sink.h>
 
 #include <algorithm>
 #include <atomic>
@@ -26,6 +28,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -3323,4 +3326,404 @@ TEST_F(EngineServicesTest, NullTrackersNeverScheduleReconcile)
     EXPECT_NO_THROW((void)svc.positions());
     EXPECT_NO_THROW((void)svc.orders());
     svc.stopReconcileWorker();
+}
+
+
+// ---------------------------------------------------------------------------
+// CFD balance snapshot cache: TTL windows, preflight log levels and the
+// unchanged 30 s stale fallback / fail-closed rules (requirement #7).
+// ---------------------------------------------------------------------------
+
+namespace pulse::control
+{
+
+/// Test-only seam declared as a friend of EngineServices in
+/// EngineServices.hpp. Seeding the cache directly keeps TTL/staleness tests
+/// deterministic without sleeping through real 5/10/30 s windows.
+struct CfdBalanceTestAccess
+{
+    static std::chrono::milliseconds preflightMaxAge()
+    {
+        return EngineServices::kCfdBalancePreflightMaxAge;
+    }
+    static std::chrono::milliseconds accountMaxAge()
+    {
+        return EngineServices::kCfdBalanceAccountMaxAge;
+    }
+    static std::chrono::milliseconds maxStale()
+    {
+        return EngineServices::kCfdBalanceMaxStale;
+    }
+    static std::chrono::milliseconds slowWarn()
+    {
+        return EngineServices::kCfdBalanceSlowWarn;
+    }
+
+    static void seed(EngineServices &services, double equity,
+                     double margin_free, double margin, double unrealised_pnl,
+                     std::chrono::milliseconds age)
+    {
+        const auto at = std::chrono::steady_clock::now() - age;
+        std::lock_guard lock(services.m_cfdBalanceMutex);
+        services.m_cfdBalance.equity = equity;
+        services.m_cfdBalance.margin_free = margin_free;
+        services.m_cfdBalance.margin = margin;
+        services.m_cfdBalance.unrealised_pnl = unrealised_pnl;
+        services.m_cfdBalance.at = at;
+        services.m_cfdBalance.valid = true;
+    }
+
+    static void clear(EngineServices &services)
+    {
+        std::lock_guard lock(services.m_cfdBalanceMutex);
+        services.m_cfdBalance = EngineServices::CfdBalanceSnapshot{};
+    }
+
+    static std::optional<EngineServices::CfdBalanceSnapshot> snapshot(
+        const EngineServices &services, std::chrono::milliseconds max_age)
+    {
+        return services.cfdBalanceSnapshot(max_age);
+    }
+
+    static std::optional<EngineServices::CfdBalanceSnapshot> snapshot(
+        const EngineServices &services)
+    {
+        return services.cfdBalanceSnapshot();
+    }
+
+    static void logPreflight(std::chrono::milliseconds lock_wait_ms,
+                             std::chrono::milliseconds fetch_ms,
+                             bool fetch_ok)
+    {
+        EngineServices::logCfdBalancePreflight(lock_wait_ms, fetch_ms,
+                                               fetch_ok);
+    }
+};
+
+} // namespace pulse::control
+
+namespace
+{
+
+/// Captures the formatted payload + level of every record reaching the
+/// "control" logger while a test runs.
+class CaptureSink : public spdlog::sinks::base_sink<std::mutex>
+{
+  public:
+    struct Entry
+    {
+        spdlog::level::level_enum level = spdlog::level::info;
+        std::string message;
+    };
+
+    std::vector<Entry> entries() const
+    {
+        std::lock_guard lock(m_entriesMutex);
+        return m_entries;
+    }
+
+    void clear()
+    {
+        std::lock_guard lock(m_entriesMutex);
+        m_entries.clear();
+    }
+
+  protected:
+    void sink_it_(const spdlog::details::log_msg &msg) override
+    {
+        std::lock_guard lock(m_entriesMutex);
+        m_entries.push_back(Entry{
+            msg.level,
+            std::string(msg.payload.data(), msg.payload.size()),
+        });
+    }
+    void flush_() override {}
+
+  private:
+    mutable std::mutex m_entriesMutex;
+    std::vector<Entry> m_entries;
+};
+
+} // namespace
+
+class EngineServicesCfdBalanceTest : public EngineServicesTest
+{
+  protected:
+    void SetUp() override
+    {
+        EngineServicesTest::SetUp();
+        m_logger = pulse::logging::Logger::get("control");
+        m_previousLevel = m_logger->level();
+        // Let DEBUG records pass the logger's own filter; the existing sinks
+        // keep their own levels (info), so only CaptureSink sees DEBUG.
+        m_logger->set_level(spdlog::level::debug);
+        m_sink = std::make_shared<CaptureSink>();
+        m_sink->set_level(spdlog::level::trace);
+        m_logger->sinks().push_back(m_sink);
+    }
+
+    void TearDown() override
+    {
+        if (m_logger && m_sink)
+        {
+            auto &sinks = m_logger->sinks();
+            std::erase(sinks, m_sink);
+        }
+        if (m_logger)
+        {
+            m_logger->set_level(m_previousLevel);
+        }
+        m_sink.reset();
+        m_logger.reset();
+        EngineServicesTest::TearDown();
+    }
+
+    std::vector<CaptureSink::Entry> cfdLogs(
+        const std::string &needle = "CFD balance") const
+    {
+        std::vector<CaptureSink::Entry> out;
+        for (const auto &entry : m_sink->entries())
+        {
+            if (entry.message.find(needle) != std::string::npos)
+            {
+                out.push_back(entry);
+            }
+        }
+        return out;
+    }
+
+    std::shared_ptr<spdlog::logger> m_logger;
+    std::shared_ptr<CaptureSink> m_sink;
+    spdlog::level::level_enum m_previousLevel{ spdlog::level::info };
+};
+
+TEST_F(EngineServicesCfdBalanceTest, SnapshotMaxAgeWindowsAndExpiredFailClosed)
+{
+    // Constants preserve the historical 5 s preflight TTL and 30 s stale
+    // fallback; the account display path gets a 10 s reuse window.
+    EXPECT_EQ(std::chrono::milliseconds(5000),
+              CfdBalanceTestAccess::preflightMaxAge());
+    EXPECT_EQ(std::chrono::milliseconds(10000),
+              CfdBalanceTestAccess::accountMaxAge());
+    EXPECT_EQ(std::chrono::milliseconds(30000),
+              CfdBalanceTestAccess::maxStale());
+    EXPECT_EQ(std::chrono::milliseconds(500),
+              CfdBalanceTestAccess::slowWarn());
+
+    EngineServices svc(
+        "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr,
+        nullptr, nullptr, nullptr,
+        nullptr, nullptr, nullptr, *m_flow, *m_board, m_restMutex);
+
+    CfdBalanceTestAccess::seed(svc, 1234.5, 700.25, 100.0, 12.5,
+                               std::chrono::milliseconds(7000));
+    // 7 s is stale for the default 5 s preflight window; no REST client is
+    // wired, so the expired lookup fails closed instead of reusing it.
+    EXPECT_FALSE(CfdBalanceTestAccess::snapshot(svc).has_value());
+    // The same snapshot is still fresh for the 10 s account display window.
+    const auto display = CfdBalanceTestAccess::snapshot(
+        svc, CfdBalanceTestAccess::accountMaxAge());
+    ASSERT_TRUE(display.has_value());
+    EXPECT_DOUBLE_EQ(1234.5, display->equity);
+    EXPECT_DOUBLE_EQ(700.25, display->margin_free);
+    EXPECT_DOUBLE_EQ(100.0, display->margin);
+    EXPECT_DOUBLE_EQ(12.5, display->unrealised_pnl);
+
+    // Past 10 s the display window expires too (no REST client → fail
+    // closed with no snapshot).
+    CfdBalanceTestAccess::seed(svc, 1234.5, 700.25, 100.0, 12.5,
+                               std::chrono::milliseconds(11000));
+    EXPECT_FALSE(CfdBalanceTestAccess::snapshot(
+                     svc, CfdBalanceTestAccess::accountMaxAge())
+                     .has_value());
+    EXPECT_FALSE(CfdBalanceTestAccess::snapshot(svc).has_value());
+}
+
+TEST_F(EngineServicesCfdBalanceTest, PreflightLogsDebugOnlyWhenFastAndOk)
+{
+    using namespace std::chrono_literals;
+    m_sink->clear();
+    CfdBalanceTestAccess::logPreflight(0ms, 0ms, true);
+    CfdBalanceTestAccess::logPreflight(499ms, 499ms, true);
+    CfdBalanceTestAccess::logPreflight(500ms, 0ms, true);
+    CfdBalanceTestAccess::logPreflight(0ms, 500ms, true);
+    CfdBalanceTestAccess::logPreflight(600ms, 1200ms, true);
+    CfdBalanceTestAccess::logPreflight(0ms, 0ms, false);
+    CfdBalanceTestAccess::logPreflight(5247ms, 5604ms, false);
+
+    const auto logs = cfdLogs("CFD balance preflight:");
+    ASSERT_EQ(7u, logs.size());
+    EXPECT_EQ(spdlog::level::debug, logs[0].level);
+    EXPECT_EQ("CFD balance preflight: lock_wait_ms=0 fetch_ms=0 ok=true",
+              logs[0].message);
+    EXPECT_EQ(spdlog::level::debug, logs[1].level);
+    EXPECT_EQ("CFD balance preflight: lock_wait_ms=499 fetch_ms=499 ok=true",
+              logs[1].message);
+    EXPECT_EQ(spdlog::level::warn, logs[2].level);
+    EXPECT_EQ("CFD balance preflight: lock_wait_ms=500 fetch_ms=0 ok=true",
+              logs[2].message);
+    EXPECT_EQ(spdlog::level::warn, logs[3].level);
+    EXPECT_EQ("CFD balance preflight: lock_wait_ms=0 fetch_ms=500 ok=true",
+              logs[3].message);
+    EXPECT_EQ(spdlog::level::warn, logs[4].level);
+    EXPECT_EQ(spdlog::level::warn, logs[5].level);
+    EXPECT_EQ("CFD balance preflight: lock_wait_ms=0 fetch_ms=0 ok=false",
+              logs[5].message);
+    EXPECT_EQ(spdlog::level::warn, logs[6].level);
+    EXPECT_EQ(
+        "CFD balance preflight: lock_wait_ms=5247 fetch_ms=5604 ok=false",
+        logs[6].message);
+    // No INFO-level preflight lines remain: the production log flood is gone.
+    for (const auto &entry : logs)
+    {
+        EXPECT_NE(spdlog::level::info, entry.level);
+    }
+}
+
+TEST_F(EngineServicesCfdBalanceTest,
+       FailedRefreshLogsWarnAndAccountFailsClosedWithoutSnapshot)
+{
+    // The fixture's GateRestClient has no credentials, so getCfdAssets fails
+    // immediately without touching the network. Wired into the CFD slot, an
+    // empty cache must fail closed and surface one WARN, never an INFO line.
+    EngineServices svc(
+        "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr,
+        nullptr, nullptr, m_restClient.get(),
+        nullptr, nullptr, nullptr, *m_flow, *m_board, m_restMutex);
+
+    m_sink->clear();
+    const auto account = svc.account(false);
+    EXPECT_FALSE(account.contains("cfd"));
+
+    const auto logs = cfdLogs("CFD balance preflight:");
+    ASSERT_EQ(1u, logs.size());
+    EXPECT_EQ(spdlog::level::warn, logs[0].level);
+    EXPECT_NE(std::string::npos, logs[0].message.find("ok=false"));
+    for (const auto &entry : cfdLogs())
+    {
+        EXPECT_NE(spdlog::level::info, entry.level);
+    }
+}
+
+TEST_F(EngineServicesCfdBalanceTest,
+       AccountDisplayReusesUpToTenSecondsThenStaleFallbackAndFailClosed)
+{
+    EngineServices svc(
+        "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr,
+        nullptr, nullptr, m_restClient.get(),
+        nullptr, nullptr, nullptr, *m_flow, *m_board, m_restMutex);
+
+    // 7 s old: past the 5 s preflight TTL but inside the 10 s display window,
+    // so account() reuses it without even attempting a REST refresh.
+    CfdBalanceTestAccess::seed(svc, 1234.5, 700.25, 100.0, 12.5,
+                               std::chrono::milliseconds(7000));
+    m_sink->clear();
+    auto account = svc.account(false);
+    ASSERT_TRUE(account.contains("cfd"));
+    EXPECT_DOUBLE_EQ(1234.5, account["cfd"]["total"].get<double>());
+    EXPECT_DOUBLE_EQ(700.25, account["cfd"]["available"].get<double>());
+    EXPECT_DOUBLE_EQ(100.0, account["cfd"]["margin"].get<double>());
+    EXPECT_DOUBLE_EQ(12.5, account["cfd"]["unrealised_pnl"].get<double>());
+    EXPECT_TRUE(cfdLogs().empty());
+
+    // 11 s old: past the display window, so the refresh is attempted; the
+    // credential-less client fails, the existing 30 s stale fallback keeps
+    // the display populated, and the failed attempt is WARN-visible.
+    CfdBalanceTestAccess::seed(svc, 1234.5, 700.25, 100.0, 12.5,
+                               std::chrono::milliseconds(11000));
+    m_sink->clear();
+    account = svc.account(false);
+    ASSERT_TRUE(account.contains("cfd"));
+    EXPECT_DOUBLE_EQ(1234.5, account["cfd"]["total"].get<double>());
+    auto logs = cfdLogs();
+    ASSERT_EQ(2u, logs.size()); // preflight WARN + stale-reuse WARN
+    EXPECT_EQ(spdlog::level::warn, logs[0].level);
+    EXPECT_NE(std::string::npos, logs[0].message.find("ok=false"));
+    EXPECT_EQ(spdlog::level::warn, logs[1].level);
+    EXPECT_NE(std::string::npos,
+              logs[1].message.find("reusing a 11s-old snapshot"));
+
+    // 31 s old: refresh fails and the 30 s stale window is over → account()
+    // omits the cfd block (unchanged fail-closed display).
+    CfdBalanceTestAccess::seed(svc, 1234.5, 700.25, 100.0, 12.5,
+                               std::chrono::milliseconds(31000));
+    m_sink->clear();
+    account = svc.account(false);
+    EXPECT_FALSE(account.contains("cfd"));
+    logs = cfdLogs();
+    ASSERT_EQ(1u, logs.size());
+    EXPECT_EQ(spdlog::level::warn, logs[0].level);
+    EXPECT_NE(std::string::npos, logs[0].message.find("ok=false"));
+}
+
+TEST_F(EngineServicesCfdBalanceTest,
+       OpenOrderPreflightUsesFiveSecondTtlAndFailsClosedWhenStale)
+{
+    m_cfg.risk.minAvailableAfterStopUsd = 6.0;
+    OrderFlowExecutor flow(
+        m_strategyCfg, *m_riskMgr, *m_positionMgr, *m_drawdownGuard,
+        m_placer.get(), m_placer.get(), m_placer.get(),
+        nullptr, nullptr, nullptr,
+        nullptr, nullptr, m_restMutex, nullptr);
+    EngineServices svc(
+        "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr,
+        nullptr, nullptr, m_restClient.get(),
+        nullptr, nullptr, nullptr, flow, *m_board, m_restMutex);
+
+    const auto order = []()
+    {
+        return nlohmann::json{
+            { "symbol", "XAUUSD" },
+            { "side", "buy" },
+            { "quantity", 0.01 },
+            { "market_type", "cfd" },
+            { "type", "limit" },
+            { "price", 4395.0 },
+            { "sl_price", 4390.0 },
+        };
+    };
+
+    // 2 s old: fresh for the 5 s preflight window → reused without a REST
+    // refresh; the seeded free margin passes the M22 floor.
+    CfdBalanceTestAccess::seed(svc, 5000.0, 1000.0, 0.0, 0.0,
+                               std::chrono::milliseconds(2000));
+    m_sink->clear();
+    auto result = svc.openOrder(order());
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    EXPECT_TRUE(cfdLogs().empty());
+
+    // 7 s old: past the 5 s preflight TTL → the refresh is attempted; it
+    // fails (no credentials), the 30 s stale fallback still supplies the
+    // balance, and the failed attempt is WARN-visible.
+    CfdBalanceTestAccess::seed(svc, 5000.0, 1000.0, 0.0, 0.0,
+                               std::chrono::milliseconds(7000));
+    m_sink->clear();
+    result = svc.openOrder(order());
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    auto logs = cfdLogs();
+    ASSERT_EQ(2u, logs.size());
+    EXPECT_EQ(spdlog::level::warn, logs[0].level);
+    EXPECT_NE(std::string::npos, logs[0].message.find("ok=false"));
+    EXPECT_EQ(spdlog::level::warn, logs[1].level);
+    EXPECT_NE(std::string::npos,
+              logs[1].message.find("reusing a 7s-old snapshot"));
+
+    // 31 s old: refresh fails and the stale fallback has expired → the
+    // balance is unavailable and the open fails closed, unchanged.
+    CfdBalanceTestAccess::seed(svc, 5000.0, 1000.0, 0.0, 0.0,
+                               std::chrono::milliseconds(31000));
+    m_sink->clear();
+    result = svc.openOrder(order());
+    ASSERT_FALSE(ok(result));
+    EXPECT_EQ(ErrorCode::InsufficientFreeMargin, error(result).code);
+    EXPECT_NE(std::string::npos,
+              error(result).message.find("minAvailableAfterStopUsd"));
+    logs = cfdLogs();
+    ASSERT_EQ(1u, logs.size());
+    EXPECT_EQ(spdlog::level::warn, logs[0].level);
+    EXPECT_NE(std::string::npos, logs[0].message.find("ok=false"));
 }
