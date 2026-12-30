@@ -32,6 +32,17 @@ bool SymbolRegistry::loadFromRest(const std::vector<Symbol> &symbols)
                            "CFD symbol registry needs an explicit symbol list — skipping load");
             return false;
         }
+        // Without API credentials the authenticated detail endpoint can never
+        // succeed (sim/paper stacks clear the keys). Skip the request and log
+        // at INFO so a credential-less startup does not look like a failure;
+        // a credentialed fetch that fails still logs WARN below.
+        if (!m_restClient.hasCredentials())
+        {
+            PULSE_LOG_INFO("market",
+                           "CFD symbol details require API credentials — skipping metadata load for {} symbol(s)",
+                           symbols.size());
+            return false;
+        }
         auto result = m_restClient.getCfdSymbolsDetail(symbols);
         if (!pulse::ok(result))
         {

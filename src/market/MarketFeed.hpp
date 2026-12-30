@@ -73,8 +73,14 @@ class MarketFeed
     /// Pass nullptr (recommended for CFD) when rest_client is dedicated to this
     /// feed: every request then runs on the feed's own persistent connection and
     /// never waits for order/close/account REST. Ignored for WS-based markets.
+    /// load_symbol_metadata (default true) controls whether start() calls
+    /// SymbolRegistry::loadFromRest(). The credential-less simulated stack
+    /// passes false: the CFD detail endpoint requires API credentials it never
+    /// has, so the call could only fail with a misleading startup warning; it
+    /// seeds contract volumes from [paper.contract_volume] instead.
     MarketFeed(exchange::GateWsClient *ws_client, exchange::GateRestClient &rest_client,
-               MarketType market_type = MarketType::Spot, std::mutex *rest_mutex = nullptr);
+               MarketType market_type = MarketType::Spot, std::mutex *rest_mutex = nullptr,
+               bool load_symbol_metadata = true);
 
     /// Stops and joins the REST poll thread if stop() was not called. No logging
     /// (the Logger may already be shut down during static destruction).
@@ -230,6 +236,9 @@ class MarketFeed
     exchange::GateRestClient &m_restClient;
     MarketType m_marketType;
     std::mutex *m_restMutex;            ///< Shared REST mutex for the CFD poll thread (may be null).
+    /// Whether start() loads instrument metadata from REST. Immutable after
+    /// construction; false for the credential-less simulated stack.
+    bool m_loadSymbolMetadata{ true };
     std::jthread m_pollThread;          ///< REST poll thread (CFD only).
 
     TickerCache m_tickerCache;

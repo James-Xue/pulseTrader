@@ -6,9 +6,15 @@
 #include "market/MarketDataSink.hpp"
 #include "market/MarketFeed.hpp"
 
+#include "logging/Logger.hpp"
+
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <spdlog/sinks/callback_sink.h>
 
+#include <algorithm>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -68,6 +74,65 @@ struct FeedHarness
         , feed{ nullptr, rest, market_type }
     {
     }
+};
+
+// ---------------------------------------------------------------------------
+// LogCapture — records messages from the shared "market" logger.
+//
+// start() logs whether symbol metadata was loaded, skipped or failed; the
+// unit test asserts on those operator-visible records without touching files.
+// ---------------------------------------------------------------------------
+class LogCapture
+{
+  public:
+    struct Message
+    {
+        spdlog::level::level_enum level;
+        std::string text;
+    };
+
+    LogCapture()
+        : m_logger(pulse::logging::Logger::get("market"))
+    {
+        m_sink = std::make_shared<spdlog::sinks::callback_sink_mt>(
+            [this](const spdlog::details::log_msg &msg)
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_messages.push_back(
+                    { msg.level, std::string(msg.payload.data(), msg.payload.size()) });
+            });
+        m_logger->sinks().push_back(m_sink);
+    }
+
+    ~LogCapture()
+    {
+        auto &sinks = m_logger->sinks();
+        const auto it = std::find(sinks.begin(), sinks.end(), m_sink);
+        if (it != sinks.end())
+        {
+            sinks.erase(it);
+        }
+    }
+
+    LogCapture(const LogCapture &) = delete;
+    LogCapture &operator=(const LogCapture &) = delete;
+
+    [[nodiscard]] bool has(spdlog::level::level_enum level, const std::string &needle) const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return std::any_of(m_messages.begin(), m_messages.end(),
+                           [&](const Message &m)
+                           {
+                               return m.level == level
+                                      && m.text.find(needle) != std::string::npos;
+                           });
+    }
+
+  private:
+    std::shared_ptr<spdlog::logger> m_logger;
+    std::shared_ptr<spdlog::sinks::callback_sink_mt> m_sink;
+    mutable std::mutex m_mutex;
+    std::vector<Message> m_messages;
 };
 
 } // anonymous namespace
@@ -324,4 +389,52 @@ TEST(MarketFeedBackoff, GateResetsOnSuccess)
     gate.recordFailure();
     EXPECT_EQ(1000, gate.backoffMs());
     EXPECT_EQ(500, gate.backoffMs(500)); // Cap clamps the 1 s step.
+}
+
+// ---------------------------------------------------------------------------
+// Symbol metadata load switch (sim/paper stack, requirement #10)
+// ---------------------------------------------------------------------------
+
+TEST(MarketFeedSink, SymbolMetadataLoadDisabledSkipsRegistryFetch)
+{
+    // Explicit switch: load_symbol_metadata=false must skip the
+    // SymbolRegistry::loadFromRest() REST attempt entirely — no "Failed to
+    // load symbol registry" WARN and no registry fetch. Spot with a null
+    // ws_client returns from start() before any WS/poll thread is spawned.
+    ExchangeConfig cfg;
+    cfg.proxyUrlExplicit = true; // independent of ambient HTTP(S)_PROXY
+    // Malformed port: curl rejects the URL before opening any socket, so a
+    // regression that still fetches fails fast and visibly (WARN).
+    cfg.restBaseUrl = "http://127.0.0.1:bad";
+    cfg.maxRetries = 0;
+    exchange::GateRestClient rest{ cfg, MarketType::Spot };
+    MarketFeed feed{ nullptr, rest, MarketType::Spot, nullptr,
+                     /*load_symbol_metadata=*/false };
+
+    LogCapture logs;
+    feed.start({ "BTC_USDT" });
+
+    EXPECT_TRUE(logs.has(spdlog::level::info, "Symbol metadata load disabled"));
+    EXPECT_FALSE(logs.has(spdlog::level::warn, "Failed to load symbol registry"));
+    EXPECT_FALSE(logs.has(spdlog::level::warn, "Failed to fetch currency pairs"));
+    EXPECT_EQ(0u, feed.symbolRegistry().size());
+}
+
+TEST(MarketFeedSink, SymbolMetadataLoadDefaultStillWarnsOnFetchFailure)
+{
+    // Default (live/paper) feeds keep loading metadata; a genuine fetch
+    // failure must still WARN. Malformed base URL fails before any socket.
+    ExchangeConfig cfg;
+    cfg.proxyUrlExplicit = true;
+    cfg.restBaseUrl = "http://127.0.0.1:bad";
+    cfg.maxRetries = 0;
+    exchange::GateRestClient rest{ cfg, MarketType::Spot };
+    MarketFeed feed{ nullptr, rest, MarketType::Spot }; // default: load enabled
+
+    LogCapture logs;
+    feed.start({ "BTC_USDT" });
+
+    EXPECT_FALSE(logs.has(spdlog::level::info, "Symbol metadata load disabled"));
+    EXPECT_TRUE(logs.has(spdlog::level::warn, "Failed to fetch currency pairs"));
+    EXPECT_TRUE(logs.has(spdlog::level::warn, "Failed to load symbol registry"));
 }

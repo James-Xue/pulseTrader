@@ -53,11 +53,13 @@ std::int64_t MarketFeed::cfdFailureBackoffMs(int consecutive_failures,
 }
 
 MarketFeed::MarketFeed(exchange::GateWsClient *ws_client, exchange::GateRestClient &rest_client,
-                       MarketType market_type, std::mutex *rest_mutex)
+                       MarketType market_type, std::mutex *rest_mutex,
+                       bool load_symbol_metadata)
     : m_wsClient{ ws_client }
     , m_restClient{ rest_client }
     , m_marketType{ market_type }
     , m_restMutex{ rest_mutex }
+    , m_loadSymbolMetadata{ load_symbol_metadata }
     , m_symbolRegistry{ rest_client, market_type }
 {
 }
@@ -80,10 +82,30 @@ void MarketFeed::start(const std::vector<Symbol> &symbols)
     PULSE_LOG_INFO("market", "Starting {} MarketFeed for {} symbols", mt_label, symbols.size());
 
     // 1. Load symbol metadata from REST (CFD requires the symbol list for the
-    //    authenticated /tradfi/symbols/detail query).
-    if (!m_symbolRegistry.loadFromRest(symbols))
+    //    authenticated /tradfi/symbols/detail query). The credential-less
+    //    simulated stack opts out: it can never call the authenticated CFD
+    //    detail endpoint, and its contract volumes come from the paper config.
+    if (!m_loadSymbolMetadata)
     {
-        PULSE_LOG_WARN("market", "Failed to load symbol registry — continuing without metadata");
+        PULSE_LOG_INFO("market",
+                       "Symbol metadata load disabled — continuing without metadata");
+    }
+    else if (!m_symbolRegistry.loadFromRest(symbols))
+    {
+        // loadFromRest() already logs a credential-less CFD skip at INFO; do
+        // not turn that expected skip into a WARN. A real fetch failure (an
+        // authenticated CFD failure or a spot/futures REST error) still WARNs.
+        if (MarketType::Cfd == m_marketType && !m_restClient.hasCredentials())
+        {
+            PULSE_LOG_DEBUG("market",
+                            "CFD symbol metadata skipped without credentials — "
+                            "continuing without metadata");
+        }
+        else
+        {
+            PULSE_LOG_WARN("market",
+                           "Failed to load symbol registry — continuing without metadata");
+        }
     }
 
     // 2. Create per-symbol K-line buffers.

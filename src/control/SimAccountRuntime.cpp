@@ -173,17 +173,23 @@ void SimAccountRuntime::build()
 
     // 1. Public CFD market data. REST polling only: TradFi has no public WS
     //    channel, and the credential-less client reaches the public endpoints
-    //    (tickers/klines) without the authenticated symbol-detail call.
-    //    The feed gets its own client and no shared mutex: its kline poll runs
-    //    once per minute (and the ticker poll whenever no live ticker source
-    //    is wired), and must never block paper order placement/cancel behind
-    //    m_restMutex. m_rest stays for the paper guards and EngineServices.
+    //    (tickers/klines) without the authenticated symbol-detail call. The
+    //    feed is built with symbol-metadata loading disabled: the CFD detail
+    //    endpoint requires credentials this stack never has (cleared in the
+    //    ctor), so attempting it could only log misleading startup warnings.
+    //    Contract volumes are seeded from [sim_account.contract_volume] in
+    //    step 6 instead. The feed gets its own client and no shared mutex: its
+    //    kline poll runs once per minute (and the ticker poll whenever no live
+    //    ticker source is wired), and must never block paper order
+    //    placement/cancel behind m_restMutex. m_rest stays for the paper
+    //    guards and EngineServices.
     m_rest = std::make_unique<pulse::exchange::GateRestClient>(
         m_cfg.exchange, MarketType::Cfd);
     m_feedRest = std::make_unique<pulse::exchange::GateRestClient>(
         m_cfg.exchange, MarketType::Cfd);
     m_feed = std::make_unique<pulse::market::MarketFeed>(
-        nullptr, *m_feedRest, MarketType::Cfd, nullptr);
+        nullptr, *m_feedRest, MarketType::Cfd, nullptr,
+        /*load_symbol_metadata=*/false);
 
     // The sim account may mark against the LIVE stack's quote instead of its
     // own REST poll. Disabling the poll here is what makes the two caches
