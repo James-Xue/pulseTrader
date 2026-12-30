@@ -39,14 +39,14 @@ Rectangle {
         Rectangle {
             width: 16
             height: 16
-            radius: 8
+            radius: Style.radius
             color: Style.danger
 
             Text {
                 anchors.centerIn: parent
                 text: "!"
                 color: "white"
-                font.pixelSize: 11
+                font.pixelSize: Style.fontSizeSmall
                 font.bold: true
             }
         }
@@ -55,7 +55,7 @@ Rectangle {
             Layout.fillWidth: true
             text: root.message
             color: Style.danger
-            font.pixelSize: 12
+            font.pixelSize: Style.fontSizeBody
             elide: Text.ElideRight
         }
 

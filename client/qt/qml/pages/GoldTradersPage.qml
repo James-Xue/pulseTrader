@@ -864,7 +864,7 @@ Flickable {
                                 SelectableText {
                                     visible: model.auto_trade === true
                                     text: qsTr("auto")
-                                    color: Style.accent
+                                    color: Style.accentText
                                     font.pixelSize: Style.fontSizeSmall
                                 }
                             }
@@ -970,7 +970,7 @@ Flickable {
                         SelectableText { text: qsTr("Auto trade"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall }
                         SelectableText {
                             text: root.yesNo(root.selected.auto_trade === true)
-                            color: root.selected.auto_trade === true ? Style.accent : Style.text
+                            color: root.selected.auto_trade === true ? Style.accentText : Style.text
                             font.pixelSize: Style.fontSize
                         }
 
@@ -1038,7 +1038,7 @@ Flickable {
                                     // gold bot sends the instance id it consumes.
                                     visible: modelData.strategy === root.controller.selectedStrategyId
                                     text: qsTr("linked")
-                                    color: Style.accent
+                                    color: Style.accentText
                                     font.pixelSize: Style.fontSizeSmall
                                 }
                             }

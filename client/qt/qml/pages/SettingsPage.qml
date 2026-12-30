@@ -74,24 +74,24 @@ Flickable {
         columnSpacing: Style.gap
         rowSpacing: Style.gap
 
-        SelectableText { text: qsTr("Exchange"); color: Style.secondaryText; font.pixelSize: 12 }
-        SelectableText { text: qsTr("Gate.io"); color: Style.text; font.pixelSize: 13 }
+        SelectableText { text: qsTr("Exchange"); color: Style.secondaryText; font.pixelSize: Style.fontSizeBody }
+        SelectableText { text: qsTr("Gate.io"); color: Style.text; font.pixelSize: Style.fontSize }
 
-        SelectableText { text: qsTr("Network"); color: Style.secondaryText; font.pixelSize: 12 }
+        SelectableText { text: qsTr("Network"); color: Style.secondaryText; font.pixelSize: Style.fontSizeBody }
         SelectableText {
             text: root.account ? root.account.profileNetwork : "—"
             color: Style.text
-            font.pixelSize: 13
+            font.pixelSize: Style.fontSize
         }
 
-        SelectableText { text: qsTr("Market"); color: Style.secondaryText; font.pixelSize: 12 }
+        SelectableText { text: qsTr("Market"); color: Style.secondaryText; font.pixelSize: Style.fontSizeBody }
         SelectableText {
             text: root.account ? root.account.profileMarket : "—"
             color: Style.text
-            font.pixelSize: 13
+            font.pixelSize: Style.fontSize
         }
 
-        SelectableText { text: qsTr("Engine process"); color: Style.secondaryText; font.pixelSize: 12 }
+        SelectableText { text: qsTr("Engine process"); color: Style.secondaryText; font.pixelSize: Style.fontSizeBody }
         SelectableText {
             // In paper mode no local process is launched: the client attaches
             // to the team's engine. Reporting "stopped" there was technically
@@ -107,10 +107,10 @@ Flickable {
                    ? Style.success
                    : (root.launcher && root.launcher.running
                       ? Style.success : Style.secondaryText)
-            font.pixelSize: 13
+            font.pixelSize: Style.fontSize
         }
 
-        SelectableText { text: qsTr("Control socket"); color: Style.secondaryText; font.pixelSize: 12 }
+        SelectableText { text: qsTr("Control socket"); color: Style.secondaryText; font.pixelSize: Style.fontSizeBody }
         RowLayout {
             spacing: Style.gapSmall
 
@@ -120,14 +120,14 @@ Flickable {
                          ? qsTr("ready") : qsTr("not ready"))
                       : qsTr("no controller"))
                 color: Style.secondaryText
-                font.pixelSize: 13
+                font.pixelSize: Style.fontSize
             }
 
             SelectableText {
                 visible: root.controller && root.controller.endpoint.length > 0
                 text: root.controller ? root.controller.endpoint : ""
                 color: Style.tertiaryText
-                font.pixelSize: 12
+                font.pixelSize: Style.fontSizeBody
             }
         }
     }
@@ -266,7 +266,7 @@ Flickable {
                 Rectangle {
                     width: 8
                     height: 8
-                    radius: 4
+                    radius: Style.radiusXSmall
                     color: !root.dataServer
                            ? Style.tertiaryText
                            : (root.dataServer.listening ? Style.success

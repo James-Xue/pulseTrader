@@ -157,7 +157,7 @@ Rectangle {
                              && modelData.label.length > 0
                     text: modelData.label
                     color: Style.labelText
-                    font.pixelSize: 10
+                    font.pixelSize: Style.fontSizeCaption
                     font.weight: Font.DemiBold
                     font.letterSpacing: 0.6
                 }
@@ -213,7 +213,7 @@ Rectangle {
                         text: modelData.shortcut || ""
                         color: pill.selected ? Qt.rgba(1, 1, 1, 0.65)
                                              : Style.tertiaryText
-                        font.pixelSize: 9
+                        font.pixelSize: Style.fontSizeMicro
                     }
 
                     MouseArea {

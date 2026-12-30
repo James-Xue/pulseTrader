@@ -8,7 +8,7 @@ import Pulse.Client
 /// Qt's `Popup.Window` dialogs get native window decorations. Those controls
 /// do not match the frameless main window, and double-clicking a native title
 /// bar does not reliably maximize. This window reuses the main window's
-/// chrome instead:
+/// frameless chrome pattern instead:
 ///   1. the same macOS traffic lights at the top-right (TrafficLights);
 ///   2. dragging the title bar via startSystemMove, only after the pointer
 ///      travels past a small threshold so double-click still fires;
@@ -76,11 +76,17 @@ Window {
             anchors.fill: parent
             spacing: 0
 
-            // -- Title bar (same chrome as Main.qml) ------------------------
+            // -- Dialog title bar -------------------------------------------
+            // An intentional dialog-only chrome layer, not a copy of
+            // Main.qml's title bar: dialogs paint titleBarBackground and a
+            // Style.text 13 px DemiBold title with 0.2 letter spacing, while
+            // Main.qml (operator WIP) still draws on windowBackground with
+            // secondaryText at 11 px. Only the traffic lights, drag-to-move
+            // and double-click behaviour are shared with the main window.
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Style.titleBarHeight
-                color: Style.windowBackground
+                color: Style.titleBarBackground
                 // Owns the two upper corners of the window.
                 topLeftRadius: Style.windowRadius
                 topRightRadius: Style.windowRadius
@@ -130,9 +136,10 @@ Window {
                     anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.title
-                    color: Style.secondaryText
-                    font.pixelSize: Style.fontSizeSmall
+                    color: Style.text
+                    font.pixelSize: Style.fontSize
                     font.weight: Font.DemiBold
+                    font.letterSpacing: 0.2
                     elide: Text.ElideRight
                 }
 

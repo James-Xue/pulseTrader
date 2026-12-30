@@ -47,14 +47,14 @@ Item {
             visible: "error" === root.state
             width: 30
             height: 30
-            radius: 15
+            radius: Style.radiusPill
             color: Qt.rgba(Style.danger.r, Style.danger.g, Style.danger.b, 0.16)
 
             Text {
                 anchors.centerIn: parent
                 text: "!"
                 color: Style.danger
-                font.pixelSize: 16
+                font.pixelSize: Style.fontSizeHeading
                 font.bold: true
             }
         }

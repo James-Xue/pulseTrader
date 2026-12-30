@@ -278,12 +278,15 @@ Rectangle {
                 text: qsTr("HALTED")
                 tone: "danger"
                 compact: true
+                selectable: true
 
                 Accessible.role: Accessible.StaticText
                 Accessible.name: root.haltTooltipText
 
                 // StatusPill is a plain Rectangle with no hover state of its
-                // own; this transparent layer only drives the tooltip.
+                // own; this transparent layer only drives the tooltip. It
+                // accepts no buttons, so presses fall through to the
+                // selectable label beneath and HALTED stays copyable.
                 MouseArea {
                     id: haltHover
 
@@ -307,7 +310,7 @@ Rectangle {
             SelectableText {
                 text: root.effectiveEndpoint
                 color: Style.tertiaryText
-                font.pixelSize: 10
+                font.pixelSize: Style.fontSizeCaption
             }
         }
 

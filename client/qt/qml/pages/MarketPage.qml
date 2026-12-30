@@ -746,7 +746,7 @@ ColumnLayout {
                 text: root.fmtPrice(root.stream ? root.stream.lastPrice : 0)
                 color: (root.stream && root.stream.changePct < 0)
                        ? Style.downColor : Style.upColor
-                font.pixelSize: 28
+                font.pixelSize: Style.fontSizeDisplay
                 font.bold: true
             }
 
@@ -786,7 +786,7 @@ ColumnLayout {
                             return Style.warning
                         }
                         if ("warming" === root.feedState) {
-                            return Style.accent
+                            return Style.accentText
                         }
                         return Style.secondaryText
                     }
@@ -858,7 +858,7 @@ ColumnLayout {
                       + "ASK"
                 color: Style.tertiaryText
                 font.family: "monospace"
-                font.pixelSize: 11
+                font.pixelSize: Style.fontSizeSmall
             }
 
             ListView {
@@ -878,7 +878,7 @@ ColumnLayout {
                     text: model.line
                     color: model.up ? Style.upColor : Style.downColor
                     font.family: "monospace"
-                    font.pixelSize: 12
+                    font.pixelSize: Style.fontSizeBody
                 }
             }
 
@@ -984,7 +984,7 @@ ColumnLayout {
                 text: root.stream ? JSON.stringify(root.stream.rawTicker, null, 2) : ""
                 color: Style.text
                 font.family: "monospace"
-                font.pixelSize: 11
+                font.pixelSize: Style.fontSizeSmall
             }
         }
     }

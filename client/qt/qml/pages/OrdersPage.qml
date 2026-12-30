@@ -603,7 +603,7 @@ ColumnLayout {
             return Style.danger
         }
         if (status === "open" || status === "active" || status === "new") {
-            return Style.accent
+            return Style.accentText
         }
         return Style.secondaryText
     }
@@ -835,27 +835,27 @@ ColumnLayout {
                             SelectableText {
                                 text: model.symbol === undefined ? "" : model.symbol
                                 color: Style.text
-                                font.pixelSize: 12
+                                font.pixelSize: Style.fontSizeBody
                                 Layout.preferredWidth: 130
                             }
                             SelectableText {
                                 text: root.sideLabel(model.side)
                                 color: "buy" === model.side ? Style.upColor
                                                             : Style.downColor
-                                font.pixelSize: 12
+                                font.pixelSize: Style.fontSizeBody
                                 Layout.preferredWidth: 60
                             }
                             SelectableText {
                                 text: root.typeLabel(model.type)
                                 color: Style.secondaryText
-                                font.pixelSize: 12
+                                font.pixelSize: Style.fontSizeBody
                                 Layout.preferredWidth: 80
                             }
                             SelectableText {
                                 text: Format.qty(model.filled_qty) + " / "
                                       + Format.qty(model.requested_qty)
                                 color: Style.text
-                                font.pixelSize: 12
+                                font.pixelSize: Style.fontSizeBody
                                 font.family: Style.monoFamily
                                 horizontalAlignment: Text.AlignRight
                                 Layout.preferredWidth: 120
@@ -864,13 +864,13 @@ ColumnLayout {
                                 text: root.statusLabel(model.status)
                                 color: root.statusColor(model.status === undefined
                                                         ? "" : model.status)
-                                font.pixelSize: 11
+                                font.pixelSize: Style.fontSizeSmall
                                 Layout.preferredWidth: 90
                             }
                             SelectableText {
                                 text: root.marketLabel(model.market_type)
                                 color: Style.secondaryText
-                                font.pixelSize: 11
+                                font.pixelSize: Style.fontSizeSmall
                                 Layout.fillWidth: true
                             }
                         }
@@ -960,7 +960,7 @@ ColumnLayout {
                             SelectableText {
                                 text: model.symbol === undefined ? "" : model.symbol
                                 color: Style.text
-                                font.pixelSize: 12
+                                font.pixelSize: Style.fontSizeBody
                                 Layout.preferredWidth: 130
                             }
                             SelectableText {
@@ -969,13 +969,13 @@ ColumnLayout {
                                 text: root.statusLabel(model.final_status)
                                 color: root.statusColor(model.final_status === undefined
                                                         ? "" : model.final_status)
-                                font.pixelSize: 12
+                                font.pixelSize: Style.fontSizeBody
                                 Layout.preferredWidth: 90
                             }
                             SelectableText {
                                 text: Format.price(model.avg_fill_price)
                                 color: Style.text
-                                font.pixelSize: 12
+                                font.pixelSize: Style.fontSizeBody
                                 font.family: Style.monoFamily
                                 horizontalAlignment: Text.AlignRight
                                 Layout.preferredWidth: 110
@@ -983,14 +983,14 @@ ColumnLayout {
                             SelectableText {
                                 text: root.marketLabel(model.market_type)
                                 color: Style.secondaryText
-                                font.pixelSize: 11
+                                font.pixelSize: Style.fontSizeSmall
                                 Layout.preferredWidth: 90
                             }
                             SelectableText {
                                 text: model.fill_time_str === undefined ? ""
                                       : model.fill_time_str
                                 color: Style.secondaryText
-                                font.pixelSize: 11
+                                font.pixelSize: Style.fontSizeSmall
                                 Layout.fillWidth: true
                             }
                         }
@@ -1411,7 +1411,7 @@ ColumnLayout {
                                     color: order.unpaired
                                            ? Style.warning
                                            : (order.status === "closed"
-                                              ? Style.success : Style.accent)
+                                              ? Style.success : Style.accentText)
                                     font.pixelSize: Style.fontSizeSmall
                                     Layout.preferredWidth: root.historyColumnWidth(root.historyRatios[6])
                                 }
@@ -1530,7 +1530,7 @@ ColumnLayout {
                                     SelectableText {
                                         text: String(modelData.order_id || "")
                                         color: Style.secondaryText
-                                        font.pixelSize: Style.fontSizeSmall - 1
+                                        font.pixelSize: Style.fontSizeCaption
                                         font.family: Style.monoFamily
                                         Layout.fillWidth: true
                                     }

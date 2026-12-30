@@ -109,7 +109,7 @@ Rectangle {
                       ? qsTr("updated just now")
                       : qsTr("updated %1 ago").arg(Format.age(root.ageMs))
                 color: root.stale ? Style.warning : Style.tertiaryText
-                font.pixelSize: 10
+                font.pixelSize: Style.fontSizeCaption
             }
         }
 
@@ -133,12 +133,12 @@ Rectangle {
                 SelectableText {
                     text: qsTr("conf")
                     color: Style.labelText
-                    font.pixelSize: 10
+                    font.pixelSize: Style.fontSizeCaption
                 }
                 SelectableText {
                     text: Format.fixed(root.confidence, 2)
                     color: Style.text
-                    font.pixelSize: 12
+                    font.pixelSize: Style.fontSizeBody
                     font.family: Style.monoFamily
                 }
             }
@@ -149,12 +149,12 @@ Rectangle {
                 SelectableText {
                     text: qsTr("price")
                     color: Style.labelText
-                    font.pixelSize: 10
+                    font.pixelSize: Style.fontSizeCaption
                 }
                 SelectableText {
                     text: Format.price(root.price)
                     color: Style.text
-                    font.pixelSize: 12
+                    font.pixelSize: Style.fontSizeBody
                     font.family: Style.monoFamily
                 }
             }
@@ -176,7 +176,7 @@ Rectangle {
             visible: root.publishedAt.length > 0
             text: root.publishedAt
             color: Style.tertiaryText
-            font.pixelSize: 10
+            font.pixelSize: Style.fontSizeCaption
             clip: true
         }
     }

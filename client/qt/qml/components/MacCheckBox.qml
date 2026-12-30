@@ -27,7 +27,7 @@ CheckBox {
         implicitHeight: 16
         x: 0
         y: parent.height / 2 - height / 2
-        radius: 4
+        radius: Style.radiusXSmall
         color: root.checked ? Style.accent
                             : (root.enabled ? Style.controlBackground
                                             : Style.disabledSurface)

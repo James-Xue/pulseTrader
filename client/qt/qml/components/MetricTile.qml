@@ -35,13 +35,13 @@ Rectangle {
         SelectableText {
             text: root.label
             color: Style.secondaryText
-            font.pixelSize: 11
+            font.pixelSize: Style.fontSizeSmall
         }
 
         SelectableText {
             text: root.present ? root.value : qsTr("unknown")
             color: root.present ? root.valueColor : Style.secondaryText
-            font.pixelSize: root.compact ? Style.fontSize : 20
+            font.pixelSize: root.compact ? Style.fontSize : Style.titleSize
             font.bold: !root.compact
             width: parent.width
         }

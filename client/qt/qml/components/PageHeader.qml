@@ -48,7 +48,7 @@ Item {
                 SelectableText {
                     text: root.title
                     color: Style.text
-                    font.pixelSize: 18
+                    font.pixelSize: Style.fontSizeTitle
                     font.weight: Font.DemiBold
                     Layout.maximumWidth: root.width * 0.55
                 }

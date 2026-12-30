@@ -263,7 +263,7 @@ ColumnLayout {
                           : qsTr("updated %1 ago").arg(
                                 Format.age(root.consensusAgeMs))
                     color: root.consensusStale ? Style.warning : Style.tertiaryText
-                    font.pixelSize: 10
+                    font.pixelSize: Style.fontSizeCaption
                 }
             }
 
@@ -277,12 +277,12 @@ ColumnLayout {
                     SelectableText {
                         text: qsTr("confidence")
                         color: Style.labelText
-                        font.pixelSize: 10
+                        font.pixelSize: Style.fontSizeCaption
                     }
                     SelectableText {
                         text: Format.fixed(root.consensusConfidence, 2)
                         color: Style.text
-                        font.pixelSize: 12
+                        font.pixelSize: Style.fontSizeBody
                         font.family: Style.monoFamily
                     }
                 }
@@ -296,12 +296,12 @@ ColumnLayout {
                     SelectableText {
                         text: qsTr("threshold")
                         color: Style.labelText
-                        font.pixelSize: 10
+                        font.pixelSize: Style.fontSizeCaption
                     }
                     SelectableText {
                         text: Format.fixed(root.consensusThreshold, 2)
                         color: Style.labelText
-                        font.pixelSize: 12
+                        font.pixelSize: Style.fontSizeBody
                         font.family: Style.monoFamily
                     }
                 }
@@ -321,14 +321,14 @@ ColumnLayout {
                     SelectableText {
                         text: qsTr("price")
                         color: Style.labelText
-                        font.pixelSize: 10
+                        font.pixelSize: Style.fontSizeCaption
                     }
                     SelectableText {
                         text: Format.price(root.aggregate
                                            && undefined !== root.aggregate.price
                                            ? Number(root.aggregate.price) : NaN)
                         color: Style.text
-                        font.pixelSize: 12
+                        font.pixelSize: Style.fontSizeBody
                         font.family: Style.monoFamily
                     }
                 }
@@ -350,7 +350,7 @@ ColumnLayout {
                 text: root.aggregate && root.aggregate.ts_str
                       ? String(root.aggregate.ts_str) : ""
                 color: Style.tertiaryText
-                font.pixelSize: 10
+                font.pixelSize: Style.fontSizeCaption
                 clip: true
             }
         }

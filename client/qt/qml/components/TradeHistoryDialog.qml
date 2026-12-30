@@ -466,8 +466,8 @@ DialogWindow {
             return "buy" === String(row.side) ? Style.upColor : Style.downColor
         case "status":
             // A state, not an outcome: green would imply profit next to a
-            // losing PnL. Open stays accent-coloured because it is live.
-            return root.isClosed(row) ? Style.secondaryText : Style.accent
+            // losing PnL. Open keeps the text-safe accent because it is live.
+            return root.isClosed(row) ? Style.secondaryText : Style.accentText
         case "pnl":
             return root.isClosed(row)
                    ? (Number(root.rowNetPnl(row)) >= 0
@@ -516,14 +516,14 @@ DialogWindow {
             SelectableText {
                 text: root.endpoint
                 color: Style.tertiaryText
-                font.pixelSize: 10
+                font.pixelSize: Style.fontSizeCaption
             }
 
             SelectableText {
                 Layout.leftMargin: Style.gapSmall
                 text: qsTr("Strategy")
                 color: Style.labelText
-                font.pixelSize: 10
+                font.pixelSize: Style.fontSizeCaption
             }
 
             MacComboBox {
@@ -572,7 +572,7 @@ DialogWindow {
                     SelectableText {
                         text: qsTr("Round trips")
                         color: Style.secondaryText
-                        font.pixelSize: 10
+                        font.pixelSize: Style.fontSizeCaption
                     }
                     SelectableText {
                         text: root.loading ? Format.dash
@@ -599,7 +599,7 @@ DialogWindow {
                     SelectableText {
                         text: qsTr("Net PnL")
                         color: Style.secondaryText
-                        font.pixelSize: 10
+                        font.pixelSize: Style.fontSizeCaption
                     }
                     SelectableText {
                         text: root.loading ? Format.dash
@@ -626,7 +626,7 @@ DialogWindow {
                     SelectableText {
                         text: qsTr("Fees")
                         color: Style.secondaryText
-                        font.pixelSize: 10
+                        font.pixelSize: Style.fontSizeCaption
                     }
                     SelectableText {
                         text: root.loading ? Format.dash
@@ -653,7 +653,7 @@ DialogWindow {
                     SelectableText {
                         text: qsTr("Win rate")
                         color: Style.secondaryText
-                        font.pixelSize: 10
+                        font.pixelSize: Style.fontSizeCaption
                     }
                     SelectableText {
                         // A zero-trade window is a known "no rate", not an
@@ -739,7 +739,7 @@ DialogWindow {
                                 Layout.alignment: Qt.AlignVCenter
                                 text: modelData.label
                                 color: Style.labelText
-                                font.pixelSize: 10
+                                font.pixelSize: Style.fontSizeCaption
                                 horizontalAlignment: modelData.align
                             }
                         }
@@ -839,7 +839,7 @@ DialogWindow {
                             SelectableText {
                                 text: root.dateLabel(section)
                                 color: Style.secondaryText
-                                font.pixelSize: 10
+                                font.pixelSize: Style.fontSizeCaption
                                 font.bold: true
                             }
 
@@ -857,7 +857,7 @@ DialogWindow {
                                       .arg(Format.signed(Number(day.net || 0)))
                                 color: Number(day.net || 0) >= 0
                                        ? Style.upColor : Style.downColor
-                                font.pixelSize: 10
+                                font.pixelSize: Style.fontSizeCaption
                                 font.family: Style.monoFamily
                             }
                         }

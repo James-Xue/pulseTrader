@@ -40,7 +40,7 @@ Row {
     Rectangle {
         width: 8
         height: 8
-        radius: 4
+        radius: Style.radiusXSmall
         anchors.verticalCenter: parent.verticalCenter
         color: {
             if (!root.controller) {
@@ -87,7 +87,7 @@ Row {
         visible: root.controller && root.controller.endpoint.length > 0
         text: root.controller ? root.controller.endpoint : ""
         color: Style.tertiaryText
-        font.pixelSize: 10
+        font.pixelSize: Style.fontSizeCaption
     }
 
     StatusPill {
@@ -95,6 +95,7 @@ Row {
         anchors.verticalCenter: parent.verticalCenter
         compact: true
         solid: true
+        selectable: true
         tone: "danger"
         text: qsTr("HALTED")
     }
@@ -116,6 +117,6 @@ Row {
                     .arg(root.controller.activeMarket)
               : "—"
         color: Style.tertiaryText
-        font.pixelSize: 10
+        font.pixelSize: Style.fontSizeCaption
     }
 }

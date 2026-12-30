@@ -162,22 +162,22 @@ ColumnLayout {
                 Layout.rightMargin: 10
                 spacing: Style.gap
 
-                SelectableText { text: qsTr("Symbol"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.16) }
-                SelectableText { text: qsTr("Side"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.07) }
+                SelectableText { text: qsTr("Symbol"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall; Layout.preferredWidth: root.columnWidth(0.16) }
+                SelectableText { text: qsTr("Side"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall; Layout.preferredWidth: root.columnWidth(0.07) }
                 SelectableText {
                     text: root.marketIndex === 2 ? qsTr("Qty (lots)")
                         : root.marketIndex === 3 ? qsTr("Qty (contracts)")
                         : qsTr("Qty")
                     color: Style.labelText
-                    font.pixelSize: 11
+                    font.pixelSize: Style.fontSizeSmall
                     Layout.preferredWidth: root.columnWidth(0.14)
                 }
-                SelectableText { text: qsTr("Entry"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.12) }
-                SelectableText { text: qsTr("uPnL"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.13) }
-                SelectableText { text: qsTr("Lev"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.07) }
-                SelectableText { text: qsTr("SL / TP"); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.14) }
-                SelectableText { text: qsTr("Liq."); color: Style.labelText; font.pixelSize: 11; Layout.preferredWidth: root.columnWidth(0.11) }
-                SelectableText { text: qsTr("Market"); color: Style.labelText; font.pixelSize: 11; Layout.fillWidth: true }
+                SelectableText { text: qsTr("Entry"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall; Layout.preferredWidth: root.columnWidth(0.12) }
+                SelectableText { text: qsTr("uPnL"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall; Layout.preferredWidth: root.columnWidth(0.13) }
+                SelectableText { text: qsTr("Lev"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall; Layout.preferredWidth: root.columnWidth(0.07) }
+                SelectableText { text: qsTr("SL / TP"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall; Layout.preferredWidth: root.columnWidth(0.14) }
+                SelectableText { text: qsTr("Liq."); color: Style.labelText; font.pixelSize: Style.fontSizeSmall; Layout.preferredWidth: root.columnWidth(0.11) }
+                SelectableText { text: qsTr("Market"); color: Style.labelText; font.pixelSize: Style.fontSizeSmall; Layout.fillWidth: true }
             }
 
             ListView {
@@ -223,28 +223,28 @@ ColumnLayout {
                         SelectableText {
                             text: String(model.symbol || "")
                             color: Style.text
-                            font.pixelSize: 12
+                            font.pixelSize: Style.fontSizeBody
                             Layout.preferredWidth: root.columnWidth(0.16)
                         }
                         SelectableText {
                             text: String(model.side || "").toUpperCase()
                             color: "buy" === model.side ? Style.upColor
                                                             : Style.downColor
-                            font.pixelSize: 11
+                            font.pixelSize: Style.fontSizeSmall
                             font.weight: Font.DemiBold
                             Layout.preferredWidth: root.columnWidth(0.07)
                         }
                         SelectableText {
                             text: Format.qty(model.quantity)
                             color: Style.text
-                            font.pixelSize: 12
+                            font.pixelSize: Style.fontSizeBody
                             font.family: Style.monoFamily
                             Layout.preferredWidth: root.columnWidth(0.11)
                         }
                         SelectableText {
                             text: Format.price(model.entry_price)
                             color: Style.text
-                            font.pixelSize: 12
+                            font.pixelSize: Style.fontSizeBody
                             font.family: Style.monoFamily
                             Layout.preferredWidth: root.columnWidth(0.12)
                         }
@@ -252,7 +252,7 @@ ColumnLayout {
                             text: Format.signed(model.unrealized_pnl)
                             color: Number(model.unrealized_pnl) >= 0
                                    ? Style.upColor : Style.downColor
-                            font.pixelSize: 12
+                            font.pixelSize: Style.fontSizeBody
                             font.family: Style.monoFamily
                             Layout.preferredWidth: root.columnWidth(0.13)
                         }
@@ -261,7 +261,7 @@ ColumnLayout {
                                   ? Format.dash
                                   : String(model.leverage) + "×"
                             color: Style.secondaryText
-                            font.pixelSize: 11
+                            font.pixelSize: Style.fontSizeSmall
                             Layout.preferredWidth: root.columnWidth(0.07)
                         }
                         SelectableText {
@@ -278,7 +278,7 @@ ColumnLayout {
                                    ? Style.text
                                    : ("spot" === String(model.market_type)
                                       ? Style.secondaryText : Style.warning)
-                            font.pixelSize: 11
+                            font.pixelSize: Style.fontSizeSmall
                             font.family: Style.monoFamily
                             Layout.preferredWidth: root.columnWidth(0.14)
                         }
@@ -287,14 +287,14 @@ ColumnLayout {
                                   ? Format.price(model.liquidation_price)
                                   : Format.dash
                             color: Style.secondaryText
-                            font.pixelSize: 11
+                            font.pixelSize: Style.fontSizeSmall
                             font.family: Style.monoFamily
                             Layout.preferredWidth: root.columnWidth(0.11)
                         }
                         SelectableText {
                             text: String(model.market_type || "")
                             color: Style.tertiaryText
-                            font.pixelSize: 10
+                            font.pixelSize: Style.fontSizeCaption
                             Layout.fillWidth: true
                         }
                     }

@@ -29,7 +29,7 @@ Row {
         delegate: Rectangle {
             width: 12
             height: 12
-            radius: 6
+            radius: Style.radiusControl
             color: area.containsMouse ? modelData.hover : modelData.base
             border.width: 1
             border.color: Qt.rgba(0.0, 0.0, 0.0, 0.09)

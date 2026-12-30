@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import Pulse.Client
 
@@ -132,17 +134,22 @@ Item {
             model: root.items
 
             delegate: Item {
-                x: index * root.segmentWidth
+                id: segment
+
+                required property int index
+                required property var modelData
+
+                x: segment.index * root.segmentWidth
                 width: root.segmentWidth
                 height: segments.height
 
                 Text {
                     anchors.centerIn: parent
-                    text: modelData
-                    color: index === root.currentIndex ? Style.text
-                                                       : Style.secondaryText
+                    text: segment.modelData
+                    color: segment.index === root.currentIndex ? Style.text
+                                                               : Style.secondaryText
                     font.pixelSize: Style.fontSizeSmall
-                    font.weight: index === root.currentIndex
+                    font.weight: segment.index === root.currentIndex
                                  ? Font.DemiBold : Font.Normal
                 }
 
@@ -150,7 +157,7 @@ Item {
                     anchors.fill: parent
                     enabled: root.enabled
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.activateByMouse(index)
+                    onClicked: root.activateByMouse(segment.index)
                 }
             }
         }

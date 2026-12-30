@@ -37,7 +37,7 @@ Switch {
 
             width: 18
             height: 18
-            radius: 9
+            radius: Style.radiusSwitch
             y: (parent.height - height) / 2
             x: root.checked ? parent.width - width - 2 : 2
             color: "white"
