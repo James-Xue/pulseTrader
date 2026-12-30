@@ -27,19 +27,24 @@ namespace pulse::client
 /// vault is then already unlocked when QML is created, so ProfilePage (the
 /// initial visible StackLayout child) auto-connects on startup without
 /// operator input. The password file defaults to `vault.pass` next to
-/// `vault.bin` in the owner-only application config directory; the
-/// PULSE_VAULT_PASSWORD_FILE environment variable overrides that path when set
-/// and non-empty. Only the first line is read (spaces are kept; trailing CR/LF
-/// are stripped). The attempt fails closed, leaving the vault locked and manual
-/// login fully functional, unless the file is a regular file, is not a symlink,
-/// is owned by the current effective user (POSIX), and has no group/other
-/// permission bits. Skip and failure reasons are logged without the password
-/// or file content. The password value is never logged or cached: it is used
-/// for this one attempt and discarded. changePassword() keeps an existing file
-/// that passes these guards in sync atomically (0600) with the new password;
-/// deleting or renaming the file disables auto-unlock. Auto-unlock runs once in
-/// the constructor only; signOut() does not re-trigger it, so after signing
-/// out the user stays on the login page until the next process start.
+/// `vault.bin` in the owner-only application config directory
+/// (`~/.config/pulseTrader/pulseTrader/vault.pass` on Linux). The
+/// PULSE_VAULT_PASSWORD_FILE environment variable overrides the full path of
+/// that password file when set and non-empty; it must point at the PASSWORD
+/// file, never at `vault.bin`. Only the first line is read (spaces are kept;
+/// trailing CR/LF are stripped). The attempt fails closed, leaving the vault
+/// locked and manual login fully functional, unless the file is a regular file,
+/// is not a symlink, is owned by the current effective user (POSIX), and has
+/// no group/other permission bits. Skip and failure reasons are logged without
+/// the password or file content. The password value is never logged or cached:
+/// it is used for this one attempt and discarded. changePassword() keeps an
+/// existing file that passes these guards in sync atomically (0600) with the
+/// new password; pointing PULSE_VAULT_PASSWORD_FILE at `vault.bin` is
+/// unsupported, because that sync would replace the vault with the plaintext
+/// password. Deleting or renaming the file disables auto-unlock. Auto-unlock
+/// runs once in the constructor only; signOut() does not re-trigger it, so
+/// after signing out the user stays on the login page until the next process
+/// start.
 class AccountService : public QObject
 {
     Q_OBJECT
@@ -86,8 +91,10 @@ public:
     /// When the configured auto-unlock password file already exists and passes
     /// the owner-only guards, it is rewritten atomically (0600) with the new
     /// password so auto-unlock stays in sync; a missing or unsafe file is left
-    /// untouched. Returns false (and sets lastError) on a wrong current
-    /// password, a too-short or mismatched new password, or an I/O error.
+    /// untouched. The override is not checked against the vault path, so
+    /// pointing PULSE_VAULT_PASSWORD_FILE at `vault.bin` would overwrite the
+    /// vault. Returns false (and sets lastError) on a wrong current password, a
+    /// too-short or mismatched new password, or an I/O error.
     Q_INVOKABLE bool changePassword(const QString& currentPassword,
                                     const QString& newPassword,
                                     const QString& confirm);

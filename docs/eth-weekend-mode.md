@@ -29,9 +29,13 @@ runtime finalizes CPython when its engine stops and cannot re-initialize in
 the same process (`GtRuntime::start()` refuses with "restart the process").
 The vault is unlocked on restart only through the operator-authorized local
 exception (2026-12-30): an owner-only 0600 `vault.pass` next to `vault.bin`
-(or `PULSE_VAULT_PASSWORD_FILE`) lets the client auto-unlock and auto-connect
-without operator input; deleting or renaming that file disables auto-unlock,
-and it is never committed.
+(default `~/.config/pulseTrader/pulseTrader/vault.pass`;
+`PULSE_VAULT_PASSWORD_FILE` overrides the path to that password file, never
+`vault.bin`) lets the client auto-unlock and auto-connect without operator
+input; deleting or renaming that file disables auto-unlock, and it is never
+committed. Do not point `PULSE_VAULT_PASSWORD_FILE` at `vault.bin`:
+`changePassword()` would treat it as a valid password file and replace the
+vault with the plaintext password (known residual, not yet guarded).
 
 ## Generated ETH profile
 

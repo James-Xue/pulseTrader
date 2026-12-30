@@ -232,8 +232,10 @@ Rectangle {
             Layout.alignment: Qt.AlignHCenter
             text: root.createMode
                   ? qsTr("The password encrypts the local vault that stores "
-                         + "your exchange keys. It is never stored; if you "
-                         + "forget it, the vault cannot be recovered.")
+                         + "your exchange keys. It is not stored by default; "
+                         + "when auto-unlock is enabled it is kept only in a "
+                         + "local owner-only file. If you forget it, the vault "
+                         + "cannot be recovered.")
                   : qsTr("Your exchange keys are decrypted only while this "
                          + "window is unlocked.")
             color: Style.tertiaryText

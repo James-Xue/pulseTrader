@@ -47,9 +47,11 @@ constexpr int kMaxFollowAccounts = 17;
 /// line is rejected rather than read into memory without limit.
 constexpr qint64 kMaxPasswordFileBytes = 4096;
 
-/// Path of the local auto-unlock password file: PULSE_VAULT_PASSWORD_FILE when
-/// set and non-empty, otherwise `vault.pass` next to the vault. Only the path
-/// is handled here; no password value is ever logged.
+/// Path of the local auto-unlock password file. PULSE_VAULT_PASSWORD_FILE, when
+/// set and non-empty, is the full path to that password file — never the vault
+/// (`vault.bin`); otherwise it defaults to `vault.pass` next to the vault
+/// (`~/.config/pulseTrader/pulseTrader/vault.pass` on Linux). Only the path is
+/// handled here; no password value is ever logged.
 QString unlockPasswordFilePath(const QString& vaultFilePath)
 {
     const QByteArray overridePath = qgetenv("PULSE_VAULT_PASSWORD_FILE");
@@ -435,8 +437,8 @@ void AccountService::tryAutoUnlock()
 
 QString AccountService::vaultPath()
 {
-    // 1. AppConfigLocation is ~/.config/pulseTrader on Linux, derived from the
-    //    application and organisation names set in main.cpp.
+    // 1. AppConfigLocation is ~/.config/pulseTrader/pulseTrader on Linux,
+    //    derived from the application and organisation names set in main.cpp.
     QString directory = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
 
     if (directory.isEmpty())
@@ -582,7 +584,10 @@ bool AccountService::changePassword(const QString& currentPassword,
     //    unsafe file is left untouched. A sync failure does not undo the
     //    successful rotation above; only a warning without the password or
     //    file contents is emitted, and the next start falls back to manual
-    //    login.
+    //    login. The override must name the password file: if
+    //    PULSE_VAULT_PASSWORD_FILE points at vault.bin, the write below
+    //    replaces the vault with the plaintext password (known residual, not
+    //    guarded here; the default path cannot collide with the vault).
     const QString passwordPath = unlockPasswordFilePath(vaultPath());
     const PasswordFileStatus passwordFile =
         passwordFileStatus(QFileInfo(passwordPath), nullptr);

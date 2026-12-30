@@ -1876,11 +1876,11 @@
     </message>
     <message>
         <location filename="../qml/pages/LoginPage.qml" line="234"/>
-        <source>The password encrypts the local vault that stores your exchange keys. It is never stored; if you forget it, the vault cannot be recovered.</source>
-        <translation>该密码用于加密保存交易所密钥的本地档案库，密码本身不会被存储；一旦忘记，档案库将无法恢复。</translation>
+        <source>The password encrypts the local vault that stores your exchange keys. It is not stored by default; when auto-unlock is enabled it is kept only in a local owner-only file. If you forget it, the vault cannot be recovered.</source>
+        <translation>该密码用于加密保存交易所密钥的本地档案库。默认不存储密码；启用自动解锁时，密码仅保存在本机仅所有者可访问的文件中。一旦忘记，档案库将无法恢复。</translation>
     </message>
     <message>
-        <location filename="../qml/pages/LoginPage.qml" line="237"/>
+        <location filename="../qml/pages/LoginPage.qml" line="239"/>
         <source>Your exchange keys are decrypted only while this window is unlocked.</source>
         <translation>交易所密钥仅在窗口解锁期间解密。</translation>
     </message>
