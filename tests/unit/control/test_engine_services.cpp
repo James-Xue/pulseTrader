@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -39,6 +40,7 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using namespace pulse;
@@ -4056,6 +4058,12 @@ struct CfdBalanceTestAccess
         EngineServices::logCfdBalancePreflight(lock_wait_ms, fetch_ms,
                                                fetch_ok);
     }
+
+    static std::optional<std::pair<double, double>> preflight(
+        const EngineServices &services)
+    {
+        return services.cfdBalanceForPreflight();
+    }
 };
 
 } // namespace pulse::control
@@ -4384,6 +4392,49 @@ TEST_F(EngineServicesCfdBalanceTest,
     ASSERT_EQ(1u, logs.size());
     EXPECT_EQ(spdlog::level::warn, logs[0].level);
     EXPECT_NE(std::string::npos, logs[0].message.find("ok=false"));
+}
+
+TEST_F(EngineServicesCfdBalanceTest,
+       PreflightRejectsNonFiniteOrNegativeCachedBalance)
+{
+    EngineServices svc(
+        "test", m_start, m_cfg, m_strategyMgr, *m_riskMgr, *m_positionMgr,
+        nullptr, nullptr, nullptr,
+        nullptr, nullptr, nullptr,
+        nullptr, nullptr, nullptr, *m_flow, *m_board, m_restMutex);
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const auto expect_rejected =
+        [this, &svc](double equity, double margin_free)
+    {
+        CfdBalanceTestAccess::seed(svc, equity, margin_free, 0.0, 0.0,
+                                   std::chrono::milliseconds(1000));
+        m_sink->clear();
+        EXPECT_FALSE(CfdBalanceTestAccess::preflight(svc).has_value());
+        const auto logs = cfdLogs("CFD balance preflight:");
+        ASSERT_EQ(1u, logs.size());
+        EXPECT_EQ(spdlog::level::warn, logs[0].level);
+        EXPECT_NE(std::string::npos,
+                  logs[0].message.find("non-finite"));
+    };
+    expect_rejected(nan, 100.0);
+    expect_rejected(inf, 100.0);
+    expect_rejected(-inf, 100.0);
+    expect_rejected(100.0, nan);
+    expect_rejected(100.0, inf);
+    expect_rejected(-1.0, 100.0);
+    expect_rejected(100.0, -0.01);
+
+    // Valid finite non-negative values pass through unchanged.
+    CfdBalanceTestAccess::seed(svc, 1234.5, 700.25, 0.0, 0.0,
+                               std::chrono::milliseconds(1000));
+    m_sink->clear();
+    const auto balance = CfdBalanceTestAccess::preflight(svc);
+    ASSERT_TRUE(balance.has_value());
+    EXPECT_DOUBLE_EQ(1234.5, balance->first);
+    EXPECT_DOUBLE_EQ(700.25, balance->second);
+    EXPECT_TRUE(cfdLogs("CFD balance preflight:").empty());
 }
 
 // ---------------------------------------------------------------------------

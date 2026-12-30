@@ -129,6 +129,14 @@ struct AggregateOpenRisk
         std::abs(entry_price - sl_price) * quantity * quanto_multiplier;
     out.limit_usd = equity * max_fraction;
 
+    if (!std::isfinite(equity) || !std::isfinite(out.current_stop_risk)
+        || !std::isfinite(out.new_stop_risk) || !std::isfinite(out.limit_usd))
+    {
+        out.approved = false;
+        out.reason = "aggregate stop-risk gate received a non-finite input";
+        return out;
+    }
+
     if (out.current_stop_risk + out.new_stop_risk > out.limit_usd + 1e-9)
     {
         out.approved = false;

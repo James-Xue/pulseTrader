@@ -2509,12 +2509,13 @@ EngineServices::cfdBalanceSnapshot(std::chrono::milliseconds max_age) const
             }
             if (nullptr != data)
             {
-                const auto number = [&data](const char *key) -> double
+                const auto number = [&data](const char *key)
+                    -> std::optional<double>
                 {
                     const auto it = data->find(key);
                     if (it == data->end())
                     {
-                        return 0.0;
+                        return std::nullopt;
                     }
                     if (it->is_number())
                     {
@@ -2522,17 +2523,34 @@ EngineServices::cfdBalanceSnapshot(std::chrono::milliseconds max_age) const
                     }
                     if (it->is_string())
                     {
-                        return safeParseDouble(it->get<std::string>())
-                            .value_or(0.0);
+                        return safeParseDouble(it->get<std::string>());
                     }
-                    return 0.0;
+                    return std::nullopt;
                 };
-                fresh.equity = number("equity");
-                fresh.margin_free = number("margin_free");
-                fresh.margin = number("margin");
-                fresh.unrealised_pnl = number("unrealized_pnl");
-                fresh.at = std::chrono::steady_clock::now();
-                fresh.valid = true;
+                // safeParseDouble uses from_chars, which accepts "nan"/"inf";
+                // a malformed 200 payload must not turn the free-margin and
+                // aggregate stop-risk gates into fail-open NaN comparisons.
+                const auto parsed_equity = number("equity");
+                const auto parsed_free = number("margin_free");
+                if (parsed_equity.has_value() && parsed_free.has_value()
+                    && std::isfinite(*parsed_equity)
+                    && std::isfinite(*parsed_free)
+                    && *parsed_equity >= 0.0 && *parsed_free >= 0.0)
+                {
+                    fresh.equity = *parsed_equity;
+                    fresh.margin_free = *parsed_free;
+                    fresh.margin = number("margin").value_or(0.0);
+                    fresh.unrealised_pnl =
+                        number("unrealized_pnl").value_or(0.0);
+                    fresh.at = std::chrono::steady_clock::now();
+                    fresh.valid = true;
+                }
+                else
+                {
+                    PULSE_LOG_WARN("control",
+                        "CFD balance preflight: missing, negative or non-finite "
+                        "equity/margin_free — treating the refresh as failed");
+                }
             }
         }
     }
@@ -2565,6 +2583,15 @@ EngineServices::cfdBalanceForPreflight() const
     const auto snapshot = cfdBalanceSnapshot();
     if (!snapshot.has_value())
     {
+        return std::nullopt;
+    }
+    if (!std::isfinite(snapshot->equity)
+        || !std::isfinite(snapshot->margin_free)
+        || snapshot->equity < 0.0 || snapshot->margin_free < 0.0)
+    {
+        PULSE_LOG_WARN("control",
+            "CFD balance preflight: cached equity/margin_free is missing, "
+            "negative or non-finite — failing closed");
         return std::nullopt;
     }
     return std::make_pair(snapshot->equity, snapshot->margin_free);

@@ -1830,6 +1830,83 @@ TEST_F(CfdCloseReconcileTest, AccountToleratesNullCfdAssetsPayload)
     EXPECT_FALSE(acct.contains("cfd"));
 }
 
+TEST_F(CfdCloseReconcileTest, AccountRejectsMissingNegativeOrNonFiniteCfdBalance)
+{
+    const std::vector<std::string> payloads{
+        R"({"data":{}})",
+        R"({"data":{"equity":"52.5"}})",
+        R"({"data":{"margin_free":"40.0"}})",
+        R"({"data":{"equity":"","margin_free":"40.0"}})",
+        R"({"data":{"equity":null,"margin_free":"40.0"}})",
+        R"({"data":{"equity":"nan","margin_free":"40.0"}})",
+        R"({"data":{"equity":"inf","margin_free":"40.0"}})",
+        R"({"data":{"equity":"-inf","margin_free":"40.0"}})",
+        R"({"data":{"equity":"52.5","margin_free":"nan"}})",
+        R"({"data":{"equity":"52.5","margin_free":"inf"}})",
+        R"({"data":{"equity":"-1.0","margin_free":"40.0"}})",
+        R"({"data":{"equity":"52.5","margin_free":"-0.01"}})",
+    };
+    std::atomic<int> asset_hits{ 0 };
+    for (const auto &payload : payloads)
+    {
+        m_server.setHandler(
+            [&asset_hits, payload](const pulse::test::HttpMockRequest &req)
+                -> pulse::test::HttpMockResponse
+            {
+                if ("/api/v4/tradfi/users/assets" == req.path)
+                {
+                    asset_hits.fetch_add(1);
+                    return { 200, payload };
+                }
+                return { 404, "{}" };
+            });
+        const auto acct = m_services->account();
+        EXPECT_FALSE(acct.contains("cfd")) << payload;
+    }
+    EXPECT_EQ(static_cast<int>(payloads.size()), asset_hits.load());
+}
+
+TEST_F(CfdCloseReconcileTest, AccountAcceptsZeroCfdBalance)
+{
+    m_server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/users/assets" == req.path)
+            {
+                return { 200,
+                         R"({"data":{"equity":"0","margin_free":"0"}})" };
+            }
+            return { 404, "{}" };
+        });
+    const auto acct = m_services->account();
+    ASSERT_TRUE(acct.contains("cfd"));
+    EXPECT_DOUBLE_EQ(0.0, acct["cfd"]["total"].get<double>());
+    EXPECT_DOUBLE_EQ(0.0, acct["cfd"]["available"].get<double>());
+}
+
+TEST_F(CfdCloseReconcileTest, AccountAcceptsNumericCfdBalance)
+{
+    m_server.setHandler(
+        [](const pulse::test::HttpMockRequest &req)
+            -> pulse::test::HttpMockResponse
+        {
+            if ("/api/v4/tradfi/users/assets" == req.path)
+            {
+                return { 200,
+                         R"({"data":{"equity":52.5,"margin_free":40.0,)"
+                         R"("margin":12.5,"unrealized_pnl":1.5}})" };
+            }
+            return { 404, "{}" };
+        });
+    const auto acct = m_services->account();
+    ASSERT_TRUE(acct.contains("cfd"));
+    EXPECT_DOUBLE_EQ(52.5, acct["cfd"]["total"].get<double>());
+    EXPECT_DOUBLE_EQ(40.0, acct["cfd"]["available"].get<double>());
+    EXPECT_DOUBLE_EQ(12.5, acct["cfd"]["margin"].get<double>());
+    EXPECT_DOUBLE_EQ(1.5, acct["cfd"]["unrealised_pnl"].get<double>());
+}
+
 TEST_F(CfdCloseReconcileTest, MalformedPositionsPayloadDoesNotPruneOldPosition)
 {
     // A 200 with {"data":{}} or list:null + total>0 is malformed/incomplete,
