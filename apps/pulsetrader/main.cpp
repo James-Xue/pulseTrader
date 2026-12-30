@@ -2119,6 +2119,16 @@ static int runTrade(int argc, char* argv[], bool paper_requested = false)
             }
             symbol_registry->mergeFrom(cfd_registry);
         }
+        else if (!cfd_rest->hasCredentials())
+        {
+            // Standalone paper mode holds no API credentials (the validator
+            // rejects keys for [paper]) and the CFD symbol-detail endpoint is
+            // authenticated, so the failure is expected. SymbolRegistry
+            // reports the credential-less skip at INFO; do not WARN here.
+            log->info("[L1] CFD symbol metadata skipped — no API credentials "
+                      "(CFD notional falls back to qty x price; paper venue "
+                      "uses [paper.contract_volume])");
+        }
         else
         {
             log->warn("[L1] CFD symbol metadata load failed — CFD notional "
