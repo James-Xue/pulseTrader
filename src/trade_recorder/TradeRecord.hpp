@@ -42,6 +42,12 @@ struct TradeRecord
     /// futures). Empty on legacy rows. The history view uses the venue id
     /// first, then this column, then the order id.
     std::string position_id;
+    /// Recorded attribution provenance (schema v5, requirement #27): the
+    /// opening origin stamped at write time ("strategy" | "manual"), and the
+    /// canonical per-strategy / manual key. Empty on pre-v5 rows, which the
+    /// attribution classifier infers from order ids, tags and legs.
+    std::string attribution_class;
+    std::string attribution_key;
     std::int64_t epoch;               ///< Capital epoch; v2 column.
     /// Close-only excursions in USDT (v3 columns). Empty on entry rows,
     /// legacy rows, and closes whose source could not measure them.

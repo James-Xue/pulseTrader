@@ -313,7 +313,7 @@ TEST(TradeRecorder, FreshDatabaseSetsUserVersion)
     SQLite::Database db(path, SQLite::OPEN_READONLY);
     SQLite::Statement stmt(db, "PRAGMA user_version");
     ASSERT_TRUE(stmt.executeStep());
-    EXPECT_EQ(4, stmt.getColumn(0).getInt64());
+    EXPECT_EQ(5, stmt.getColumn(0).getInt64());
 }
 
 TEST(TradeRecorder, MigrationUpgradesOldSchema)
@@ -375,13 +375,16 @@ VALUES ('OLD001', '', 123, 'BTC_USDT', 'buy', 'market', 0.001, 0.001,
     EXPECT_FALSE(t.mfe_usd.has_value());   // v3: legacy rows are unknown
     EXPECT_FALSE(t.mae_usd.has_value());
     EXPECT_EQ("", t.position_id);          // v4 default
+    EXPECT_EQ("", t.attribution_class);    // v5 default
+    EXPECT_EQ("", t.attribution_key);      // v5 default
 
     // New inserts work after migration.
     EXPECT_TRUE(ok(rec.recordTrade(make_report("NEW001"), 1.0, "s")));
     EXPECT_EQ(2, rec.tradeCount());
 
-    // Schema now has 25 columns (17 + market_type/leverage/quanto +
-    // exchange_position_id/epoch + mfe_usd/mae_usd + position_id).
+    // Schema now has 27 columns (17 + market_type/leverage/quanto +
+    // exchange_position_id/epoch + mfe_usd/mae_usd + position_id +
+    // attribution_class/attribution_key).
     SQLite::Database db(path, SQLite::OPEN_READONLY);
     SQLite::Statement col_stmt(db, "PRAGMA table_info(trades)");
     int ncols = 0;
@@ -389,7 +392,7 @@ VALUES ('OLD001', '', 123, 'BTC_USDT', 'buy', 'market', 0.001, 0.001,
     {
         ++ncols;
     }
-    EXPECT_EQ(25, ncols);
+    EXPECT_EQ(27, ncols);
 }
 
 TEST(TradeRecorder, MigrationIdempotentReopen)
@@ -574,6 +577,144 @@ TEST(TradeRecorder, PositionIdRoundTrips)
     {
         EXPECT_EQ("BTC_USDT_Buy_7", row.position_id);
     }
+}
+
+TEST(TradeRecorder, RecordedAttributionRoundTrips)
+{
+    // v5 (requirement #27): recorded provenance is persisted and read back by
+    // both getTrades and getTradesByStrategy; the defaulted params keep old
+    // call sites compiling with empty values (legacy rows).
+    auto recorder = open_memory_db();
+    auto entry = make_report("ATTR-ENTRY");
+    entry.exchange_position_id = "pp-attr-1";
+    ASSERT_TRUE(ok(recorder.recordTrade(entry, 0.0, "xau_team:v10:000001",
+                                        MarketType::Cfd, 1000.0, 100.0,
+                                        "POS-ATTR-1", "strategy",
+                                        "xau_team:v10")));
+    auto exit = make_report("ATTR-EXIT");
+    exit.side = Side::Sell;
+    exit.exchange_position_id = "pp-attr-1";
+    ASSERT_TRUE(ok(recorder.recordTrade(exit, 2.0, "xau_team:v10:000001",
+                                        MarketType::Cfd, 1000.0, 100.0,
+                                        "POS-ATTR-1", "strategy",
+                                        "xau_team:v10")));
+    // Defaulted call: legacy-style row keeps the empty provenance.
+    ASSERT_TRUE(ok(recorder.recordTrade(make_report("ATTR-LEGACY"), 0.0,
+                                        "legacy")));
+
+    const auto rows = recorder.getTrades();
+    ASSERT_TRUE(ok(rows));
+    ASSERT_EQ(3u, value(rows).size());
+    bool seen_legacy = false;
+    for (const auto &row : value(rows))
+    {
+        if ("ATTR-LEGACY" == row.order_id)
+        {
+            seen_legacy = true;
+            EXPECT_EQ("", row.attribution_class);
+            EXPECT_EQ("", row.attribution_key);
+        }
+        else
+        {
+            EXPECT_EQ("strategy", row.attribution_class);
+            EXPECT_EQ("xau_team:v10", row.attribution_key);
+        }
+    }
+    EXPECT_TRUE(seen_legacy);
+
+    const auto by_strategy =
+        recorder.getTradesByStrategy("xau_team:v10:000001");
+    ASSERT_TRUE(ok(by_strategy));
+    ASSERT_EQ(2u, value(by_strategy).size());
+    for (const auto &row : value(by_strategy))
+    {
+        EXPECT_EQ("strategy", row.attribution_class);
+        EXPECT_EQ("xau_team:v10", row.attribution_key);
+    }
+}
+
+TEST(TradeRecorder, MigrateV4AppendsAttributionColumns)
+{
+    // v4 -> v5 (requirement #27): append-only. A v4 binary reading the first
+    // 25 columns by position keeps working; new inserts carry the v5 columns.
+    const std::string path = "/tmp/test_pulse_v4_to_v5.db";
+    std::filesystem::remove(path);
+    {
+        SQLite::Database db(path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+        db.exec(R"(
+CREATE TABLE trades (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id        TEXT    NOT NULL UNIQUE,
+    client_order_id TEXT    DEFAULT '',
+    timestamp       INTEGER NOT NULL,
+    symbol          TEXT    NOT NULL,
+    side            TEXT    NOT NULL,
+    order_type      TEXT    NOT NULL,
+    requested_qty   REAL    NOT NULL,
+    filled_qty      REAL    NOT NULL,
+    avg_fill_price  REAL    NOT NULL,
+    submit_mid_price REAL   DEFAULT 0,
+    slippage_bps    REAL    DEFAULT 0,
+    fees            REAL    NOT NULL,
+    pnl             REAL    DEFAULT 0,
+    latency_ms      INTEGER NOT NULL,
+    final_status    TEXT    NOT NULL,
+    strategy_name   TEXT    DEFAULT '',
+    market_type     TEXT    NOT NULL DEFAULT 'spot',
+    leverage        REAL    NOT NULL DEFAULT 0,
+    quanto_multiplier REAL  NOT NULL DEFAULT 1,
+    exchange_position_id TEXT DEFAULT '',
+    epoch           INTEGER NOT NULL DEFAULT 0,
+    mfe_usd         REAL DEFAULT NULL,
+    mae_usd         REAL DEFAULT NULL,
+    position_id     TEXT DEFAULT ''
+);
+PRAGMA user_version = 4;
+INSERT INTO trades (order_id, timestamp, symbol, side, order_type,
+                    requested_qty, filled_qty, avg_fill_price, fees,
+                    latency_ms, final_status, strategy_name, market_type)
+VALUES ('V4ROW', 123, 'XAUUSD', 'buy', 'market', 0.01, 0.01,
+        4000, 0.06, 120, 'filled', 'xau_team:v10:000001', 'cfd');
+)");
+    }
+
+    auto result = TradeRecorder::open(path);
+    ASSERT_TRUE(ok(result)) << error(result).message;
+    auto &rec = value(result);
+
+    auto query = rec.getTrades("XAUUSD");
+    ASSERT_TRUE(ok(query));
+    ASSERT_EQ(1u, value(query).size());
+    EXPECT_EQ("V4ROW", value(query)[0].order_id);
+    EXPECT_EQ("", value(query)[0].attribution_class);
+    EXPECT_EQ("", value(query)[0].attribution_key);
+
+    auto report = make_report("V5ROW");
+    report.symbol = "XAUUSD";
+    report.exchange_position_id = "pp-v5";
+    ASSERT_TRUE(ok(rec.recordTrade(report, 1.0, "xau_team:v10:000001",
+                                   MarketType::Cfd, 1000.0, 100.0,
+                                   "POS-V5", "strategy", "xau_team:v10")));
+    auto rows = rec.getTrades("XAUUSD");
+    ASSERT_TRUE(ok(rows));
+    ASSERT_EQ(2u, value(rows).size());
+    ASSERT_EQ("V5ROW", value(rows)[0].order_id);
+    EXPECT_EQ("strategy", value(rows)[0].attribution_class);
+    EXPECT_EQ("xau_team:v10", value(rows)[0].attribution_key);
+
+    SQLite::Database db(path, SQLite::OPEN_READONLY);
+    EXPECT_EQ(5, db.execAndGet("PRAGMA user_version").getInt());
+    // Old binary reading the first 25 columns by position still works.
+    SQLite::Statement legacy(db,
+        "SELECT id, order_id, client_order_id, timestamp, symbol, side, "
+        "order_type, requested_qty, filled_qty, avg_fill_price, "
+        "submit_mid_price, slippage_bps, fees, pnl, latency_ms, "
+        "final_status, strategy_name, market_type, leverage, "
+        "quanto_multiplier, exchange_position_id, epoch, mfe_usd, mae_usd, "
+        "position_id FROM trades WHERE order_id = 'V4ROW'");
+    ASSERT_TRUE(legacy.executeStep());
+    EXPECT_EQ("V4ROW", legacy.getColumn(1).getString());
+    EXPECT_EQ("xau_team:v10:000001", legacy.getColumn(16).getString());
 }
 
 TEST(TradeRecorder, SetExchangePositionIdLeavesCloseRowsAlone)

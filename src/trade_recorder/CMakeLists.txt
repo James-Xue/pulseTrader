@@ -2,6 +2,7 @@
 
 add_library(pulse_trade_recorder STATIC
     TradeRecorder.cpp
+    TradeAttribution.cpp
     MarketRecorder.cpp
     SignalRecorder.cpp
 )

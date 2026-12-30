@@ -229,7 +229,9 @@ class OrderFlowExecutor
     /// XAUUSD). Venue-truth callers pass the position's own multiplier.
     void recordCfdClose(const execution::ExecutionReport &report,
                         double pnl, double leverage,
-                        double quanto_multiplier = 0.0);
+                        double quanto_multiplier = 0.0,
+                        const std::string &attribution_class = {},
+                        const std::string &attribution_key = {});
 
     /// Record an EXTERNAL close (user manual close in the app, or an
     /// exchange-side stop-loss/take-profit fill) into the shared record
@@ -243,7 +245,9 @@ class OrderFlowExecutor
                              double pnl, MarketType market_type,
                              double leverage,
                              double quanto_multiplier = 0.0,
-                             bool price_estimated = true);
+                             bool price_estimated = true,
+                             const std::string &attribution_class = {},
+                             const std::string &attribution_key = {});
 
     /// Cancel an open order; probes cfd tracker first, then futures, then spot.
     /// Must be called with the shared rest_mutex held.
@@ -353,11 +357,18 @@ class OrderFlowExecutor
     /// names the strategy that caused the fill (the account mirror's source
     /// leg) and takes precedence over the client order tag, which for a
     /// mirror names the mirror, not the strategy.
+    ///
+    /// attribution_class / attribution_key (schema v5, requirement #27) are
+    /// the recorded provenance stamped from the live opening origin. When both
+    /// are empty the recorder infers them from attribution / tags / prefixes
+    /// (legacy callers and tests).
     void recordCompletedTrade(const execution::ExecutionReport &report,
                               double pnl, MarketType market_type,
                               double leverage, double quanto_multiplier,
                               const std::string &attribution = {},
-                              const std::string &position_id = {});
+                              const std::string &position_id = {},
+                              const std::string &attribution_class = {},
+                              const std::string &attribution_key = {});
 
     StrategyConfig m_strategyCfg;
     const bool m_signalOnly; ///< Startup default observability flag (config [strategy]

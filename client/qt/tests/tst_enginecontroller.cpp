@@ -13,6 +13,8 @@
 #include <QTimeZone>
 #include <QVector>
 
+#include <cmath>
+
 #include "engine/AccountControllers.hpp"
 #include "engine/EngineController.hpp"
 
@@ -45,6 +47,7 @@ private slots:
     void accountControllersFanOutExternalOrders();
     void dailyPnlRollup();
     void dailyPnlSplitsManualAndStrategy();
+    void attributionFromServerAndDailyPnlSumsToNet();
     void autoConnectCanBeDisabled();
     void lowRatePollingIntervals();
     void lowRatePollingThrottlesRequests();
@@ -2011,6 +2014,493 @@ void TestEngineController::dailyPnlSplitsManualAndStrategy()
     QCOMPARE(oldest.value(QStringLiteral("strategyNet")).toDouble(), 4.0);
     QCOMPARE(oldest.value(QStringLiteral("manualNet")).toDouble(), 1.0);
     QCOMPARE(oldest.value(QStringLiteral("net")).toDouble(), 5.0);
+}
+
+void TestEngineController::attributionFromServerAndDailyPnlSumsToNet()
+{
+    // Requirement #27: the client consumes the engine's canonical attribution
+    // (per-row class/key, full-scope attribution block) instead of re-deriving
+    // prefixes; dailyPnl's strategyNet + manualNet equals net, and
+    // attributionBreakdown matches the server's by-strategy roll-up.
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+    const auto fill = [](const QString& orderId, const QString& client,
+                         const QString& side, double price, qint64 timeMs,
+                         double fees, double pnl, const QString& strategy,
+                         const QString& posId, const QString& cls,
+                         const QString& key, const QString& family,
+                         const QString& source, bool ambiguous,
+                         const QString& tripKey, const QString& tripStatus,
+                         double tripGross, double tripFees, double tripNet,
+                         int tripLegs, bool orphan, bool unpaired)
+    {
+        return QJsonObject{
+            { QStringLiteral("order_id"), orderId },
+            { QStringLiteral("client_order_id"), client },
+            { QStringLiteral("symbol"), QStringLiteral("XAUUSD") },
+            { QStringLiteral("side"), side },
+            { QStringLiteral("quantity"), 0.01 },
+            { QStringLiteral("price"), price },
+            { QStringLiteral("time_ms"), timeMs },
+            { QStringLiteral("fees"), fees },
+            { QStringLiteral("pnl"), pnl },
+            { QStringLiteral("status"), QStringLiteral("filled") },
+            { QStringLiteral("strategy"), strategy },
+            { QStringLiteral("market_type"), QStringLiteral("cfd") },
+            { QStringLiteral("exchange_position_id"), posId },
+            { QStringLiteral("attribution_class"), cls },
+            { QStringLiteral("attribution_key"), key },
+            { QStringLiteral("attribution_family"), family },
+            { QStringLiteral("attribution_source"), source },
+            { QStringLiteral("attribution_ambiguous"), ambiguous },
+            { QStringLiteral("trip_key"), tripKey },
+            { QStringLiteral("trip_status"), tripStatus },
+            { QStringLiteral("trip_gross"), tripGross },
+            { QStringLiteral("trip_fees"), tripFees },
+            { QStringLiteral("trip_net"), tripNet },
+            { QStringLiteral("trip_legs"), tripLegs },
+            { QStringLiteral("trip_orphan"), orphan },
+            { QStringLiteral("trip_unpaired"), unpaired },
+        };
+    };
+    const qint64 base = 1797739200000LL; // 2026-12-20 12:00 CST
+    const QJsonArray rows{
+        // Closed strategy trip: 3-row duplicate-exit mirror group.
+        fill(QStringLiteral("m-entry-1"),
+             QStringLiteral("sim_mirror:XAUUSD_Buy_1"),
+             QStringLiteral("buy"), 4000.0, base, 0.054, 0.0,
+             QStringLiteral("xau_team:supertrend_1m:000001"),
+             QStringLiteral("pp-srv-1"), QStringLiteral("strategy"),
+             QStringLiteral("xau_team:supertrend_1m"), QStringLiteral("team"),
+             QStringLiteral("entry_team_tag"), false,
+             QStringLiteral("pp-srv-1"), QStringLiteral("closed"), 4.27,
+             0.054, 4.216, 3, false, false),
+        fill(QStringLiteral("paper_exit_pp-srv-1_1"),
+             QStringLiteral("xau_team:supertrend_1m:000001"),
+             QStringLiteral("sell"), 4004.27, base + 10000, 0.0, 4.27,
+             QStringLiteral("xau_team:supertrend_1m:000001"),
+             QStringLiteral("pp-srv-1"), QStringLiteral("strategy"),
+             QStringLiteral("xau_team:supertrend_1m"), QStringLiteral("team"),
+             QStringLiteral("entry_team_tag"), false,
+             QStringLiteral("pp-srv-1"), QStringLiteral("closed"), 4.27,
+             0.054, 4.216, 3, false, false),
+        // The duplicate ext_close_ row would look manual by prefix; the
+        // server's full-table trip class (strategy) must win.
+        fill(QStringLiteral("ext_close_pp-srv-1"),
+             QStringLiteral("ext_close_pp-srv-1"), QStringLiteral("sell"),
+             4000.0, base + 10100, 0.0, 0.0,
+             QStringLiteral("ext_close_pp-srv-1"), QStringLiteral("pp-srv-1"),
+             QStringLiteral("strategy"),
+             QStringLiteral("xau_team:supertrend_1m"), QStringLiteral("team"),
+             QStringLiteral("entry_team_tag"), false,
+             QStringLiteral("pp-srv-1"), QStringLiteral("closed"), 4.27,
+             0.054, 4.216, 3, false, false),
+        // Recorded manual one-shot with a strategy-looking strategy_name.
+        fill(QStringLiteral("oneshot-entry-2"), QString(), QStringLiteral("buy"),
+             4000.0, base + 20000, 0.06, 0.0,
+             QStringLiteral("xau_supertrend_1m"), QStringLiteral("pp-srv-2"),
+             QStringLiteral("manual"), QStringLiteral("manual"),
+             QStringLiteral("manual"), QStringLiteral("recorded"), false,
+             QStringLiteral("pp-srv-2"), QStringLiteral("closed"), -0.30, 0.06,
+             -0.36, 2, false, false),
+        fill(QStringLiteral("oneshot-exit-2"), QString(), QStringLiteral("sell"),
+             3999.7, base + 20100, 0.0, -0.30,
+             QStringLiteral("xau_supertrend_1m"), QStringLiteral("pp-srv-2"),
+             QStringLiteral("manual"), QStringLiteral("manual"),
+             QStringLiteral("manual"), QStringLiteral("recorded"), false,
+             QStringLiteral("pp-srv-2"), QStringLiteral("closed"), -0.30, 0.06,
+             -0.36, 2, false, false),
+        // Open strategy trip.
+        fill(QStringLiteral("open-entry-3"),
+             QStringLiteral("xau_team:xau_open:000003"),
+             QStringLiteral("buy"), 4000.0, base + 30000, 0.06, 0.0,
+             QStringLiteral("xau_team:xau_open:000003"),
+             QStringLiteral("pp-srv-3"), QStringLiteral("strategy"),
+             QStringLiteral("xau_team:xau_open"), QStringLiteral("team"),
+             QStringLiteral("entry_team_tag"), false,
+             QStringLiteral("pp-srv-3"), QStringLiteral("open"), 0.0, 0.06,
+             -0.06, 1, false, false),
+        // Orphan leg whose entry is off-page: ext_close_ would look manual
+        // locally, but the server's full-table trip class is strategy.
+        fill(QStringLiteral("ext_close_pp-srv-4"),
+             QStringLiteral("ext_close_pp-srv-4"), QStringLiteral("sell"),
+             4000.5, base + 40000, 0.0, 0.50,
+             QStringLiteral("xau_team:legacy:000004"),
+             QStringLiteral("pp-srv-4"), QStringLiteral("strategy"),
+             QStringLiteral("xau_team:legacy"), QStringLiteral("team"),
+             QStringLiteral("orphan_exit_strategy"), false,
+             QStringLiteral("pp-srv-4"), QStringLiteral("closed"), 0.50, 0.0,
+             0.50, 1, true, false),
+    };
+    const QJsonObject summary{
+        { QStringLiteral("count"), 7 },
+        { QStringLiteral("filled"), 7 },
+        { QStringLiteral("wins"), 2 },
+        { QStringLiteral("win_rate"), 2.0 / 3.0 },
+        { QStringLiteral("gross_pnl"), 4.47 },
+        { QStringLiteral("net_pnl"), 4.296 },
+        { QStringLiteral("fees"), 0.174 },
+        { QStringLiteral("strategy_net"), 4.716 },
+        { QStringLiteral("manual_net"), -0.36 },
+        { QStringLiteral("strategy_trips"), 2 },
+        { QStringLiteral("manual_trips"), 1 },
+        { QStringLiteral("closed_net"), 4.356 },
+        { QStringLiteral("open_trips"), 1 },
+        { QStringLiteral("open_net"), -0.06 },
+        { QStringLiteral("open_fees"), 0.06 },
+        { QStringLiteral("ambiguous_trips"), 0 },
+        { QStringLiteral("ambiguous_net"), 0.0 },
+        { QStringLiteral("residual_usd"), 0.0 },
+        { QStringLiteral("reconciliation_ok"), true },
+    };
+    const QJsonObject attribution{
+        { QStringLiteral("account_id"), QStringLiteral("acct-test") },
+        { QStringLiteral("scope"),
+          QJsonObject{ { QStringLiteral("symbol"), QStringLiteral("XAUUSD") },
+                       { QStringLiteral("market_type"), QString() },
+                       { QStringLiteral("window_rule"),
+                         QStringLiteral("trip close-else-entry") } } },
+        { QStringLiteral("totals"),
+          QJsonObject{
+              { QStringLiteral("rows"), 7 },
+              { QStringLiteral("filled_rows"), 7 },
+              { QStringLiteral("non_filled_rows"), 0 },
+              { QStringLiteral("trips"), 4 },
+              { QStringLiteral("closed_trips"), 3 },
+              { QStringLiteral("open_trips"), 1 },
+              { QStringLiteral("gross"), 4.47 },
+              { QStringLiteral("fees"), 0.174 },
+              { QStringLiteral("net"), 4.296 },
+              { QStringLiteral("closed_gross"), 4.47 },
+              { QStringLiteral("closed_fees"), 0.114 },
+              { QStringLiteral("closed_net"), 4.356 },
+              { QStringLiteral("open_gross"), 0.0 },
+              { QStringLiteral("open_fees"), 0.06 },
+              { QStringLiteral("open_net"), -0.06 } } },
+        { QStringLiteral("by_class"),
+          QJsonArray{
+              QJsonObject{ { QStringLiteral("class"), QStringLiteral("strategy") },
+                           { QStringLiteral("trips"), 2 },
+                           { QStringLiteral("gross"), 4.77 },
+                           { QStringLiteral("fees"), 0.054 },
+                           { QStringLiteral("net"), 4.716 },
+                           { QStringLiteral("wins"), 2 } },
+              QJsonObject{ { QStringLiteral("class"), QStringLiteral("manual") },
+                           { QStringLiteral("trips"), 1 },
+                           { QStringLiteral("gross"), -0.30 },
+                           { QStringLiteral("fees"), 0.06 },
+                           { QStringLiteral("net"), -0.36 },
+                           { QStringLiteral("wins"), 0 } } } },
+        { QStringLiteral("by_strategy"),
+          QJsonArray{
+              QJsonObject{ { QStringLiteral("class"), QStringLiteral("strategy") },
+                           { QStringLiteral("key"),
+                             QStringLiteral("xau_team:supertrend_1m") },
+                           { QStringLiteral("family"), QStringLiteral("team") },
+                           { QStringLiteral("trips"), 1 },
+                           { QStringLiteral("gross"), 4.27 },
+                           { QStringLiteral("fees"), 0.054 },
+                           { QStringLiteral("net"), 4.216 },
+                           { QStringLiteral("wins"), 1 },
+                           { QStringLiteral("ambiguous"), false } },
+              QJsonObject{ { QStringLiteral("class"), QStringLiteral("strategy") },
+                           { QStringLiteral("key"),
+                             QStringLiteral("xau_team:legacy") },
+                           { QStringLiteral("family"), QStringLiteral("team") },
+                           { QStringLiteral("trips"), 1 },
+                           { QStringLiteral("gross"), 0.50 },
+                           { QStringLiteral("fees"), 0.0 },
+                           { QStringLiteral("net"), 0.50 },
+                           { QStringLiteral("wins"), 1 },
+                           { QStringLiteral("ambiguous"), false } } } },
+        { QStringLiteral("by_manual_origin"),
+          QJsonArray{
+              QJsonObject{ { QStringLiteral("source"),
+                             QStringLiteral("recorded") },
+                           { QStringLiteral("trips"), 1 },
+                           { QStringLiteral("gross"), -0.30 },
+                           { QStringLiteral("fees"), 0.06 },
+                           { QStringLiteral("net"), -0.36 } } } },
+        { QStringLiteral("by_day"),
+          QJsonArray{
+              QJsonObject{
+                  { QStringLiteral("dateKey"), QStringLiteral("2026-12-20") },
+                  { QStringLiteral("trips"), 3 },
+                  { QStringLiteral("open"), 1 },
+                  { QStringLiteral("wins"), 2 },
+                  { QStringLiteral("open_trips"), 1 },
+                  { QStringLiteral("strategyNet"), 4.716 },
+                  { QStringLiteral("manualNet"), -0.36 },
+                  { QStringLiteral("net"), 4.356 },
+                  { QStringLiteral("fees"), 0.174 },
+                  { QStringLiteral("openFees"), 0.06 },
+                  { QStringLiteral("ambiguousNet"), 0.0 } } } },
+        { QStringLiteral("reconciliation"),
+          QJsonObject{
+              { QStringLiteral("ok"), true },
+              { QStringLiteral("residual_usd"), 0.0 },
+              { QStringLiteral("tolerance_usd"), 0.01 },
+              { QStringLiteral("orphan_trips"), 1 },
+              { QStringLiteral("multi_leg_trips"), 1 },
+              { QStringLiteral("ambiguous"),
+                QJsonObject{ { QStringLiteral("trips"), 0 },
+                             { QStringLiteral("net"), 0.0 } } },
+              { QStringLiteral("unpaired"),
+                QJsonObject{ { QStringLiteral("trips"), 0 },
+                             { QStringLiteral("net"), 0.0 } } } } },
+    };
+
+    QHash<QTcpSocket*, QByteArray> buffers;
+    QObject context;
+    connect(&server, &QTcpServer::newConnection, &context, [&]()
+    {
+        while (server.hasPendingConnections())
+        {
+            QTcpSocket* peer = server.nextPendingConnection();
+            buffers.insert(peer, QByteArray{});
+            connect(peer, &QTcpSocket::readyRead, &context,
+                    [peer, &buffers, &rows, &summary, &attribution]()
+            {
+                QByteArray& buffer = buffers[peer];
+                buffer.append(peer->readAll());
+                int newline = buffer.indexOf('\n');
+                while (newline >= 0)
+                {
+                    const QByteArray line = buffer.left(newline);
+                    buffer.remove(0, newline + 1);
+                    newline = buffer.indexOf('\n');
+                    if (line.trimmed().isEmpty())
+                    {
+                        continue;
+                    }
+                    const QJsonObject request =
+                        QJsonDocument::fromJson(line).object();
+                    QJsonObject reply;
+                    reply[QStringLiteral("jsonrpc")] = QStringLiteral("2.0");
+                    reply[QStringLiteral("id")] =
+                        request.value(QStringLiteral("id"));
+                    if (request.value(QStringLiteral("method")).toString()
+                        == QStringLiteral("get_trade_history"))
+                    {
+                        reply[QStringLiteral("result")] = QJsonObject{
+                            { QStringLiteral("rows"), rows },
+                            { QStringLiteral("summary"), summary },
+                            { QStringLiteral("attribution"), attribution },
+                            { QStringLiteral("simulated"), false },
+                        };
+                    }
+                    else
+                    {
+                        QJsonValue result;
+                        if (resultFor(request, result))
+                        {
+                            reply[QStringLiteral("result")] = result;
+                        }
+                        else
+                        {
+                            reply[QStringLiteral("error")] = QJsonObject{
+                                { QStringLiteral("code"), -32601 },
+                                { QStringLiteral("message"),
+                                  QStringLiteral("method not found") },
+                            };
+                        }
+                    }
+                    peer->write(
+                        QJsonDocument(reply).toJson(QJsonDocument::Compact)
+                        + '\n');
+                    peer->flush();
+                }
+            });
+        }
+    });
+
+    EngineController controller;
+    controller.connectToEngine(QStringLiteral("127.0.0.1"),
+                               server.serverPort(), false, QString());
+    QTRY_VERIFY_WITH_TIMEOUT(controller.connectionState()
+                                 == EngineController::ConnectionState::Ready,
+                             5000);
+    controller.fetchTradeHistory();
+    QTRY_VERIFY_WITH_TIMEOUT(controller.mergedTradeHistory().size() == 4, 5000);
+
+    // Full-scope attribution block stored on the controller.
+    const QVariantMap account = controller.accountAttribution();
+    QCOMPARE(account.value(QStringLiteral("account_id")).toString(),
+             QStringLiteral("acct-test"));
+    QVERIFY(account.value(QStringLiteral("reconciliation"))
+                .toMap()
+                .value(QStringLiteral("ok"))
+                .toBool());
+    QCOMPARE(account.value(QStringLiteral("by_strategy"))
+                 .toList()
+                 .size(),
+             2);
+
+    const QVariantList orders = controller.mergedTradeHistory();
+    QHash<QString, QVariantMap> byKey;
+    for (const QVariant& item : orders)
+    {
+        const QVariantMap order = item.toMap();
+        byKey.insert(order.value(QStringLiteral("key")).toString(), order);
+    }
+
+    // 1. Duplicate-exit mirror trip: server class strategy despite an
+    //    ext_close_ duplicate leg.
+    const QVariantMap strategy_trip =
+        byKey.value(QStringLiteral("pp-srv-1"));
+    QCOMPARE(strategy_trip.value(QStringLiteral("attribution_class")).toString(),
+             QStringLiteral("strategy"));
+    QCOMPARE(strategy_trip.value(QStringLiteral("attribution_key")).toString(),
+             QStringLiteral("xau_team:supertrend_1m"));
+    QCOMPARE(strategy_trip.value(QStringLiteral("manual")).toBool(), false);
+    QCOMPARE(strategy_trip.value(QStringLiteral("net_pnl")).toDouble(), 4.216);
+    QCOMPARE(strategy_trip.value(QStringLiteral("legs")).toList().size(), 3);
+
+    // 2. Recorded manual one-shot: server class manual despite a
+    //    strategy-looking strategy_name.
+    const QVariantMap manual_trip =
+        byKey.value(QStringLiteral("pp-srv-2"));
+    QCOMPARE(manual_trip.value(QStringLiteral("attribution_class")).toString(),
+             QStringLiteral("manual"));
+    QCOMPARE(manual_trip.value(QStringLiteral("attribution_key")).toString(),
+             QStringLiteral("manual"));
+    QCOMPARE(manual_trip.value(QStringLiteral("manual")).toBool(), true);
+    QCOMPARE(manual_trip.value(QStringLiteral("net_pnl")).toDouble(), -0.36);
+
+    // 3. Open strategy trip.
+    const QVariantMap open_trip = byKey.value(QStringLiteral("pp-srv-3"));
+    QCOMPARE(open_trip.value(QStringLiteral("status")).toString(),
+             QStringLiteral("open"));
+    QCOMPARE(open_trip.value(QStringLiteral("attribution_class")).toString(),
+             QStringLiteral("strategy"));
+    QCOMPARE(open_trip.value(QStringLiteral("attribution_key")).toString(),
+             QStringLiteral("xau_team:xau_open"));
+    QCOMPARE(open_trip.value(QStringLiteral("manual")).toBool(), false);
+
+    // 4. Orphan leg whose entry is off-page: server strategy wins over the
+    //    local ext_close_ -> manual prefix rule.
+    const QVariantMap orphan_trip = byKey.value(QStringLiteral("pp-srv-4"));
+    QVERIFY(orphan_trip.value(QStringLiteral("orphan")).toBool());
+    QCOMPARE(orphan_trip.value(QStringLiteral("attribution_class")).toString(),
+             QStringLiteral("strategy"));
+    QCOMPARE(orphan_trip.value(QStringLiteral("attribution_key")).toString(),
+             QStringLiteral("xau_team:legacy"));
+    QCOMPARE(orphan_trip.value(QStringLiteral("manual")).toBool(), false);
+    QCOMPARE(orphan_trip.value(QStringLiteral("net_pnl")).toDouble(), 0.50);
+
+    // Daily P&L: strategyNet + manualNet == net to the cent.
+    const QVariantList days = controller.dailyPnl(orders);
+    QCOMPARE(days.size(), 1);
+    const QVariantMap day = days.at(0).toMap();
+    QCOMPARE(day.value(QStringLiteral("dateKey")).toString(),
+             QStringLiteral("2026-12-20"));
+    QCOMPARE(day.value(QStringLiteral("trades")).toInt(), 3);
+    QCOMPARE(day.value(QStringLiteral("open")).toInt(), 1);
+    QCOMPARE(day.value(QStringLiteral("wins")).toInt(), 2);
+    QCOMPARE(day.value(QStringLiteral("strategyTrades")).toInt(), 2);
+    QCOMPARE(day.value(QStringLiteral("manualTrades")).toInt(), 1);
+    const double strategyNet =
+        day.value(QStringLiteral("strategyNet")).toDouble();
+    const double manualNet = day.value(QStringLiteral("manualNet")).toDouble();
+    const double net = day.value(QStringLiteral("net")).toDouble();
+    QVERIFY(std::abs(strategyNet - 4.716) < 1e-9);
+    QVERIFY(std::abs(manualNet - (-0.36)) < 1e-9);
+    QVERIFY(std::abs(net - 4.356) < 1e-9);
+    QVERIFY(std::abs((strategyNet + manualNet) - net) < 1e-9);
+    QVERIFY(std::abs(day.value(QStringLiteral("fees")).toDouble() - 0.174) < 1e-9);
+    QVERIFY(std::abs(day.value(QStringLiteral("openFees")).toDouble() - 0.06)
+            < 1e-9);
+    QVERIFY(std::abs(day.value(QStringLiteral("ambiguousNet")).toDouble())
+            < 1e-9);
+    // Rounded cents: 472 + (-36) == 436.
+    QCOMPARE(qRound64(strategyNet * 100.0), 472LL);
+    QCOMPARE(qRound64(manualNet * 100.0), -36LL);
+    QCOMPARE(qRound64(net * 100.0), 436LL);
+
+    // attributionBreakdown matches the server's by-strategy / manual-origin
+    // roll-up and reconciles to the cent.
+    const QVariantMap breakdown = controller.attributionBreakdown(orders);
+    QCOMPARE(breakdown.value(QStringLiteral("trips")).toInt(), 4);
+    QCOMPARE(breakdown.value(QStringLiteral("closed")).toInt(), 3);
+    QCOMPARE(breakdown.value(QStringLiteral("open")).toInt(), 1);
+    QVERIFY(std::abs(breakdown.value(QStringLiteral("net")).toDouble() - 4.356)
+            < 1e-9);
+    QVERIFY(std::abs(
+                breakdown.value(QStringLiteral("strategyNet")).toDouble()
+                - 4.716)
+            < 1e-9);
+    QVERIFY(std::abs(
+                breakdown.value(QStringLiteral("manualNet")).toDouble()
+                - (-0.36))
+            < 1e-9);
+    const QVariantList byStrategy =
+        breakdown.value(QStringLiteral("byStrategy")).toList();
+    QCOMPARE(byStrategy.size(), 2);
+    double strategy_sum = 0.0;
+    for (const QVariant& item : byStrategy)
+    {
+        strategy_sum += item.toMap().value(QStringLiteral("net")).toDouble();
+    }
+    QVERIFY(std::abs(strategy_sum - 4.716) < 1e-9);
+    const QVariantList manualOrigins =
+        breakdown.value(QStringLiteral("manualOrigins")).toList();
+    QCOMPARE(manualOrigins.size(), 1);
+    QCOMPARE(manualOrigins.at(0).toMap().value(QStringLiteral("source")).toString(),
+             QStringLiteral("recorded"));
+    const QVariantMap cents = breakdown.value(QStringLiteral("cents")).toMap();
+    QCOMPARE(cents.value(QStringLiteral("net")).toLongLong(), 436LL);
+    QCOMPARE(cents.value(QStringLiteral("strategyNet")).toLongLong(), 472LL);
+    QCOMPARE(cents.value(QStringLiteral("manualNet")).toLongLong(), -36LL);
+    QCOMPARE(cents.value(QStringLiteral("residual")).toLongLong(), 0LL);
+
+    // Hand-built rows: attribution_class beats prefix inference in dailyPnl;
+    // ambiguousNet / openFees are surfaced per day.
+    const QVariantList custom = controller.dailyPnl(QVariantList{
+        QVariant(QVariantMap{
+            { QStringLiteral("dateKey"), QStringLiteral("2026-12-18") },
+            { QStringLiteral("status"), QStringLiteral("closed") },
+            { QStringLiteral("pnl"), 2.0 },
+            { QStringLiteral("fees"), 0.0 },
+            { QStringLiteral("attribution_class"), QStringLiteral("strategy") },
+            { QStringLiteral("strategy"), QStringLiteral("ext_close_999") } }),
+        QVariant(QVariantMap{
+            { QStringLiteral("dateKey"), QStringLiteral("2026-12-18") },
+            { QStringLiteral("status"), QStringLiteral("closed") },
+            { QStringLiteral("pnl"), -0.5 },
+            { QStringLiteral("fees"), 0.0 },
+            { QStringLiteral("attribution_class"), QStringLiteral("manual") },
+            { QStringLiteral("strategy"),
+              QStringLiteral("xau_team:m1:000001") } }),
+        QVariant(QVariantMap{
+            { QStringLiteral("dateKey"), QStringLiteral("2026-12-18") },
+            { QStringLiteral("status"), QStringLiteral("closed") },
+            { QStringLiteral("pnl"), -0.20 },
+            { QStringLiteral("fees"), 0.0 },
+            { QStringLiteral("manual"), false },
+            { QStringLiteral("attribution_ambiguous"), true } }),
+        QVariant(QVariantMap{
+            { QStringLiteral("dateKey"), QStringLiteral("2026-12-18") },
+            { QStringLiteral("status"), QStringLiteral("open") },
+            { QStringLiteral("fees"), 0.10 },
+            { QStringLiteral("manual"), true } }),
+    });
+    QCOMPARE(custom.size(), 1);
+    const QVariantMap customDay = custom.at(0).toMap();
+    QVERIFY(std::abs(customDay.value(QStringLiteral("strategyNet")).toDouble()
+                     - 1.80)
+            < 1e-9);
+    QVERIFY(std::abs(customDay.value(QStringLiteral("manualNet")).toDouble()
+                     - (-0.50))
+            < 1e-9);
+    QVERIFY(std::abs(customDay.value(QStringLiteral("net")).toDouble() - 1.30)
+            < 1e-9);
+    QVERIFY(std::abs(customDay.value(QStringLiteral("ambiguousNet")).toDouble()
+                     - (-0.20))
+            < 1e-9);
+    QVERIFY(std::abs(customDay.value(QStringLiteral("openFees")).toDouble()
+                     - 0.10)
+            < 1e-9);
 }
 
 void TestEngineController::autoConnectCanBeDisabled()

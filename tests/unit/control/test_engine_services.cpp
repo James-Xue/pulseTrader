@@ -21,6 +21,11 @@
 #include <gtest/gtest.h>
 #include <spdlog/sinks/base_sink.h>
 
+#ifdef PULSE_ENABLE_SQLITE
+#include <SQLiteCpp/Database.h>
+#include <SQLiteCpp/Statement.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -2707,6 +2712,12 @@ TEST_F(PaperEngineServicesTest, ClosePositionRecordsTheVenueFee)
     EXPECT_DOUBLE_EQ(3621.38, entry_row->avg_fill_price);
     EXPECT_NEAR(0.0, entry_row->pnl, 1e-12);
     EXPECT_NEAR(0.0, entry_row->fees, 1e-12);
+    // Requirement #27: the synced/manual position's synthetic entry and close
+    // both carry recorded manual provenance.
+    EXPECT_EQ("manual", entry_row->attribution_class);
+    EXPECT_EQ("manual", entry_row->attribution_key);
+    EXPECT_EQ("manual", exit_row->attribution_class);
+    EXPECT_EQ("manual", exit_row->attribution_key);
     EXPECT_TRUE(m_positionMgr->getAllPositions().empty());
 }
 
@@ -2944,6 +2955,10 @@ TEST_F(PaperEngineServicesTest, MirrorEntryRowRecordsTheSourceStrategy)
             seen = true;
             EXPECT_EQ("xau_team:xau_supertrend_1m:000002",
                       row.strategy_name);
+            // Requirement #27: the live opening origin is stamped as recorded
+            // provenance — keyed on the source strategy, not sim_mirror.
+            EXPECT_EQ("strategy", row.attribution_class);
+            EXPECT_EQ("xau_team:xau_supertrend_1m", row.attribution_key);
         }
     }
     EXPECT_TRUE(seen) << "entry row was not recorded";
@@ -3081,6 +3096,648 @@ TEST_F(PaperEngineServicesTest, TradeHistoryWindowKeepsRoundTripFeesAndLegs)
     ASSERT_EQ(2u, rows.size());
     EXPECT_EQ("ext_close_pp-trip-1", rows[0].at("order_id"));
     EXPECT_EQ("trip-entry-1", rows[1].at("order_id"));
+}
+
+TEST_F(PaperEngineServicesTest, TradeHistoryAttributionReconcilesToDb)
+{
+    // Requirement #27: every closed trip attributed once through the real
+    // writer paths (strategy mirror, strategy signal with empty client id,
+    // manual one-shot, duplicate-exit group) + an open trip + a cancelled
+    // row; strategy + manual == closed == DB net to the cent.
+    m_flow->setActiveMarket(MarketType::Cfd);
+
+    const auto close_position = [this](const std::string &position_id,
+                                       double mark)
+    {
+        m_price = mark;
+        const auto closed = m_services->closePosition(
+            nlohmann::json{ { "position_id", position_id } });
+        ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+    };
+
+    // Strategy round trip 1 (account mirror: source strategy in attribution).
+    auto first = placeThroughFlowResult(
+        Side::Buy, "sim_mirror:XAUUSD_Buy_1", 3621.38,
+        "xau_team:supertrend_1m:000002");
+    ASSERT_TRUE(ok(first)) << error(first).message;
+    {
+        const auto positions = m_positionMgr->getPositionsBySymbol("XAUUSD");
+        ASSERT_EQ(1u, positions.size());
+        close_position(positions[0].position_id, 3625.15);
+    }
+    // Strategy round trip 2 (short).
+    auto second = placeThroughFlowResult(
+        Side::Sell, "sim_mirror:XAUUSD_Sell_2", 3630.0,
+        "xau_team:bouncy_1m:000003");
+    ASSERT_TRUE(ok(second)) << error(second).message;
+    {
+        const auto positions = m_positionMgr->getPositionsBySymbol("XAUUSD");
+        ASSERT_EQ(1u, positions.size());
+        close_position(positions[0].position_id, 3628.0);
+    }
+    // Manual one-shot round trip (no client id, no attribution).
+    auto manual = placeThroughFlowResult(Side::Buy, "", 3640.0);
+    ASSERT_TRUE(ok(manual)) << error(manual).message;
+    {
+        const auto positions = m_positionMgr->getPositionsBySymbol("XAUUSD");
+        ASSERT_EQ(1u, positions.size());
+        close_position(positions[0].position_id, 3638.0);
+    }
+    // CFD signal fill: empty client_order_id, strategy attribution only. The
+    // legacy origin label says manual, but recorded provenance keeps strategy
+    // (recon-27 R2).
+    auto signal = placeThroughFlowResult(Side::Buy, "", 3660.0,
+                                         "xau_team:cfd_signal:000005");
+    ASSERT_TRUE(ok(signal)) << error(signal).message;
+    {
+        const auto positions = m_positionMgr->getPositionsBySymbol("XAUUSD");
+        ASSERT_EQ(1u, positions.size());
+        EXPECT_EQ("manual", positions[0].origin);
+        EXPECT_EQ("xau_team:cfd_signal:000005", positions[0].attribution);
+        close_position(positions[0].position_id, 3661.0);
+    }
+    // Open strategy trip left open (fees only, negative net).
+    auto open = placeThroughFlowResult(
+        Side::Buy, "xau_team:xau_open:000004", 3650.0,
+        "xau_team:xau_open:000004");
+    ASSERT_TRUE(ok(open)) << error(open).message;
+
+    // Duplicate-exit mirror group recorded through the shared recorder path.
+    auto record = [this](const std::string &order_id, const std::string &client,
+                         Side side, double qty, double price, double pnl,
+                         double fees, const std::string &pos_id,
+                         const std::string &cls, const std::string &key,
+                         Timestamp at)
+    {
+        execution::ExecutionReport r;
+        r.order_id = order_id;
+        r.client_order_id = client;
+        r.symbol = "XAUUSD";
+        r.side = side;
+        r.type = OrderType::Market;
+        r.requested_qty = qty;
+        r.filled_qty = qty;
+        r.avg_fill_price = price;
+        r.submit_mid_price = price;
+        r.fees = fees;
+        r.submit_time = at;
+        r.fill_time = at;
+        r.final_status = OrderStatus::Filled;
+        r.exchange_position_id = pos_id;
+        const auto res = m_recorder->recordTrade(
+            r, pnl, key.empty() ? client : key, MarketType::Cfd, 1000.0,
+            100.0, {}, cls, key);
+        ASSERT_TRUE(ok(res)) << (ok(res) ? "" : error(res).message);
+    };
+    const Timestamp dup_base =
+        Timestamp::clock::now() + std::chrono::seconds(5);
+    record("dup-entry", "sim_mirror:XAUUSD_Buy_9", Side::Buy, 0.01, 4000.0,
+           0.0, 0.054, "pp-dup", "strategy", "xau_team:supertrend_1m",
+           dup_base);
+    record("paper_exit_pp-dup_1", "xau_team:supertrend_1m:000002",
+           Side::Sell, 0.01, 4004.27, 4.27, 0.0, "pp-dup", "strategy",
+           "xau_team:supertrend_1m", dup_base + std::chrono::seconds(1));
+    // Duplicate exit carries a contradicting recorded manual stamp: the
+    // entry's recorded strategy provenance still decides the whole trip.
+    record("ext_close_pp-dup", "ext_close_pp-dup", Side::Sell, 0.01, 4000.0,
+           0.0, 0.0, "pp-dup", "manual", "manual",
+           dup_base + std::chrono::seconds(2));
+
+    // Cancelled row with non-zero pnl/fees: excluded from every sum.
+    {
+        execution::ExecutionReport cancel;
+        cancel.order_id = "cancel-attr-1";
+        cancel.client_order_id = "xau_team:cancelled:000017";
+        cancel.symbol = "XAUUSD";
+        cancel.side = Side::Buy;
+        cancel.type = OrderType::Market;
+        cancel.requested_qty = 0.01;
+        cancel.filled_qty = 0.01;
+        cancel.avg_fill_price = 4000.0;
+        cancel.fees = 1.0;
+        cancel.final_status = OrderStatus::Cancelled;
+        cancel.submit_time = dup_base + std::chrono::seconds(3);
+        cancel.fill_time = cancel.submit_time;
+        cancel.exchange_position_id = "pp-cancel-attr";
+        const auto res = m_recorder->recordTrade(
+            cancel, 5.0, "xau_team:cancelled:000017", MarketType::Cfd,
+            1000.0, 100.0, {}, "strategy", "xau_team:cancelled");
+        ASSERT_TRUE(ok(res)) << (ok(res) ? "" : error(res).message);
+    }
+
+    // Raw SQL DB side from a separate read-only connection.
+    int db_rows = 0;
+    int db_filled = 0;
+    double db_gross = 0.0;
+    double db_fees = 0.0;
+    {
+        SQLite::Database db(m_dbPath, SQLite::OPEN_READONLY);
+        SQLite::Statement stmt(db,
+            "SELECT COUNT(*), "
+            "COALESCE(SUM(CASE WHEN final_status='filled' THEN 1 ELSE 0 END),0),"
+            "COALESCE(SUM(CASE WHEN final_status='filled' THEN pnl ELSE 0 END),0),"
+            "COALESCE(SUM(CASE WHEN final_status='filled' THEN fees ELSE 0 END),0) "
+            "FROM trades");
+        ASSERT_TRUE(stmt.executeStep());
+        db_rows = stmt.getColumn(0).getInt();
+        db_filled = stmt.getColumn(1).getInt();
+        db_gross = stmt.getColumn(2).getDouble();
+        db_fees = stmt.getColumn(3).getDouble();
+    }
+    const double db_net = db_gross - db_fees;
+
+    const auto reply = m_services->tradeHistory(nlohmann::json::object());
+    ASSERT_TRUE(ok(reply)) << error(reply).message;
+    const auto &payload = value(reply);
+    const auto &summary = payload.at("summary");
+    const auto &attr = payload.at("attribution");
+    const auto &totals = attr.at("totals");
+    const auto &rec = attr.at("reconciliation");
+
+    // DB identity: attribution sums == raw DB rows == summary net.
+    EXPECT_EQ(db_rows, totals.at("rows").get<int>());
+    EXPECT_EQ(db_filled, totals.at("filled_rows").get<int>());
+    EXPECT_NEAR(db_gross, totals.at("gross").get<double>(), 1e-6);
+    EXPECT_NEAR(db_fees, totals.at("fees").get<double>(), 1e-6);
+    EXPECT_NEAR(db_net, totals.at("net").get<double>(), 1e-6);
+    EXPECT_NEAR(db_net, rec.at("db").at("net").get<double>(), 1e-6);
+    EXPECT_TRUE(rec.at("ok").get<bool>());
+    EXPECT_NEAR(0.0, rec.at("residual_usd").get<double>(), 1e-6);
+    EXPECT_NEAR(0.0, rec.at("db").at("net").get<double>()
+                          - rec.at("attributed").at("net").get<double>(), 1e-6);
+    EXPECT_NEAR(db_net, summary.at("net_pnl").get<double>(), 1e-6);
+    EXPECT_TRUE(summary.at("reconciliation_ok").get<bool>());
+    EXPECT_NEAR(0.0, summary.at("residual_usd").get<double>(), 1e-6);
+
+    // Partition: strategy + manual == closed; closed + open == total.
+    EXPECT_EQ(6, totals.at("trips").get<int>());
+    EXPECT_EQ(5, totals.at("closed_trips").get<int>());
+    EXPECT_EQ(1, totals.at("open_trips").get<int>());
+    EXPECT_EQ(4, summary.at("strategy_trips").get<int>());
+    EXPECT_EQ(1, summary.at("manual_trips").get<int>());
+    EXPECT_NEAR(summary.at("closed_net").get<double>(),
+                summary.at("strategy_net").get<double>()
+                    + summary.at("manual_net").get<double>(),
+                1e-9);
+    EXPECT_NEAR(summary.at("net_pnl").get<double>(),
+                summary.at("closed_net").get<double>()
+                    + summary.at("open_net").get<double>(),
+                1e-9);
+    // The duplicated mirror group contributes +4.216 to the strategy net.
+    EXPECT_GT(summary.at("strategy_net").get<double>(), 4.0);
+    EXPECT_LT(summary.at("manual_net").get<double>(), 0.0);
+
+    double class_net = 0.0;
+    for (const auto &bucket : attr.at("by_class"))
+    {
+        class_net += bucket.at("net").get<double>();
+    }
+    EXPECT_NEAR(summary.at("closed_net").get<double>(), class_net, 1e-9);
+    double strategy_net = 0.0;
+    for (const auto &bucket : attr.at("by_strategy"))
+    {
+        strategy_net += bucket.at("net").get<double>();
+    }
+    EXPECT_NEAR(summary.at("strategy_net").get<double>(), strategy_net, 1e-9);
+    double day_net = 0.0;
+    for (const auto &day : attr.at("by_day"))
+    {
+        EXPECT_NEAR(day.at("strategyNet").get<double>()
+                        + day.at("manualNet").get<double>(),
+                    day.at("net").get<double>(), 1e-9);
+        day_net += day.at("net").get<double>();
+    }
+    EXPECT_NEAR(summary.at("closed_net").get<double>(), day_net, 1e-9);
+
+    // Per-row fields: the duplicate group's entry and duplicate exit share
+    // the full-table trip class/key/status.
+    const auto &rows = payload.at("rows");
+    bool saw_dup_entry = false;
+    bool saw_dup_exit = false;
+    bool saw_cancelled = false;
+    for (const auto &row : rows)
+    {
+        EXPECT_TRUE(row.contains("attribution_class"));
+        EXPECT_TRUE(row.contains("attribution_key"));
+        EXPECT_TRUE(row.contains("trip_key"));
+        EXPECT_TRUE(row.contains("trip_status"));
+        const std::string order_id = row.at("order_id").get<std::string>();
+        if ("cancel-attr-1" == order_id)
+        {
+            saw_cancelled = true;
+            EXPECT_EQ("non_filled", row.at("trip_status").get<std::string>());
+            EXPECT_EQ(0, row.at("trip_legs").get<int>());
+        }
+        if ("dup-entry" == order_id || "ext_close_pp-dup" == order_id)
+        {
+            (("dup-entry" == order_id) ? saw_dup_entry : saw_dup_exit) = true;
+            EXPECT_EQ("strategy",
+                      row.at("attribution_class").get<std::string>());
+            EXPECT_EQ("xau_team:supertrend_1m",
+                      row.at("attribution_key").get<std::string>());
+            EXPECT_EQ("closed", row.at("trip_status").get<std::string>());
+            EXPECT_EQ(3, row.at("trip_legs").get<int>());
+            EXPECT_NEAR(4.216, row.at("trip_net").get<double>(), 1e-9);
+        }
+    }
+    EXPECT_TRUE(saw_dup_entry);
+    EXPECT_TRUE(saw_dup_exit);
+    EXPECT_TRUE(saw_cancelled);
+
+    // Recorded provenance on the real writer rows (manual one-shot, mirror
+    // source strategy, CFD signal with empty client id, open strategy).
+    const auto stored = m_recorder->getTrades("XAUUSD");
+    ASSERT_TRUE(ok(stored));
+    bool saw_manual_entry = false;
+    bool saw_mirror_entry = false;
+    bool saw_signal_entry = false;
+    bool saw_open_entry = false;
+    for (const auto &row : value(stored))
+    {
+        if ("filled" != row.final_status)
+        {
+            continue;
+        }
+        if ("manual" == row.attribution_class)
+        {
+            saw_manual_entry = true;
+            EXPECT_EQ("manual", row.attribution_key);
+        }
+        if ("xau_team:supertrend_1m" == row.attribution_key
+            && row.client_order_id.starts_with("sim_mirror:"))
+        {
+            saw_mirror_entry = true;
+            EXPECT_EQ("strategy", row.attribution_class);
+        }
+        if ("xau_team:cfd_signal" == row.attribution_key)
+        {
+            saw_signal_entry = true;
+            EXPECT_EQ("strategy", row.attribution_class);
+            if (row.order_id.starts_with("paper-cfd-"))
+            {
+                EXPECT_TRUE(
+                    row.strategy_name.starts_with("xau_team:cfd_signal"));
+            }
+        }
+        if ("xau_team:xau_open" == row.attribution_key)
+        {
+            saw_open_entry = true;
+            EXPECT_EQ("strategy", row.attribution_class);
+        }
+    }
+    EXPECT_TRUE(saw_manual_entry);
+    EXPECT_TRUE(saw_mirror_entry);
+    EXPECT_TRUE(saw_signal_entry);
+    EXPECT_TRUE(saw_open_entry);
+}
+
+TEST_F(PaperEngineServicesTest, TradeHistoryAttributionWindowOpenAndAmbiguous)
+{
+    // Window scope: a trip belongs to its close-else-entry day; an entry
+    // outside the window rides with its exit. Ambiguous legacy rows are
+    // surfaced, open trips counted separately, cancelled rows never summed.
+    const Timestamp base{ std::chrono::milliseconds(1797739200000LL) }; // 2026-12-20 12:00 CST
+    const auto ms = [](Timestamp t)
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   t.time_since_epoch())
+            .count();
+    };
+    const auto report_for = [](const std::string &order_id,
+                               const std::string &client, Side side, double qty,
+                               double price, double pnl, double fees,
+                               const std::string &pos_id, Timestamp at,
+                               OrderStatus status = OrderStatus::Filled)
+    {
+        execution::ExecutionReport r;
+        r.order_id = order_id;
+        r.client_order_id = client;
+        r.symbol = "XAUUSD";
+        r.side = side;
+        r.type = OrderType::Market;
+        r.requested_qty = qty;
+        r.filled_qty = qty;
+        r.avg_fill_price = price;
+        r.submit_mid_price = price;
+        r.fees = fees;
+        r.submit_time = at;
+        r.fill_time = at;
+        r.final_status = status;
+        r.exchange_position_id = pos_id;
+        return r;
+    };
+
+    // Strategy trip: entry one hour BEFORE the window, exit inside it.
+    {
+        auto entry = report_for("win-entry", "xau_team:alpha:000001",
+                                Side::Buy, 0.01, 4000.0, 0.0, 0.06,
+                                "pp-win-1", base - std::chrono::hours(1));
+        ASSERT_TRUE(ok(m_recorder->recordTrade(
+            entry, 0.0, "xau_team:alpha:000001", MarketType::Cfd, 1000.0,
+            100.0, {}, "strategy", "xau_team:alpha")));
+        auto exit = report_for("ext_close_pp-win-1", "ext_close_pp-win-1",
+                               Side::Sell, 0.01, 4002.0, 2.0, 0.0,
+                               "pp-win-1", base);
+        m_flow->recordExternalClose(exit, 2.0, MarketType::Cfd, 1000.0, 100.0,
+                                    /*price_estimated=*/false, "strategy",
+                                    "xau_team:alpha");
+    }
+    // Manual app pair entirely inside the window (inferred by the shared
+    // recordExternalClose path: ext_open_ entry + ext_close_ exit).
+    {
+        auto entry = report_for("ext_open_pp-win-2", "ext_close_pp-win-2",
+                                Side::Sell, 0.01, 4000.0, 0.0, 0.0,
+                                "pp-win-2", base);
+        m_flow->recordExternalClose(entry, 0.0, MarketType::Cfd, 1000.0,
+                                    100.0, false);
+        auto exit = report_for("ext_close_pp-win-2", "ext_close_pp-win-2",
+                               Side::Buy, 0.01, 4001.0, -1.0, 0.06,
+                               "pp-win-2", base + std::chrono::seconds(1));
+        m_flow->recordExternalClose(exit, -1.0, MarketType::Cfd, 1000.0,
+                                    100.0, false);
+    }
+    // Ambiguous legacy orphan close_ (empty v5 provenance, untagged).
+    {
+        auto orphan = report_for("close_pp-win-3", "close_pp-win-3",
+                                 Side::Sell, 0.01, 4000.0, -0.20, 0.0,
+                                 "pp-win-3", base + std::chrono::seconds(2));
+        ASSERT_TRUE(ok(m_recorder->recordTrade(
+            orphan, -0.20, "close_pp-win-3", MarketType::Cfd, 1000.0,
+            100.0)));
+    }
+    // Open strategy entry inside the window.
+    {
+        auto open = report_for("open-pp-win-4", "xau_team:xau_open:000004",
+                               Side::Buy, 0.01, 4000.0, 0.0, 0.06,
+                               "pp-win-4", base + std::chrono::seconds(3));
+        ASSERT_TRUE(ok(m_recorder->recordTrade(
+            open, 0.0, "xau_team:xau_open:000004", MarketType::Cfd, 1000.0,
+            100.0, {}, "strategy", "xau_team:xau_open")));
+    }
+    // Cancelled row inside the window.
+    {
+        auto cancel = report_for("cancel-win-5", "xau_team:cancelled:1",
+                                 Side::Buy, 0.01, 4000.0, 3.0, 0.50,
+                                 "pp-win-5", base + std::chrono::seconds(4),
+                                 OrderStatus::Cancelled);
+        ASSERT_TRUE(ok(m_recorder->recordTrade(
+            cancel, 3.0, "xau_team:cancelled:1", MarketType::Cfd, 1000.0,
+            100.0, {}, "strategy", "xau_team:cancelled")));
+    }
+
+    const auto window = m_services->tradeHistory(nlohmann::json{
+        { "from_ms", ms(base) - 1000 },
+        { "to_ms", ms(base) + 10000 },
+    });
+    ASSERT_TRUE(ok(window)) << error(window).message;
+    const auto &payload = value(window);
+    const auto &summary = payload.at("summary");
+    const auto &attr = payload.at("attribution");
+    const auto &totals = attr.at("totals");
+    const auto &rec = attr.at("reconciliation");
+
+    // Summary scope: fills whose own timestamp is in the window (incl. cancel).
+    EXPECT_EQ(6, summary.at("count").get<int>());
+    EXPECT_EQ(5, summary.at("filled").get<int>());
+    // Trip scope: the entry that opened before the window rides with its exit.
+    EXPECT_EQ(4, totals.at("trips").get<int>());
+    EXPECT_EQ(3, totals.at("closed_trips").get<int>());
+    EXPECT_EQ(1, totals.at("open_trips").get<int>());
+    EXPECT_EQ(6, totals.at("filled_rows").get<int>());
+    EXPECT_EQ(1, totals.at("non_filled_rows").get<int>());
+    EXPECT_EQ(7, totals.at("rows").get<int>());
+    // 1.94 (strategy) + (-1.06) (manual) + (-0.20) (ambiguous) + (-0.06) open
+    EXPECT_NEAR(0.80, totals.at("closed_gross").get<double>(), 1e-9);
+    EXPECT_NEAR(0.12, totals.at("closed_fees").get<double>(), 1e-9);
+    EXPECT_NEAR(0.68, totals.at("closed_net").get<double>(), 1e-9);
+    EXPECT_NEAR(-0.06, totals.at("open_net").get<double>(), 1e-9);
+    EXPECT_NEAR(0.62, totals.at("net").get<double>(), 1e-9);
+    EXPECT_NEAR(1.74, summary.at("strategy_net").get<double>(), 1e-9);
+    EXPECT_NEAR(-1.06, summary.at("manual_net").get<double>(), 1e-9);
+    EXPECT_NEAR(summary.at("closed_net").get<double>(),
+                summary.at("strategy_net").get<double>()
+                    + summary.at("manual_net").get<double>(),
+                1e-9);
+    EXPECT_EQ(1, summary.at("ambiguous_trips").get<int>());
+    EXPECT_NEAR(-0.20, summary.at("ambiguous_net").get<double>(), 1e-9);
+    EXPECT_TRUE(rec.at("ok").get<bool>());
+    EXPECT_NEAR(0.0, rec.at("residual_usd").get<double>(), 1e-9);
+    EXPECT_NEAR(totals.at("net").get<double>(),
+                rec.at("db").at("net").get<double>(), 1e-9);
+    ASSERT_EQ(1u, attr.at("by_day").size());
+    const auto &day = attr.at("by_day").at(0);
+    EXPECT_EQ("2026-12-20", day.at("dateKey").get<std::string>());
+    EXPECT_EQ(3, day.at("trips").get<int>());
+    EXPECT_EQ(1, day.at("open").get<int>());
+    EXPECT_NEAR(1.74, day.at("strategyNet").get<double>(), 1e-9);
+    EXPECT_NEAR(-1.06, day.at("manualNet").get<double>(), 1e-9);
+    EXPECT_NEAR(0.68, day.at("net").get<double>(), 1e-9);
+    EXPECT_NEAR(0.06, day.at("openFees").get<double>(), 1e-9);
+    EXPECT_NEAR(-0.20, day.at("ambiguousNet").get<double>(), 1e-9);
+
+    // Page rows: all six legs of the four window trips, including the entry
+    // that opened before the window (cancelled row is not part of a trip).
+    const auto &rows = payload.at("rows");
+    ASSERT_EQ(6u, rows.size());
+    bool saw_off_window_entry = false;
+    bool saw_ambiguous = false;
+    bool saw_manual_entry = false;
+    for (const auto &row : rows)
+    {
+        const std::string order_id = row.at("order_id").get<std::string>();
+        if ("win-entry" == order_id)
+        {
+            saw_off_window_entry = true;
+            EXPECT_EQ("strategy",
+                      row.at("attribution_class").get<std::string>());
+            EXPECT_EQ("xau_team:alpha",
+                      row.at("attribution_key").get<std::string>());
+            EXPECT_EQ("closed", row.at("trip_status").get<std::string>());
+            EXPECT_EQ("pp-win-1", row.at("trip_key").get<std::string>());
+            EXPECT_NEAR(1.94, row.at("trip_net").get<double>(), 1e-9);
+        }
+        if ("close_pp-win-3" == order_id)
+        {
+            saw_ambiguous = true;
+            EXPECT_TRUE(row.at("attribution_ambiguous").get<bool>());
+            EXPECT_EQ("strategy",
+                      row.at("attribution_class").get<std::string>());
+            EXPECT_EQ("unattributed",
+                      row.at("attribution_key").get<std::string>());
+        }
+        if ("ext_open_pp-win-2" == order_id)
+        {
+            saw_manual_entry = true;
+            EXPECT_EQ("manual",
+                      row.at("attribution_class").get<std::string>());
+            EXPECT_EQ("manual",
+                      row.at("attribution_key").get<std::string>());
+        }
+    }
+    EXPECT_TRUE(saw_off_window_entry);
+    EXPECT_TRUE(saw_ambiguous);
+    EXPECT_TRUE(saw_manual_entry);
+
+    // The shared record path stamped the manual pair at write time; the
+    // ambiguous legacy row kept its empty provenance.
+    const auto stored = m_recorder->getTrades("XAUUSD");
+    ASSERT_TRUE(ok(stored));
+    bool checked_manual_entry = false;
+    bool checked_legacy = false;
+    for (const auto &row : value(stored))
+    {
+        if ("ext_open_pp-win-2" == row.order_id)
+        {
+            checked_manual_entry = true;
+            EXPECT_EQ("manual", row.attribution_class);
+            EXPECT_EQ("manual", row.attribution_key);
+        }
+        if ("ext_close_pp-win-2" == row.order_id)
+        {
+            EXPECT_EQ("manual", row.attribution_class);
+            EXPECT_EQ("manual", row.attribution_key);
+        }
+        if ("close_pp-win-3" == row.order_id)
+        {
+            checked_legacy = true;
+            EXPECT_EQ("", row.attribution_class);
+            EXPECT_EQ("", row.attribution_key);
+        }
+    }
+    EXPECT_TRUE(checked_manual_entry);
+    EXPECT_TRUE(checked_legacy);
+}
+
+TEST_F(PaperEngineServicesTest, TradeHistoryAttributionPageLimitKeepsFullScope)
+{
+    // A small page must not change the attribution/reconciliation scope:
+    // summary + attribution always cover the full effective window, and the
+    // market_type filter narrows both sides consistently.
+    const Timestamp base{ std::chrono::milliseconds(1797739200000LL) }; // 2026-12-20 12:00 CST
+    const auto record = [this, base](
+                            const std::string &order_id,
+                            const std::string &client, Side side, double qty,
+                            double price, double pnl, double fees,
+                            const std::string &pos_id, const std::string &cls,
+                            const std::string &key, int seconds,
+                            MarketType market = MarketType::Cfd)
+    {
+        execution::ExecutionReport r;
+        r.order_id = order_id;
+        r.client_order_id = client;
+        r.symbol = "XAUUSD";
+        r.side = side;
+        r.type = OrderType::Market;
+        r.requested_qty = qty;
+        r.filled_qty = qty;
+        r.avg_fill_price = price;
+        r.submit_mid_price = price;
+        r.fees = fees;
+        r.fill_time = base + std::chrono::seconds(seconds);
+        r.submit_time = r.fill_time;
+        r.final_status = OrderStatus::Filled;
+        r.exchange_position_id = pos_id;
+        const auto res = m_recorder->recordTrade(
+            r, pnl, key.empty() ? order_id : key, market,
+            MarketType::Cfd == market ? 1000.0 : 200.0,
+            MarketType::Cfd == market ? 100.0 : 1.0, {}, cls, key);
+        ASSERT_TRUE(ok(res)) << (ok(res) ? "" : error(res).message);
+    };
+
+    // A: strategy +0.94, B: manual -0.56, C: strategy +0.19, D: open -0.06,
+    // E: strategy futures +0.48.
+    record("page-a-e", "xau_team:alpha:1", Side::Buy, 0.01, 4000.0, 0.0,
+           0.06, "pp-a", "strategy", "xau_team:alpha", 0);
+    record("paper_exit_pp-a_1", "xau_team:alpha:1", Side::Sell, 0.01, 4001.0,
+           1.0, 0.0, "pp-a", "strategy", "xau_team:alpha", 1);
+    record("ext_open_pp-b", "ext_close_pp-b", Side::Sell, 0.01, 4000.0, 0.0,
+           0.0, "pp-b", "manual", "manual", 2);
+    record("ext_close_pp-b", "ext_close_pp-b", Side::Buy, 0.01, 4001.0, -0.5,
+           0.06, "pp-b", "manual", "manual", 3);
+    record("page-c-e", "xau_team:beta:1", Side::Buy, 0.01, 4000.0, 0.0, 0.06,
+           "pp-c", "strategy", "xau_team:beta", 4);
+    record("paper_exit_pp-c_1", "xau_team:beta:1", Side::Sell, 0.01, 4000.25,
+           0.25, 0.0, "pp-c", "strategy", "xau_team:beta", 5);
+    record("page-d-e", "xau_team:alpha:2", Side::Buy, 0.01, 4000.0, 0.0, 0.06,
+           "pp-d", "strategy", "xau_team:alpha", 6);
+    record("page-e-e", "xau_team:eps:1", Side::Buy, 0.01, 4000.0, 0.0, 0.02,
+           "pp-e", "strategy", "xau_team:eps", 7, MarketType::Futures);
+    record("paper_exit_pp-e_1", "xau_team:eps:1", Side::Sell, 0.01, 4000.5,
+           0.50, 0.0, "pp-e", "strategy", "xau_team:eps", 8,
+           MarketType::Futures);
+
+    const auto paged = m_services->tradeHistory(nlohmann::json{ { "limit", 1 } });
+    ASSERT_TRUE(ok(paged)) << error(paged).message;
+    const auto &payload = value(paged);
+    const auto &summary = payload.at("summary");
+    const auto &attr = payload.at("attribution");
+    const auto &totals = attr.at("totals");
+    const auto &rec = attr.at("reconciliation");
+    // Page is one row (the newest fill), yet the scope is the full table.
+    ASSERT_EQ(1u, payload.at("rows").size());
+    EXPECT_EQ("paper_exit_pp-e_1",
+              payload.at("rows")[0].at("order_id").get<std::string>());
+    EXPECT_EQ("strategy",
+              payload.at("rows")[0].at("attribution_class").get<std::string>());
+    EXPECT_EQ(2, payload.at("rows")[0].at("trip_legs").get<int>());
+    EXPECT_NEAR(0.48, payload.at("rows")[0].at("trip_net").get<double>(), 1e-9);
+    EXPECT_EQ(5, totals.at("trips").get<int>());
+    EXPECT_EQ(4, totals.at("closed_trips").get<int>());
+    EXPECT_EQ(1, totals.at("open_trips").get<int>());
+    EXPECT_EQ(9, totals.at("filled_rows").get<int>());
+    EXPECT_NEAR(1.25, totals.at("gross").get<double>(), 1e-9);
+    EXPECT_NEAR(0.26, totals.at("fees").get<double>(), 1e-9);
+    EXPECT_NEAR(0.99, totals.at("net").get<double>(), 1e-9);
+    EXPECT_NEAR(1.05, totals.at("closed_net").get<double>(), 1e-9);
+    EXPECT_NEAR(-0.06, totals.at("open_net").get<double>(), 1e-9);
+    EXPECT_TRUE(rec.at("ok").get<bool>());
+    EXPECT_NEAR(0.0, rec.at("residual_usd").get<double>(), 1e-9);
+    EXPECT_NEAR(1.61, summary.at("strategy_net").get<double>(), 1e-9);
+    EXPECT_NEAR(-0.56, summary.at("manual_net").get<double>(), 1e-9);
+    ASSERT_EQ(3u, attr.at("by_strategy").size());
+
+    // Independent SQL DB side for the full scope.
+    {
+        SQLite::Database db(m_dbPath, SQLite::OPEN_READONLY);
+        SQLite::Statement stmt(db,
+            "SELECT COUNT(*), "
+            "COALESCE(SUM(CASE WHEN final_status='filled' THEN pnl ELSE 0 END),0),"
+            "COALESCE(SUM(CASE WHEN final_status='filled' THEN fees ELSE 0 END),0) "
+            "FROM trades");
+        ASSERT_TRUE(stmt.executeStep());
+        EXPECT_EQ(9, stmt.getColumn(0).getInt());
+        EXPECT_NEAR(1.25, stmt.getColumn(1).getDouble(), 1e-9);
+        EXPECT_NEAR(0.26, stmt.getColumn(2).getDouble(), 1e-9);
+    }
+
+    // A bigger page returns the same full-scope attribution + summary.
+    const auto full =
+        m_services->tradeHistory(nlohmann::json{ { "limit", 100 } });
+    ASSERT_TRUE(ok(full)) << error(full).message;
+    EXPECT_EQ(attr, value(full).at("attribution"));
+    EXPECT_EQ(summary, value(full).at("summary"));
+
+    // market_type filter narrows both the attributed and DB sides (drops the
+    // futures trip E: one closed trip, 2 rows, +0.48).
+    const auto cfd = m_services->tradeHistory(nlohmann::json{
+        { "limit", 1 }, { "market_type", "cfd" },
+    });
+    ASSERT_TRUE(ok(cfd)) << error(cfd).message;
+    const auto &cfd_attr = value(cfd).at("attribution");
+    const auto &cfd_totals = cfd_attr.at("totals");
+    EXPECT_EQ("cfd", cfd_attr.at("scope").at("market_type").get<std::string>());
+    EXPECT_EQ(4, cfd_totals.at("trips").get<int>());
+    EXPECT_EQ(3, cfd_totals.at("closed_trips").get<int>());
+    EXPECT_EQ(7, cfd_totals.at("filled_rows").get<int>());
+    EXPECT_NEAR(0.75, cfd_totals.at("gross").get<double>(), 1e-9);
+    EXPECT_NEAR(0.24, cfd_totals.at("fees").get<double>(), 1e-9);
+    EXPECT_NEAR(0.51, cfd_totals.at("net").get<double>(), 1e-9);
+    EXPECT_EQ(2u, cfd_attr.at("by_strategy").size());
+    EXPECT_NEAR(1.13, value(cfd).at("summary").at("strategy_net").get<double>(),
+                1e-9);
+    EXPECT_TRUE(cfd_attr.at("reconciliation").at("ok").get<bool>());
+    EXPECT_NEAR(0.0, cfd_attr.at("reconciliation").at("residual_usd").get<double>(),
+                1e-9);
 }
 
 TEST_F(PaperEngineServicesTest, PaperCapitalAppliesAndMirrorsToTheJournal)

@@ -55,6 +55,10 @@ class TradeRecorder
     ///
     /// market_type / leverage / quanto_multiplier identify the trading market
     /// (defaults = spot semantics). leverage <= 0 is normalized to 1.0.
+    ///
+    /// attribution_class / attribution_key carry the recorded provenance
+    /// (schema v5, requirement #27): "strategy" | "manual" and the canonical
+    /// key stamped from the live opening origin. Empty = legacy/inferred.
     [[nodiscard]] Result<bool> recordTrade(
         const execution::ExecutionReport &report,
         double pnl,
@@ -62,7 +66,9 @@ class TradeRecorder
         MarketType market_type = MarketType::Spot,
         double leverage = 1.0,
         double quanto_multiplier = 1.0,
-        const std::string &position_id = std::string{});
+        const std::string &position_id = std::string{},
+        const std::string &attribution_class = std::string{},
+        const std::string &attribution_key = std::string{});
 
     /// Backfill the venue position id on the open row for `client_order_id`.
     ///
@@ -133,8 +139,8 @@ class TradeRecorder
 
     /// Versioned schema migration (v0 → v1: market_type/leverage/quanto;
     /// v1 → v2: exchange_position_id/epoch; v2 → v3: mfe_usd/mae_usd;
-    /// v3 → v4: engine-local position_id). Idempotent — safe on fresh and
-    /// already-migrated databases.
+    /// v3 → v4: engine-local position_id; v4 → v5: attribution_class/key).
+    /// Idempotent — safe on fresh and already-migrated databases.
     [[nodiscard]] Result<bool> migrateSchema();
 
     mutable std::mutex m_mutex;

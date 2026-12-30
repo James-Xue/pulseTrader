@@ -68,6 +68,13 @@ class EngineController : public QObject
                NOTIFY tradeHistoryChanged)
     /// Aggregate over every matched row: count/filled/wins/win_rate/net_pnl/fees.
     Q_PROPERTY(QVariantMap tradeHistorySummary READ tradeHistorySummary NOTIFY tradeHistoryChanged)
+    /// Top-level `attribution` block from the last get_trade_history reply:
+    /// full-scope (independent of the page limit/filters) per-account
+    /// strategy-vs-manual attribution, by-class/by-strategy/by-day roll-ups
+    /// and the reconciliation of attributed sums against the raw DB rows to
+    /// the cent. Empty until the first history reply (or an older engine).
+    Q_PROPERTY(QVariantMap accountAttribution READ accountAttribution
+               NOTIFY tradeHistoryChanged)
     /// Beijing (UTC+8) calendar day ("yyyy-MM-dd") the history is filtered to;
     /// empty = all. The accounting day rolls at 00:00 CST.
     Q_PROPERTY(QString historyDate READ historyDate NOTIFY historyDateChanged)
@@ -340,6 +347,7 @@ public:
     /// Pair the raw fills into round-trip orders (see the property comment).
     [[nodiscard]] QVariantList mergedTradeHistory() const;
     [[nodiscard]] QVariantMap tradeHistorySummary() const { return m_tradeHistorySummary; }
+    [[nodiscard]] QVariantMap accountAttribution() const { return m_accountAttribution; }
     [[nodiscard]] QString historyDate() const { return m_historyDate; }
     [[nodiscard]] QStringList historyDates() const { return m_historyDates; }
     [[nodiscard]] double historyFromMs() const
@@ -398,6 +406,15 @@ public:
     /// always sum to `net`; `strategyTrades` / `manualTrades` hold the same
     /// split in closed-trip counts.
     Q_INVOKABLE QVariantList dailyPnl(const QVariantList& orders) const;
+
+    /// Per-strategy / per-manual-origin attribution roll-up over the passed
+    /// merged rows (the page the caller is showing). Returns trips/closed/open
+    /// counts, closed gross/fees/net split into strategyNet + manualNet
+    /// (always their sum), byStrategy [{key, family, class, trips, gross,
+    /// fees, net, ambiguous}], manualOrigins [{source, trips, gross, fees,
+    /// net}], ambiguous {trips, net}, and integer cents {net, strategyNet,
+    /// manualNet, residual} proving the split reconciles to the cent.
+    Q_INVOKABLE QVariantMap attributionBreakdown(const QVariantList& orders) const;
 
     /// Human-readable attribution for one open position, or "—" when unknown.
     ///
@@ -727,6 +744,9 @@ private:
     qint64 m_historyAppliedFromMs = 0;
     qint64 m_historyAppliedToMs = 0;
     QVariantMap m_tradeHistorySummary;
+    /// Top-level `attribution` block of the last get_trade_history reply
+    /// (full effective scope, independent of the page limit/filters).
+    QVariantMap m_accountAttribution;
     /// Raw `get_positions` rows, kept for the team aggregation (the model
     /// exposes roles but is awkward to iterate from C++).
     QVariantList m_positionsRaw;

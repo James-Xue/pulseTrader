@@ -103,7 +103,9 @@ target_link_libraries(test_control_engine_services
 )
 if(PULSE_ENABLE_SQLITE)
     target_compile_definitions(test_control_engine_services PRIVATE PULSE_ENABLE_SQLITE=1)
-    target_link_libraries(test_control_engine_services PRIVATE pulse::trade_recorder)
+    # SQLiteCpp is linked so the attribution reconciliation test can read the
+    # DB side with raw SQL, independently of the C++ trip grouper (#27).
+    target_link_libraries(test_control_engine_services PRIVATE pulse::trade_recorder SQLiteCpp)
     # P2's E1 replay reads the frozen reconciliation legs.
     target_compile_definitions(test_control_engine_services
         PRIVATE

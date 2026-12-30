@@ -20,7 +20,10 @@
 #include "risk/DrawdownGuard.hpp"
 #include "risk/GoldTrader.hpp"
 
+#include "trade_recorder/AttributionRules.hpp"
+
 #ifdef PULSE_ENABLE_SQLITE
+#include "trade_recorder/TradeAttribution.hpp"
 #include "trade_recorder/TradeRecorder.hpp"
 #endif
 
@@ -483,6 +486,38 @@ class ScopeExit
     std::function<void()> m_fn;
 };
 
+/// Recorded attribution (class, key) for a position's owner (recon-27 §2.4).
+/// A usable attribution / strategy_id names the owning strategy; otherwise the
+/// recorded origin decides (manual/hedge -> manual, strategy/external ->
+/// strategy without inventing a key). An empty pair means "infer from the
+/// report/tags" (callers that know a source tag may still supply one).
+std::pair<std::string, std::string>
+stampForPositionOwner(const risk::Position &pos)
+{
+    namespace attr = trade_recorder::attribution;
+    const std::string &owner =
+        pos.attribution.empty() ? pos.strategy_id : pos.attribution;
+    std::string key;
+    if (attr::strategyStampFromTag(owner, key))
+    {
+        return { "strategy", key };
+    }
+    const std::string mapped = attr::classForOrigin(pos.origin);
+    if ("manual" == mapped)
+    {
+        return { "manual", "manual" };
+    }
+    if ("strategy" == mapped)
+    {
+        return { "strategy", "unattributed" };
+    }
+    if (attr::isManualTrace(owner))
+    {
+        return { "manual", "manual" };
+    }
+    return {};
+}
+
 } // anonymous namespace
 
 bool EngineServices::isPositionCloseInFlight(
@@ -627,9 +662,12 @@ bool EngineServices::recordManualEntryLeg(const risk::Position &pos,
     entry.fill_time           = open_time;
     entry.final_status        = OrderStatus::Filled;
     entry.exchange_position_id = ref;
+    // Recorded provenance (schema v5): a synthetic ext_open_* leg is by
+    // definition an operator/manual opening origin.
     const auto recorded = m_tradeRecorder->recordTrade(
         entry, 0.0, exit_order_id, MarketType::Cfd, leverage,
-        quanto_multiplier, /*position_id=*/std::string{});
+        quanto_multiplier, /*position_id=*/std::string{},
+        /*attribution_class=*/"manual", /*attribution_key=*/"manual");
     if (!ok(recorded))
     {
         PULSE_LOG_WARN("app", "manual entry leg {} not recorded: {}",
@@ -1588,6 +1626,7 @@ Result<nlohmann::json> EngineServices::tradeHistory(
     }
 
     const std::string symbol = params.value("symbol", std::string{});
+    const std::string market_type = params.value("market_type", std::string{});
     int limit = params.value("limit", 200);
     limit = std::max(1, std::min(limit, 1000));
 
@@ -1615,181 +1654,69 @@ Result<nlohmann::json> EngineServices::tradeHistory(
     {
         return error(trades);
     }
-    const auto &all = value(trades);
-
-    const auto in_window = [&](std::int64_t ts)
+    // Optional market_type filter (in-memory; no schema/SQL change) plus a
+    // copy the attribution module can own (per-account DBs are small).
+    std::vector<trade_recorder::TradeRecord> scoped;
     {
-        return (0 >= from_ns || ts >= from_ns)
-               && (0 >= to_ns || ts <= to_ns);
-    };
+        const auto &all = value(trades);
+        scoped.reserve(all.size());
+        for (const auto &row : all)
+        {
+            if (!market_type.empty() && "all" != market_type
+                && row.market_type != market_type)
+            {
+                continue;
+            }
+            scoped.push_back(row);
+        }
+    }
+
+    trade_recorder::AttributionScope scope;
+    scope.symbol = symbol;
+    scope.market_type = market_type;
+    scope.from_ns = from_ns;
+    scope.to_ns = to_ns;
+
+    // Canonical trade/account-level attribution (requirement #27): fold every
+    // filled row into exactly one round trip, classify it once using recorded
+    // provenance -> opening origin -> orphan rules -> default-with-ambiguous,
+    // and reconcile the attributed sums against the raw rows. `trips` and
+    // `attr` cover the full effective scope; `limit` truncates only the page.
+    const std::vector<trade_recorder::AttributionTrip> trips =
+        trade_recorder::buildTrips(scoped);
+    const trade_recorder::AttributionSummary attr =
+        trade_recorder::summarize(trips, scoped, scope);
 
     // Fills whose own timestamp falls in the window, newest-first as
     // getTrades() returns them; these are the rows the page counts.
     std::vector<const trade_recorder::TradeRecord *> window_rows;
-    window_rows.reserve(all.size());
-    for (const auto &trade : all)
+    window_rows.reserve(scoped.size());
+    for (const auto &trade : scoped)
     {
-        if (in_window(trade.timestamp_ns))
+        if (scope.inWindow(trade.timestamp_ns))
         {
             window_rows.push_back(&trade);
         }
     }
 
-    // 1. Fold every fill into a round trip, mirroring the client's
-    //    mergedTradeHistory():
-    //      - group key: exchange_position_id, else position_id, else order_id;
-    //      - a close prefix marks an exit; legacy paper-futures exits are the
-    //        opposite side inside the same group; a lone untagged leg with a
-    //        realised pnl is an orphan close;
-    //      - the trip's time is its last exit, else its entry, so the whole
-    //        trip belongs to the day it closed — the rule the client's
-    //        dailyPnl buckets use.
-    struct Trip
-    {
-        std::int64_t when_ns{ 0 };
-        double pnl{ 0.0 };
-        double fees{ 0.0 };
-        double entry_qty{ 0.0 };
-        double exit_qty{ 0.0 };
-        bool has_exit{ false };
-        std::vector<const trade_recorder::TradeRecord *> legs;
-    };
-    const auto is_close_prefix = [](const std::string &order_id)
-    {
-        return order_id.starts_with("paper_exit_")
-               || order_id.starts_with("close_")
-               || order_id.starts_with("ext_close_");
-    };
-    std::vector<Trip> trips;
-    {
-        std::vector<std::vector<const trade_recorder::TradeRecord *>> groups;
-        std::map<std::string, std::size_t> group_index;
-        for (const auto &trade : all)
-        {
-            const std::string key =
-                !trade.exchange_position_id.empty()
-                    ? trade.exchange_position_id
-                    : (!trade.position_id.empty() ? trade.position_id
-                                                  : trade.order_id);
-            const auto found = group_index.find(key);
-            if (found == group_index.end())
-            {
-                group_index.emplace(key, groups.size());
-                groups.emplace_back();
-            }
-            groups[group_index[key]].push_back(&trade);
-        }
-        for (auto &legs : groups)
-        {
-            std::sort(legs.begin(), legs.end(),
-                      [](const auto *a, const auto *b)
-                      { return a->timestamp_ns < b->timestamp_ns; });
-            std::vector<bool> is_exit(legs.size(), false);
-            std::string entry_side;
-            for (std::size_t i = 0; i < legs.size(); ++i)
-            {
-                if (is_close_prefix(legs[i]->order_id))
-                {
-                    is_exit[i] = true;
-                }
-                else if (entry_side.empty())
-                {
-                    entry_side = legs[i]->side;
-                }
-            }
-            if (!entry_side.empty())
-            {
-                for (std::size_t i = 0; i < legs.size(); ++i)
-                {
-                    if (!is_exit[i] && legs[i]->side != entry_side)
-                    {
-                        is_exit[i] = true;
-                    }
-                }
-            }
-            if (1 == legs.size() && !is_exit[0] && 0.0 != legs[0]->pnl)
-            {
-                is_exit[0] = true;
-            }
-
-            Trip trip;
-            trip.legs = legs;
-            std::int64_t entry_ns = legs.front()->timestamp_ns;
-            for (std::size_t i = 0; i < legs.size(); ++i)
-            {
-                const auto &leg = *legs[i];
-                trip.fees += leg.fees;
-                if (is_exit[i])
-                {
-                    trip.has_exit = true;
-                    trip.pnl += leg.pnl;
-                    trip.exit_qty += leg.filled_qty;
-                    trip.when_ns = leg.timestamp_ns;
-                }
-                else
-                {
-                    trip.entry_qty += leg.filled_qty;
-                    entry_ns = leg.timestamp_ns;
-                }
-            }
-            if (!trip.has_exit)
-            {
-                trip.when_ns = entry_ns;
-            }
-            trips.push_back(std::move(trip));
-        }
-    }
-
-    // 2. Summary over the round trips whose close-else-entry time falls in
-    //    the window, so the headline figures do not change with the page size
-    //    and never separate an exit from its entry fee.
-    //
-    //    gross_pnl is the realised price PnL; fees sums every leg of the
-    //    trips in the window (an open trip's entry commission is already
-    //    paid); net_pnl = gross - fees; wins/win_rate count closed trips with
-    //    a positive net, matching the client's round-trip win rate. (Before
-    //    2026-12-16 the win rate divided by every fill, so the entry legs —
-    //    which can never win — halved it against the page's round-trip rate.)
-    double gross = 0.0;
-    double fees = 0.0;
-    int filled = 0;
-    int closed_trips = 0;
-    int wins = 0;
-    for (const auto *row : window_rows)
-    {
-        if ("filled" == row->final_status)
-        {
-            ++filled;
-        }
-    }
-    std::vector<const Trip *> window_trips;
+    // Trips whose close-else-entry time falls in the window, so the headline
+    // figures do not change with the page size and never separate an exit
+    // from its entry fee.
+    std::vector<const trade_recorder::AttributionTrip *> window_trips;
+    window_trips.reserve(trips.size());
     for (const auto &trip : trips)
     {
-        if (!in_window(trip.when_ns))
+        if (scope.inWindow(trip.when_ns))
         {
-            continue;
-        }
-        window_trips.push_back(&trip);
-        gross += trip.pnl;
-        fees += trip.fees;
-        const bool closed =
-            trip.has_exit && trip.exit_qty + 1e-9 >= trip.entry_qty;
-        if (closed)
-        {
-            ++closed_trips;
-            if (trip.pnl - trip.fees > 0.0)
-            {
-                ++wins;
-            }
+            window_trips.push_back(&trip);
         }
     }
-    const double net = gross - fees;
 
-    // 3. Page rows. An unbounded request keeps the newest `limit` fills. A
-    //    bounded window returns the complete legs of its trips — including an
-    //    entry that opened before the window — so the client can pair them
-    //    and show the true net instead of an orphan close; trips are never
-    //    split at the page boundary.
+    // Page rows. An unbounded request keeps the newest `limit` fills. A
+    // bounded window returns the complete legs of its trips — including an
+    // entry that opened before the window — so the client can pair them and
+    // show the true net instead of an orphan close; trips are never split at
+    // the page boundary.
     std::vector<const trade_recorder::TradeRecord *> page_rows;
     if (0 >= from_ns && 0 >= to_ns)
     {
@@ -1805,9 +1732,10 @@ Result<nlohmann::json> EngineServices::tradeHistory(
     else
     {
         std::sort(window_trips.begin(), window_trips.end(),
-                  [](const Trip *a, const Trip *b)
+                  [](const trade_recorder::AttributionTrip *a,
+                     const trade_recorder::AttributionTrip *b)
                   { return a->when_ns > b->when_ns; });
-        for (const Trip *trip : window_trips)
+        for (const auto *trip : window_trips)
         {
             if (!page_rows.empty()
                 && page_rows.size() + trip->legs.size()
@@ -1823,6 +1751,20 @@ Result<nlohmann::json> EngineServices::tradeHistory(
                   { return a->timestamp_ns > b->timestamp_ns; });
     }
 
+    // Row -> trip lookup so every leg carries its round trip's full-table
+    // attribution (a page split can no longer misclassify a trip).
+    std::unordered_map<const trade_recorder::TradeRecord *,
+                       const trade_recorder::AttributionTrip *>
+        trip_of;
+    trip_of.reserve(scoped.size());
+    for (const auto &trip : trips)
+    {
+        for (const auto *leg : trip.legs)
+        {
+            trip_of.emplace(leg, &trip);
+        }
+    }
+
     nlohmann::json rows = nlohmann::json::array();
     // page_rows is newest-first (getTrades order for unbounded pages, sorted
     // descending for a bounded window). Iterating from rbegin() here returned
@@ -1830,7 +1772,10 @@ Result<nlohmann::json> EngineServices::tradeHistory(
     for (const auto *row : page_rows)
     {
         const auto &it = *row;
-        rows.push_back(nlohmann::json{
+        const auto found = trip_of.find(row);
+        const trade_recorder::AttributionTrip *trip =
+            found == trip_of.end() ? nullptr : found->second;
+        nlohmann::json entry{
             { "order_id", it.order_id },
             { "client_order_id", it.client_order_id },
             { "time_ms", it.timestamp_ns / 1'000'000LL },
@@ -1860,9 +1805,73 @@ Result<nlohmann::json> EngineServices::tradeHistory(
                                     : nlohmann::json(nullptr) },
             { "mae_usd", it.mae_usd ? nlohmann::json(*it.mae_usd)
                                     : nlohmann::json(nullptr) },
-        });
+        };
+        if (nullptr != trip)
+        {
+            // Requirement #27: full-table trip attribution repeated on every
+            // leg of the trip.
+            entry["attribution_class"] = trip->attribution_class;
+            entry["attribution_key"] = trip->attribution_key;
+            entry["attribution_family"] = trip->attribution_family;
+            entry["attribution_source"] = trip->attribution_source;
+            entry["attribution_ambiguous"] = trip->ambiguous;
+            entry["trip_key"] = trip->key;
+            entry["trip_status"] = trip->closed ? "closed" : "open";
+            entry["trip_gross"] = trip->gross;
+            entry["trip_fees"] = trip->fees;
+            entry["trip_net"] = trip->net;
+            entry["trip_legs"] = static_cast<std::int64_t>(trip->legs.size());
+            entry["trip_orphan"] = trip->orphan;
+            entry["trip_unpaired"] = trip->unpaired;
+        }
+        else
+        {
+            // Non-filled (cancelled) row: counted in reconciliation only.
+            entry["attribution_class"] = "";
+            entry["attribution_key"] = "";
+            entry["attribution_family"] = "";
+            entry["attribution_source"] = "";
+            entry["attribution_ambiguous"] = false;
+            entry["trip_key"] = "row:" + it.order_id;
+            entry["trip_status"] = "non_filled";
+            entry["trip_gross"] = it.pnl;
+            entry["trip_fees"] = it.fees;
+            entry["trip_net"] = it.pnl - it.fees;
+            entry["trip_legs"] = 0;
+            entry["trip_orphan"] = false;
+            entry["trip_unpaired"] =
+                it.exchange_position_id.empty() && it.position_id.empty();
+        }
+        rows.push_back(std::move(entry));
     }
 
+    int filled = 0;
+    for (const auto *row : window_rows)
+    {
+        if ("filled" == row->final_status)
+        {
+            ++filled;
+        }
+    }
+    const trade_recorder::AttributionClassBucket *strategy_bucket = nullptr;
+    const trade_recorder::AttributionClassBucket *manual_bucket = nullptr;
+    for (const auto &bucket : attr.by_class)
+    {
+        if ("manual" == bucket.cls)
+        {
+            manual_bucket = &bucket;
+        }
+        else if ("strategy" == bucket.cls)
+        {
+            strategy_bucket = &bucket;
+        }
+    }
+    const std::int64_t wins = (strategy_bucket ? strategy_bucket->wins : 0)
+                              + (manual_bucket ? manual_bucket->wins : 0);
+    const std::int64_t closed_trips = attr.totals.closed_trips;
+
+    // Existing summary keys keep their meaning; gross_pnl now sums every leg
+    // of the window trips so the partition identity holds exactly.
     const nlohmann::json summary{
         { "count", static_cast<std::int64_t>(window_rows.size()) },
         { "filled", filled },
@@ -1870,14 +1879,156 @@ Result<nlohmann::json> EngineServices::tradeHistory(
         { "win_rate", (closed_trips > 0)
                           ? static_cast<double>(wins) / closed_trips
                           : 0.0 },
-        { "gross_pnl", gross },
-        { "net_pnl", net },
-        { "fees", fees },
+        { "gross_pnl", attr.totals.gross },
+        { "net_pnl", attr.totals.net },
+        { "fees", attr.totals.fees },
+        // Requirement #27: strategy vs manual split of the closed net plus
+        // open/ambiguous reconciliation figures (same scope as the summary).
+        { "strategy_net", strategy_bucket ? strategy_bucket->net : 0.0 },
+        { "manual_net", manual_bucket ? manual_bucket->net : 0.0 },
+        { "strategy_trips", strategy_bucket ? strategy_bucket->trips : 0 },
+        { "manual_trips", manual_bucket ? manual_bucket->trips : 0 },
+        { "closed_net", attr.totals.closed_net },
+        { "open_trips", attr.totals.open_trips },
+        { "open_net", attr.totals.open_net },
+        { "open_fees", attr.totals.open_fees },
+        { "ambiguous_trips", attr.reconciliation.ambiguous_trips },
+        { "ambiguous_net", attr.reconciliation.ambiguous_net },
+        { "residual_usd", attr.reconciliation.residual_usd },
+        { "reconciliation_ok", attr.reconciliation.ok },
     };
+
+    const auto &tot = attr.totals;
+    const auto &rec = attr.reconciliation;
+    nlohmann::json by_class = nlohmann::json::array();
+    for (const auto &bucket : attr.by_class)
+    {
+        by_class.push_back({
+            { "class", bucket.cls },
+            { "trips", bucket.trips },
+            { "gross", bucket.gross },
+            { "fees", bucket.fees },
+            { "net", bucket.net },
+            { "wins", bucket.wins },
+        });
+    }
+    nlohmann::json by_strategy = nlohmann::json::array();
+    for (const auto &bucket : attr.by_strategy)
+    {
+        by_strategy.push_back({
+            { "class", bucket.cls },
+            { "key", bucket.key },
+            { "family", bucket.family },
+            { "trips", bucket.trips },
+            { "gross", bucket.gross },
+            { "fees", bucket.fees },
+            { "net", bucket.net },
+            { "wins", bucket.wins },
+            { "ambiguous", bucket.ambiguous },
+        });
+    }
+    nlohmann::json by_manual_origin = nlohmann::json::array();
+    for (const auto &bucket : attr.by_manual_origin)
+    {
+        by_manual_origin.push_back({
+            { "source", bucket.source },
+            { "trips", bucket.trips },
+            { "gross", bucket.gross },
+            { "fees", bucket.fees },
+            { "net", bucket.net },
+        });
+    }
+    nlohmann::json by_day = nlohmann::json::array();
+    for (const auto &day : attr.by_day)
+    {
+        by_day.push_back({
+            { "dateKey", day.date_key },
+            { "trips", day.trips },
+            { "open", day.open },
+            { "wins", day.wins },
+            { "open_trips", day.open_trips },
+            { "strategyNet", day.strategy_net },
+            { "manualNet", day.manual_net },
+            { "net", day.net },
+            { "fees", day.fees },
+            { "openFees", day.open_fees },
+            { "ambiguousNet", day.ambiguous_net },
+        });
+    }
+
+    const nlohmann::json attribution{
+        { "account_id", m_cfg.account_id },
+        { "scope",
+          { { "symbol", symbol },
+            { "market_type", market_type },
+            { "from_ms", from_ns / 1'000'000LL },
+            { "to_ms", to_ns / 1'000'000LL },
+            { "window_rule", "trip close-else-entry" } } },
+        { "totals",
+          { { "rows", tot.rows },
+            { "filled_rows", tot.filled_rows },
+            { "non_filled_rows", tot.non_filled_rows },
+            { "trips", tot.trips },
+            { "closed_trips", tot.closed_trips },
+            { "open_trips", tot.open_trips },
+            { "gross", tot.gross },
+            { "fees", tot.fees },
+            { "net", tot.net },
+            { "closed_gross", tot.closed_gross },
+            { "closed_fees", tot.closed_fees },
+            { "closed_net", tot.closed_net },
+            { "open_gross", tot.open_gross },
+            { "open_fees", tot.open_fees },
+            { "open_net", tot.open_net } } },
+        { "by_class", by_class },
+        { "by_strategy", by_strategy },
+        { "by_manual_origin", by_manual_origin },
+        { "by_day", by_day },
+        { "reconciliation",
+          { { "db",
+              { { "rows", rec.db.rows },
+                { "filled_rows", rec.db.filled_rows },
+                { "non_filled_rows", rec.db.non_filled_rows },
+                { "gross", rec.db.gross },
+                { "fees", rec.db.fees },
+                { "net", rec.db.net } } },
+            { "attributed",
+              { { "gross", rec.attributed_gross },
+                { "fees", rec.attributed_fees },
+                { "net", rec.attributed_net },
+                { "closed_net", rec.closed_net },
+                { "open_net", rec.open_net } } },
+            { "residual_usd", rec.residual_usd },
+            { "tolerance_usd", rec.tolerance_usd },
+            { "ok", rec.ok },
+            { "ambiguous",
+              { { "trips", rec.ambiguous_trips },
+                { "net", rec.ambiguous_net } } },
+            { "unpaired",
+              { { "trips", rec.unpaired_trips },
+                { "net", rec.unpaired_net } } },
+            { "orphan_trips", rec.orphan_trips },
+            { "multi_leg_trips", rec.multi_leg_trips },
+            { "legacy_ambiguous",
+              { { "trips", rec.legacy_ambiguous_trips },
+                { "net", rec.legacy_ambiguous_net } } } } },
+    };
+
+    if (!rec.ok)
+    {
+        // Read-only: surface a reconciliation gap without ever blocking
+        // trading. The reply still reports the attributed data.
+        PULSE_LOG_WARN("control",
+                       "attribution reconciliation: account={} residual={} "
+                       "rows={} legs={}",
+                       m_cfg.account_id, rec.residual_usd, rec.db.filled_rows,
+                       tot.filled_rows);
+    }
 
     return nlohmann::json{
         { "rows", rows },
         { "summary", summary },
+        { "attribution", attribution },
         { "simulated", nullptr != m_paperVenue },
     };
 #else
@@ -3436,13 +3587,26 @@ EngineServices::closePosition(const nlohmann::json &params)
         // Synced/manual position closed through the engine: write its missing
         // opening leg first (after the fee decision above) so the history
         // merge pairs entry and exit instead of reusing the close row.
-        (void)recordManualEntryLeg(
+        const bool wrote_manual_entry = recordManualEntryLeg(
             pos, report.order_id,
             venue_fill.has_value() ? venue_fill->time_create_ms : 0,
             venue_fill.has_value() ? venue_fill->price_open : 0.0,
             pos.leverage, pos.quanto_multiplier);
+        // The close inherits the position's recorded origin (requirement #27):
+        // a manual/synced position stays manual; an engine strategy position
+        // closed through this endpoint stays strategy.
+        auto stamp = stampForPositionOwner(pos);
+        if (wrote_manual_entry)
+        {
+            stamp = { "manual", "manual" };
+        }
+        else if (stamp.first.empty())
+        {
+            stamp = { "strategy", "unattributed" };
+        }
         m_orderFlow.recordCfdClose(report, realized, pos.leverage,
-                                   pos.quanto_multiplier);
+                                   pos.quanto_multiplier, stamp.first,
+                                   stamp.second);
 
         execution::OrderResponse resp;
         resp.order_id = position_id;
@@ -5208,14 +5372,26 @@ int EngineServices::traceExternalGhostClose(const risk::Position &pos)
     // A position opened in the Gate app has no entry row: write one now from
     // the venue history row (or the imported Position) so the history table
     // shows the true open time/price/side instead of duplicating the close.
-    (void)recordManualEntryLeg(
+    const bool wrote_manual_entry = recordManualEntryLeg(
         pos, report.order_id,
         venue_fill.has_value() ? venue_fill->time_create_ms : 0,
         venue_fill.has_value() ? venue_fill->price_open : 0.0,
         pos.leverage, pos.quanto_multiplier);
+    // Stamp the exit from the position's owner, never from the ext_close_
+    // pattern: an app/SL close of a strategy position stays strategy.
+    auto stamp = stampForPositionOwner(pos);
+    if (wrote_manual_entry)
+    {
+        stamp = { "manual", "manual" };
+    }
+    else if (stamp.first.empty())
+    {
+        stamp = { "strategy", "unattributed" };
+    }
     m_orderFlow.recordExternalClose(report, realized, pos.market_type,
                                     pos.leverage, pos.quanto_multiplier,
-                                    exit_estimated);
+                                    exit_estimated, stamp.first,
+                                    stamp.second);
 
     PULSE_LOG_INFO("app",
         "Position sync: pruned ghost {} (absent from exchange; "
@@ -5544,11 +5720,43 @@ bool EngineServices::reconcileOfflineCfdCloses()
             report.fill_time = fill_time;
             report.final_status = OrderStatus::Filled;
             report.exchange_position_id = ref;
+            // The reconciled exit inherits the entry row's recorded origin
+            // (requirement #27): a manual one-shot entry stays manual, a
+            // strategy signal entry stays strategy — never inferred from the
+            // synthetic ext_close_ prefix.
+            namespace attr = trade_recorder::attribution;
+            std::string attr_class = attr::normalizeClass(entry.attribution_class);
+            std::string attr_key = entry.attribution_key;
+            if (attr_class.empty())
+            {
+                if (entry.order_id.starts_with("ext_open_")
+                    || attr::isManualTrace(entry.strategy_name)
+                    || attr::isManualTrace(entry.client_order_id))
+                {
+                    attr_class = "manual";
+                    attr_key = "manual";
+                }
+                else
+                {
+                    attr_class = "strategy";
+                    attr_key = attr::strategyKeyFor(
+                        "", entry.strategy_name, entry.client_order_id);
+                }
+            }
+            else if ("manual" == attr_class)
+            {
+                attr_key = "manual";
+            }
+            else if (!attr::isUsableStrategyTag(attr_key))
+            {
+                attr_key = attr::strategyKeyFor("", entry.strategy_name,
+                                                entry.client_order_id);
+            }
             m_orderFlow.recordExternalClose(
                 report, pnl, MarketType::Cfd,
                 entry.leverage > 0.0 ? entry.leverage : 1.0,
                 entry.quanto_multiplier,
-                /*price_estimated=*/false);
+                /*price_estimated=*/false, attr_class, attr_key);
             PULSE_LOG_INFO("app",
                 "Offline CFD reconcile: recorded venue close for {} "
                 "(entry {}, qty {:.2f}) @ {:.2f} pnl {:.4f}",
@@ -5812,10 +6020,29 @@ void EngineServices::tickPaperVenue(std::int64_t now_ms)
             report.mae_usd = mae_usd;
         }
 
+        // Exit provenance (requirement #27): inherit the mirrored position's
+        // owner when the engine still holds it; for an unknown venue position
+        // derive the key from the entry tag the venue echoes back (team /
+        // sim_mirror / pack -> strategy; else default strategy).
+        std::string attr_class;
+        std::string attr_key;
+        if (it != positions.end())
+        {
+            const auto stamp = stampForPositionOwner(*it);
+            attr_class = stamp.first;
+            attr_key = stamp.second;
+        }
+        if (attr_class.empty())
+        {
+            attr_class = "strategy";
+            attr_key = trade_recorder::attribution::strategyKeyFor(
+                "", "", event.client_order_id);
+        }
         m_orderFlow.recordExternalClose(report, event.realized_pnl,
                                         event.market_type, event.leverage,
                                         event.quanto,
-                                        /*price_estimated=*/false);
+                                        /*price_estimated=*/false,
+                                        attr_class, attr_key);
 
         PULSE_LOG_INFO("control",
                        "paper exit {} lots={:.2f} @ {:.2f} pnl={:.2f} "

@@ -274,11 +274,18 @@ nlohmann::json McpServer::toolDefinitions()
 
     add("get_trade_history",
         "Row-level trade history from the trades database (newest first) with "
-        "a summary: count, filled, wins, win rate, net PnL and fees.",
+        "a summary (count, filled, wins, win rate, net PnL, fees, strategy vs "
+        "manual split) and an attribution block: per-row attribution class/key "
+        "and trip totals, by_class / by_strategy / by_day roll-ups, and the "
+        "reconciliation of attributed sums against the raw database rows.",
         nlohmann::json{
             { "symbol", nlohmann::json{
                   { "type", "string" },
                   { "description", "Filter by symbol (empty = all)" } } },
+            { "market_type", nlohmann::json{
+                  { "type", "string" },
+                  { "description", "Filter by market type: spot/futures/cfd "
+                                   "(empty or all = any)" } } },
             { "limit", nlohmann::json{
                   { "type", "number" },
                   { "description", "Maximum rows (default 200, max 1000)" } } },

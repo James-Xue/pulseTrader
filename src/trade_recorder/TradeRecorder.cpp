@@ -88,7 +88,12 @@ CREATE TABLE IF NOT EXISTS trades (
     mae_usd         REAL DEFAULT NULL,
     -- v4: engine-local position id. Live futures fills carry no venue
     -- position id, so the history view pairs entry/exit by this column.
-    position_id     TEXT DEFAULT ''
+    position_id     TEXT DEFAULT '',
+    -- v5 (requirement #27): recorded attribution provenance stamped from the
+    -- live opening origin ("strategy" | "manual" + canonical key). Empty on
+    -- pre-v5 rows, which are inferred at read time.
+    attribution_class TEXT DEFAULT '',
+    attribution_key   TEXT DEFAULT ''
 );
 )";
 
@@ -283,6 +288,38 @@ Result<bool> TradeRecorder::migrateSchema()
                            "position_id TEXT DEFAULT ''");
             }
             m_db->exec("PRAGMA user_version = 4");
+            version = 4;
+        }
+
+        if (version < 5)
+        {
+            // v5 (requirement #27) adds the recorded attribution provenance.
+            // Append-only, so a v4 binary reading the first 25 columns keeps
+            // working and new inserts get the empty-string defaults.
+            const int has_class = m_db->execAndGet(
+                "SELECT COUNT(*) FROM pragma_table_info('trades') "
+                "WHERE name='attribution_class'")
+                                      .getInt();
+            const int has_key = m_db->execAndGet(
+                "SELECT COUNT(*) FROM pragma_table_info('trades') "
+                "WHERE name='attribution_key'")
+                                    .getInt();
+            if (0 == has_class || 0 == has_key)
+            {
+                m_db->exec("BEGIN");
+                if (0 == has_class)
+                {
+                    m_db->exec("ALTER TABLE trades ADD COLUMN "
+                               "attribution_class TEXT DEFAULT ''");
+                }
+                if (0 == has_key)
+                {
+                    m_db->exec("ALTER TABLE trades ADD COLUMN "
+                               "attribution_key TEXT DEFAULT ''");
+                }
+                m_db->exec("COMMIT");
+            }
+            m_db->exec("PRAGMA user_version = 5");
         }
 
         return true;
@@ -304,7 +341,9 @@ Result<bool> TradeRecorder::recordTrade(
     MarketType market_type,
     double leverage,
     double quanto_multiplier,
-    const std::string &position_id)
+    const std::string &position_id,
+    const std::string &attribution_class,
+    const std::string &attribution_key)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
 
@@ -333,9 +372,10 @@ Result<bool> TradeRecorder::recordTrade(
             "submit_mid_price, slippage_bps, fees, pnl, latency_ms, "
             "final_status, strategy_name, market_type, leverage, "
             "quanto_multiplier, exchange_position_id, epoch, "
-            "mfe_usd, mae_usd, position_id) "
+            "mfe_usd, mae_usd, position_id, attribution_class, "
+            "attribution_key) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?, ?, ?, ?, ?, ?, ?)");
+            "?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 
         stmt.bind(1, report.order_id);
         stmt.bind(2, report.client_order_id);
@@ -378,6 +418,9 @@ Result<bool> TradeRecorder::recordTrade(
         }
         // v4: engine-local position id (entry/exit pairing without a venue id).
         stmt.bind(24, position_id);
+        // v5: recorded attribution provenance (requirement #27).
+        stmt.bind(25, attribution_class);
+        stmt.bind(26, attribution_key);
 
         stmt.exec();
 
@@ -542,6 +585,8 @@ Result<std::vector<TradeRecord>> TradeRecorder::getTrades(
                               : std::optional<double>(
                                     stmt.getColumn(23).getDouble());
             rec.position_id = stmt.getColumn(24).getString();
+            rec.attribution_class = stmt.getColumn(25).getString();
+            rec.attribution_key = stmt.getColumn(26).getString();
             results.push_back(std::move(rec));
         }
 
@@ -607,6 +652,8 @@ Result<std::vector<TradeRecord>> TradeRecorder::getTradesByStrategy(
                               : std::optional<double>(
                                     stmt.getColumn(23).getDouble());
             rec.position_id = stmt.getColumn(24).getString();
+            rec.attribution_class = stmt.getColumn(25).getString();
+            rec.attribution_key = stmt.getColumn(26).getString();
             results.push_back(std::move(rec));
         }
 

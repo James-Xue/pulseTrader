@@ -4,18 +4,93 @@
 
 #include "core/types.hpp"
 #include "logging/Logger.hpp"
+#include "trade_recorder/AttributionRules.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 namespace pulse::control
 {
 
 namespace
 {
+
+/// Recorded attribution stamp written to trades.db (schema v5, req #27).
+struct AttributionStamp
+{
+    std::string cls;
+    std::string key;
+};
+
+/// Stamp an ENTRY leg from the live opening origin (recon-27 §2.4):
+///   1. explicit display attribution (mirror source / signal strategy id) —
+///      wins even when the legacy origin says "manual" (CFD signal fills carry
+///      an empty client_order_id);
+///   2. a strategy tag (team/pack/sim_mirror) on the client order id;
+///   3. the computed origin: manual/hedge -> manual, strategy/external ->
+///      strategy (key left to the resolved strategy name), unknown -> infer.
+AttributionStamp entryStampFor(const execution::OrderRequest &request,
+                               const execution::ExecutionReport &report,
+                               const std::string &origin)
+{
+    std::string key;
+    if (trade_recorder::attribution::strategyStampFromTag(request.attribution,
+                                                           key))
+    {
+        return { "strategy", key };
+    }
+    if (trade_recorder::attribution::strategyStampFromTag(report.client_order_id,
+                                                           key))
+    {
+        return { "strategy", key };
+    }
+    const std::string mapped =
+        trade_recorder::attribution::classForOrigin(origin);
+    if ("manual" == mapped)
+    {
+        return { "manual", "manual" };
+    }
+    if ("strategy" == mapped)
+    {
+        return { "strategy", {} }; // key resolved from strategy_name
+    }
+    return {};
+}
+
+/// Stamp an EXIT (close) leg from the position's owner, never from the exit's
+/// own pattern: a strategy position closed in the app stays strategy.
+AttributionStamp exitStampFor(const std::string &owner,
+                              const std::string &origin,
+                              const execution::ExecutionReport &report)
+{
+    std::string key;
+    if (trade_recorder::attribution::strategyStampFromTag(owner, key))
+    {
+        return { "strategy", key };
+    }
+    const std::string mapped =
+        trade_recorder::attribution::classForOrigin(origin);
+    if ("manual" == mapped)
+    {
+        return { "manual", "manual" };
+    }
+    if ("strategy" == mapped)
+    {
+        if (trade_recorder::attribution::strategyStampFromTag(
+                report.client_order_id, key))
+        {
+            return { "strategy", key };
+        }
+        // Class is known; the owner name is not. Stay honest rather than let
+        // an unrelated instance fallback invent a strategy key.
+        return { "strategy", "unattributed" };
+    }
+    return {};
+}
 // Base-36 encoding for compact [0-9a-z]-safe ids. Gate's `text` field is
 // limited to 26 bytes after the "t-" prefix, so every character counts.
 std::string toBase36(std::uint64_t value)
@@ -864,6 +939,7 @@ void OrderFlowExecutor::onOrderComplete(
     {
         std::string position_id;
         std::string attribution; ///< Position owner (entry strategy).
+        std::string origin;      ///< Owner's origin ("strategy"/"manual"/...).
         double qty{ 0.0 };
         double pnl{ 0.0 };
     };
@@ -900,6 +976,7 @@ void OrderFlowExecutor::onOrderComplete(
                     // the two legs of one round trip show different names.
                     pos.attribution.empty() ? pos.strategy_id
                                             : pos.attribution,
+                    pos.origin,
                     closed_qty,
                     close_result.value() });
                 log_app->info("Closed position {} (realized PnL: {:.4f})",
@@ -911,6 +988,15 @@ void OrderFlowExecutor::onOrderComplete(
             }
         }
     }
+
+    // Origin of the OPENED remainder (recon-27 §2.4): an external runtime owns
+    // its order, a client-tagged order is a strategy fill, an order with no
+    // client tag is an operator/API one-shot. Computed once so the position
+    // label and the recorded entry provenance always agree.
+    const std::string entry_origin =
+        reservation.request.size_authoritative
+            ? "external"
+            : (report.client_order_id.empty() ? "manual" : "strategy");
 
     // Open the unfilled remainder in the fill direction (long or short).
     if (remaining > 0.0)
@@ -985,11 +1071,7 @@ void OrderFlowExecutor::onOrderComplete(
             //   2. A client order id → "strategy": the signal path always
             //      mints one, so the fill belongs to engine exit logic.
             //   3. No client tag → "manual": an operator/API one-shot.
-            const std::string origin =
-                reservation.request.size_authoritative
-                    ? "external"
-                    : (report.client_order_id.empty() ? "manual" : "strategy");
-            m_positionMgr.setOrigin(value(open_result), origin);
+            m_positionMgr.setOrigin(value(open_result), entry_origin);
 
             if (!report.exchange_position_id.empty())
             {
@@ -1063,9 +1145,12 @@ void OrderFlowExecutor::onOrderComplete(
                 ? fee_left
                 : report.fees * (leg.qty / report.filled_qty);
             fee_left -= leg_report.fees;
+            const AttributionStamp stamp =
+                exitStampFor(leg.attribution, leg.origin, report);
             recordCompletedTrade(leg_report, leg.pnl, mt, lev,
                                  reservation.request.quanto_multiplier,
-                                 leg.attribution, leg.position_id);
+                                 leg.attribution, leg.position_id,
+                                 stamp.cls, stamp.key);
         }
 
         if (remaining > 0.0)
@@ -1080,10 +1165,12 @@ void OrderFlowExecutor::onOrderComplete(
                 leg_report.order_id = report.order_id + "#open";
             }
             leg_report.fees = fee_left;
+            const AttributionStamp stamp =
+                entryStampFor(reservation.request, report, entry_origin);
             recordCompletedTrade(leg_report, 0.0, mt, lev,
                                  reservation.request.quanto_multiplier,
                                  reservation.request.attribution,
-                                 opened_position_id);
+                                 opened_position_id, stamp.cls, stamp.key);
         }
     }
 
@@ -1112,7 +1199,9 @@ void OrderFlowExecutor::onOrderComplete(
 
 void OrderFlowExecutor::recordCfdClose(const execution::ExecutionReport &report,
                                        double pnl, double leverage,
-                                       double quanto_multiplier)
+                                       double quanto_multiplier,
+                                       const std::string &attribution_class,
+                                       const std::string &attribution_key)
 {
     auto log_app = logging::Logger::get("app");
 
@@ -1134,14 +1223,17 @@ void OrderFlowExecutor::recordCfdClose(const execution::ExecutionReport &report,
                          leverage > 0.0 ? leverage : 1.0,
                          quanto_multiplier > 0.0
                              ? quanto_multiplier
-                             : quantoMultiplierFor(report.symbol));
+                             : quantoMultiplierFor(report.symbol),
+                         {}, {}, attribution_class, attribution_key);
 }
 
 void OrderFlowExecutor::recordExternalClose(const execution::ExecutionReport &report,
                                             double pnl, MarketType market_type,
                                             double leverage,
                                             double quanto_multiplier,
-                                            bool price_estimated)
+                                            bool price_estimated,
+                                            const std::string &attribution_class,
+                                            const std::string &attribution_key)
 {
     auto log_app = logging::Logger::get("app");
 
@@ -1193,13 +1285,15 @@ void OrderFlowExecutor::recordExternalClose(const execution::ExecutionReport &re
                          leverage > 0.0 ? leverage : 1.0,
                          quanto_multiplier > 0.0
                              ? quanto_multiplier
-                             : quantoMultiplierFor(report.symbol));
+                             : quantoMultiplierFor(report.symbol),
+                         {}, {}, attribution_class, attribution_key);
 }
 
 void OrderFlowExecutor::recordCompletedTrade(
     const execution::ExecutionReport &report, double pnl, MarketType market_type,
     double leverage, double quanto_multiplier,
-    const std::string &attribution, const std::string &position_id)
+    const std::string &attribution, const std::string &position_id,
+    const std::string &attribution_class, const std::string &attribution_key)
 {
 #ifdef PULSE_ENABLE_SQLITE
     if (!m_tradeRecorder)
@@ -1224,9 +1318,52 @@ void OrderFlowExecutor::recordCompletedTrade(
             ? attribution
             : (inst ? inst->name : report.client_order_id);
 
+    // Recorded attribution provenance (schema v5, requirement #27). Explicit
+    // stamps come from the live opening origin; legacy callers that pass none
+    // are inferred from attribution / tags / prefixes.
+    namespace attr = trade_recorder::attribution;
+    std::string recorded_class = attr::normalizeClass(attribution_class);
+    std::string recorded_key;
+    if (!recorded_class.empty())
+    {
+        if ("manual" == recorded_class)
+        {
+            recorded_key = "manual";
+        }
+        else if (attr::isUsableStrategyTag(attribution_key))
+        {
+            const auto parsed = attr::parseStrategyTag(attribution_key);
+            recorded_key = parsed.found ? parsed.key : attribution_key;
+        }
+        else
+        {
+            recorded_key =
+                attr::strategyKeyFor(attribution, strategy_name,
+                                     report.client_order_id);
+        }
+    }
+    else if (attr::isManualTrace(attribution)
+             || report.order_id.starts_with("ext_open_")
+             || attr::isManualTrace(report.client_order_id)
+             || attr::isManualTrace(strategy_name))
+    {
+        recorded_class = "manual";
+        recorded_key = "manual";
+    }
+    else
+    {
+        recorded_class = "strategy";
+        recorded_key = attr::strategyKeyFor(attribution, strategy_name,
+                                            report.client_order_id);
+    }
+    if ("strategy" == recorded_class && !attr::isUsableStrategyTag(recorded_key))
+    {
+        recorded_key = "unattributed";
+    }
+
     auto rec_result = m_tradeRecorder->recordTrade(
         report, pnl, strategy_name, market_type, leverage, quanto_multiplier,
-        position_id);
+        position_id, recorded_class, recorded_key);
     if (!ok(rec_result))
     {
         log_app->warn("Trade recorder INSERT failed: {}",
@@ -1240,6 +1377,8 @@ void OrderFlowExecutor::recordCompletedTrade(
     (void)quanto_multiplier;
     (void)attribution;
     (void)position_id;
+    (void)attribution_class;
+    (void)attribution_key;
 #endif
 }
 

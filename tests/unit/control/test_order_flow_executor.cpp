@@ -1741,8 +1741,110 @@ TEST_F(OrderFlowTest, NettingFillRecordsCloseAndOpenLegs)
     EXPECT_EQ("momentum_scalper", close_row->strategy_name);
     EXPECT_EQ("mean_reversion_scalper", open_row->strategy_name);
 
+    // Requirement #27: recorded provenance is stamped from the live opening
+    // origin — the close inherits the position owner, the remainder the new
+    // signal's strategy.
+    EXPECT_EQ("strategy", entry_row->attribution_class);
+    EXPECT_EQ("momentum_scalper", entry_row->attribution_key);
+    EXPECT_EQ("strategy", close_row->attribution_class);
+    EXPECT_EQ("momentum_scalper", close_row->attribution_key);
+    EXPECT_EQ("strategy", open_row->attribution_class);
+    EXPECT_EQ("mean_reversion_scalper", open_row->attribution_key);
+
     // Fees are split across the legs without loss.
     EXPECT_NEAR(0.1, close_row->fees + open_row->fees, 1e-9);
+}
+
+TEST_F(OrderFlowTest, RecordedAttributionForManualExternalAndNettingClose)
+{
+    // Requirement #27: stamping covers the manual one-shot, the external
+    // account-mirror entry (source strategy in attribution), the close leg
+    // that inherits the position owner, and a strategy position closed by a
+    // client-id-less manual order.
+    auto opened = trade_recorder::TradeRecorder::open(":memory:");
+    ASSERT_TRUE(ok(opened)) << error(opened).message;
+    auto recorder = std::move(value(opened));
+    addFuturesInstance(OrderType::Market, 0, 1.0);
+    rebuildWithBook(&recorder);
+
+    const auto place = [this](Side side, double qty,
+                              const std::string &client_id,
+                              const std::string &attribution,
+                              bool size_authoritative)
+    {
+        OrderRequest req;
+        req.symbol = "BTC_USDT";
+        req.side = side;
+        req.type = OrderType::Market;
+        req.quantity = qty;
+        req.market_type = MarketType::Futures;
+        req.leverage = 10.0;
+        req.reference_price = 65000.0;
+        req.client_order_id = client_id;
+        req.attribution = attribution;
+        req.size_authoritative = size_authoritative;
+        return m_flow->placeOrder(req);
+    };
+
+    // 1. Manual one-shot Buy 1: no client id, no attribution -> manual.
+    auto manual = place(Side::Buy, 1.0, "", "", false);
+    ASSERT_TRUE(ok(manual)) << error(manual).message;
+    completeOrder(value(manual).order_id, Side::Buy, 1.0, 65000.0);
+
+    // 2. External mirror Sell 2: closes the manual long (1) and opens a short
+    //    (1). The close inherits the manual owner; the new short records the
+    //    mirror's source strategy.
+    auto mirror = place(Side::Sell, 2.0, "sim_mirror:pp-ext-1",
+                        "xau_team:xau_supertrend_1m:000002", true);
+    ASSERT_TRUE(ok(mirror)) << error(mirror).message;
+    completeOrder(value(mirror).order_id, Side::Sell, 2.0, 65000.0);
+
+    // 3. Manual one-shot Buy 1 closes the mirror short: the exit inherits the
+    //    strategy owner of the position it closed.
+    auto close = place(Side::Buy, 1.0, "", "", false);
+    ASSERT_TRUE(ok(close)) << error(close).message;
+    completeOrder(value(close).order_id, Side::Buy, 1.0, 64990.0);
+
+    const auto rows_result = recorder.getTrades();
+    ASSERT_TRUE(ok(rows_result));
+    const auto &rows = value(rows_result);
+    ASSERT_EQ(4u, rows.size());
+    const trade_recorder::TradeRecord *manual_entry = nullptr;
+    const trade_recorder::TradeRecord *manual_close = nullptr;
+    const trade_recorder::TradeRecord *mirror_open = nullptr;
+    const trade_recorder::TradeRecord *strategy_close = nullptr;
+    for (const auto &row : rows)
+    {
+        if ("fake_1" == row.order_id)
+        {
+            manual_entry = &row;
+        }
+        else if ("fake_2#close1" == row.order_id)
+        {
+            manual_close = &row;
+        }
+        else if ("fake_2#open" == row.order_id)
+        {
+            mirror_open = &row;
+        }
+        else if ("fake_3" == row.order_id)
+        {
+            strategy_close = &row;
+        }
+    }
+    ASSERT_NE(nullptr, manual_entry);
+    ASSERT_NE(nullptr, manual_close);
+    ASSERT_NE(nullptr, mirror_open);
+    ASSERT_NE(nullptr, strategy_close);
+
+    EXPECT_EQ("manual", manual_entry->attribution_class);
+    EXPECT_EQ("manual", manual_entry->attribution_key);
+    EXPECT_EQ("manual", manual_close->attribution_class);
+    EXPECT_EQ("manual", manual_close->attribution_key);
+    EXPECT_EQ("strategy", mirror_open->attribution_class);
+    EXPECT_EQ("xau_team:xau_supertrend_1m", mirror_open->attribution_key);
+    EXPECT_EQ("strategy", strategy_close->attribution_class);
+    EXPECT_EQ("xau_team:xau_supertrend_1m", strategy_close->attribution_key);
 }
 #endif
 

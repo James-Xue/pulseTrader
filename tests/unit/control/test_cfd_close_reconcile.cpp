@@ -20,6 +20,7 @@
 #include "strategy/StrategyManager.hpp"
 #include "strategy/signal/SignalBoard.hpp"
 #include "support/HttpMockServer.hpp"
+#include "trade_recorder/TradeAttribution.hpp"
 #include "trade_recorder/TradeRecorder.hpp"
 
 #include <gtest/gtest.h>
@@ -380,6 +381,12 @@ TEST_F(CfdCloseReconcileTest, ClosePositionRecordsVenueFillPrice)
     EXPECT_EQ(1797296527000000000LL, entry_row.timestamp_ns);
     EXPECT_EQ(std::string(kTicket), entry_row.exchange_position_id);
     EXPECT_EQ(std::string("close_") + kTicket, entry_row.strategy_name);
+    // Requirement #27: the synced/manual opening leg and its close both
+    // carry recorded manual provenance.
+    EXPECT_EQ("manual", entry_row.attribution_class);
+    EXPECT_EQ("manual", entry_row.attribution_key);
+    EXPECT_EQ("manual", row.attribution_class);
+    EXPECT_EQ("manual", row.attribution_key);
 
     const auto reports = m_cfdTracker->recentReports(1);
     ASSERT_EQ(1u, reports.size());
@@ -491,6 +498,74 @@ TEST_F(CfdCloseReconcileTest, GhostPruneRecordsVenueFillPrice)
     EXPECT_EQ(1797296527000000000LL, entry_row.timestamp_ns);
     EXPECT_EQ(std::string(kTicket), entry_row.exchange_position_id);
     EXPECT_EQ(std::string("ext_close_") + kTicket, entry_row.strategy_name);
+    // Requirement #27: ghost-pruned manual position stays manual on both legs.
+    EXPECT_EQ("manual", entry_row.attribution_class);
+    EXPECT_EQ("manual", entry_row.attribution_key);
+    EXPECT_EQ("manual", row.attribution_class);
+    EXPECT_EQ("manual", row.attribution_key);
+}
+
+TEST_F(CfdCloseReconcileTest, StrategyOwnerCloseKeepsStrategyAttribution)
+{
+    // Requirement #27: a strategy-owned position closed through close_position
+    // stays strategy — the close inherits the position owner, not the
+    // synthesized close_<ticket> order id.
+    installCloseMock(closedHistoryRow());
+    recordEntryRow(kTicket, 3675.01);
+    const std::string pos_id = openShort(3675.01, 3672.39);
+    m_positionMgr->setOrigin(pos_id, "strategy");
+
+    const auto closed = m_services->closePosition(
+        nlohmann::json{ { "position_id", pos_id } });
+    ASSERT_TRUE(ok(closed)) << (ok(closed) ? "" : error(closed).message);
+
+    const auto exit_row = rowByOrderId(std::string("close_") + kTicket);
+    EXPECT_EQ("strategy", exit_row.attribution_class);
+    EXPECT_EQ("xau_team:xau_supertrend_1m", exit_row.attribution_key);
+    // The pre-v5 entry row keeps empty recorded columns; the read-side
+    // classifier derives the same strategy key from its team tag.
+    const auto entry_row = rowByOrderId(kTicket);
+    EXPECT_EQ("", entry_row.attribution_class);
+
+    const auto trips =
+        trade_recorder::buildTrips(allTradeRows());
+    ASSERT_EQ(1u, trips.size());
+    EXPECT_TRUE(trips[0].closed);
+    EXPECT_EQ("strategy", trips[0].attribution_class);
+    EXPECT_EQ("xau_team:xau_supertrend_1m", trips[0].attribution_key);
+    EXPECT_FALSE(trips[0].ambiguous);
+    // Entry row booked the 0.06 commission; the exit carries none.
+    EXPECT_NEAR(3.14, trips[0].gross, 1e-6);
+    EXPECT_NEAR(3.08, trips[0].net, 1e-6);
+}
+
+TEST_F(CfdCloseReconcileTest, StrategyOwnerGhostPruneKeepsStrategyAttribution)
+{
+    // Ghost pruning an app/SL-closed strategy position must stamp the exit
+    // strategy, not manual (the position owner decides).
+    installGhostMock(closedHistoryRow());
+    recordEntryRow(kTicket, 3675.01);
+    m_positionMgr->syncPositionFromExchange(
+        "XAUUSD", Side::Sell, 0.01, 3675.01, 3672.39, MarketType::Cfd,
+        1000.0, MarginMode::Cross, 100.0, 0.0, 0.0,
+        now() - std::chrono::seconds(120), 0.0, 0.0, kTicket,
+        std::string("xau_team:xau_supertrend_1m:000002"),
+        std::string("strategy"));
+
+    const auto summary = m_services->syncPositions();
+    EXPECT_EQ(1, summary.value("pruned", 0));
+
+    const auto exit_row = rowByOrderId(std::string("ext_close_") + kTicket);
+    EXPECT_EQ("strategy", exit_row.attribution_class);
+    EXPECT_EQ("xau_team:xau_supertrend_1m", exit_row.attribution_key);
+
+    const auto trips =
+        trade_recorder::buildTrips(allTradeRows());
+    ASSERT_EQ(1u, trips.size());
+    EXPECT_TRUE(trips[0].closed);
+    EXPECT_EQ("strategy", trips[0].attribution_class);
+    EXPECT_EQ("xau_team:xau_supertrend_1m", trips[0].attribution_key);
+    EXPECT_FALSE(trips[0].ambiguous);
 }
 
 TEST_F(CfdCloseReconcileTest, GhostPruneFallsBackToMarkWhenHistoryMissing)

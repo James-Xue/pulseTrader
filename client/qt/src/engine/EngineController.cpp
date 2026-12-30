@@ -136,6 +136,100 @@ bool looksLikeManualTrace(const QString& value)
         || value.endsWith(QStringLiteral("_sync"));
 }
 
+/// Values that are order identifiers, never strategy names (mirrors
+/// AttributionRules::isOrderIdLike).
+bool isOrderIdLikeTag(const QString& tag)
+{
+    if (tag.isEmpty())
+    {
+        return false;
+    }
+    if (tag.startsWith(QStringLiteral("close_"))
+        || tag.startsWith(QStringLiteral("paper_exit_"))
+        || tag.startsWith(QStringLiteral("ext_close_"))
+        || tag.startsWith(QStringLiteral("ext_open_"))
+        || tag.startsWith(QStringLiteral("paper-cfd-"))
+        || tag.startsWith(QStringLiteral("paper-fut-"))
+        || tag.startsWith(QStringLiteral("signalag-"))
+        || tag.startsWith(QStringLiteral("gt-")))
+    {
+        return true;
+    }
+    for (const QChar c : tag)
+    {
+        if (!c.isDigit())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Canonical key of a team / pack / sim-mirror tag, or empty when the value
+/// is not one of those tags (mirrors AttributionRules::parseStrategyTag).
+QString parsedAttributionTag(const QString& tag)
+{
+    const auto grouped = [&tag](const QString& prefix) -> QString
+    {
+        if (!tag.startsWith(prefix))
+        {
+            return QString();
+        }
+        const QString rest = tag.mid(prefix.size());
+        const int colon = rest.indexOf(QLatin1Char(':'));
+        const QString member = colon >= 0 ? rest.left(colon) : rest;
+        return member.isEmpty() ? QString() : prefix + member;
+    };
+    if (tag.startsWith(QStringLiteral("xau_team:")))
+    {
+        return grouped(QStringLiteral("xau_team:"));
+    }
+    if (tag.startsWith(QStringLiteral("eth_team:")))
+    {
+        return grouped(QStringLiteral("eth_team:"));
+    }
+    if (tag.startsWith(QStringLiteral("xau_pack:")))
+    {
+        return grouped(QStringLiteral("xau_pack:"));
+    }
+    if (tag == QStringLiteral("sim_mirror")
+        || tag.startsWith(QStringLiteral("sim_mirror:")))
+    {
+        return QStringLiteral("sim_mirror");
+    }
+    return QString();
+}
+
+bool isUsableStrategyTag(const QString& tag)
+{
+    return !tag.isEmpty() && !looksLikeManualTrace(tag) && !isOrderIdLikeTag(tag);
+}
+
+/// Leg that decides a trip's opening origin: the entry leg when present, else
+/// the first (orphan) leg. Rows without legs are their own anchor.
+QVariantMap attributionAnchorLeg(const QVariantMap& order)
+{
+    const QVariantList legs = order.value(QStringLiteral("legs")).toList();
+    if (legs.isEmpty())
+    {
+        return order;
+    }
+    for (const QVariant& legValue : legs)
+    {
+        const QVariantMap leg = legValue.toMap();
+        const QString orderId = leg.value(QStringLiteral("order_id")).toString();
+        const bool isExit =
+            leg.contains(QStringLiteral("is_exit"))
+                ? leg.value(QStringLiteral("is_exit")).toBool()
+                : isExitOrderId(orderId);
+        if (!isExit)
+        {
+            return leg;
+        }
+    }
+    return legs.first().toMap();
+}
+
 /// Classify one merged round trip as an operator manual order.
 ///
 /// 1. An explicit `manual` flag (stamped by mergedTradeHistory) wins.
@@ -153,6 +247,13 @@ bool isManualRoundTrip(const QVariantMap& order)
     if (order.contains(QStringLiteral("manual")))
     {
         return order.value(QStringLiteral("manual")).toBool();
+    }
+    // A server-classified attribution wins over local prefix re-derivation.
+    const QString attributed =
+        order.value(QStringLiteral("attribution_class")).toString();
+    if (!attributed.isEmpty())
+    {
+        return QStringLiteral("manual") == attributed;
     }
 
     const QVariantList legs = order.value(QStringLiteral("legs")).toList();
@@ -210,6 +311,81 @@ bool isManualRoundTrip(const QVariantMap& order)
                order.value(QStringLiteral("strategy")).toString())
         || looksLikeManualTrace(
                order.value(QStringLiteral("client_order_id")).toString());
+}
+
+/// Canonical strategy key for a merged row when the engine did not supply
+/// one (older engine / hand-built rows). Mirrors
+/// AttributionRules::strategyKeyFor and the server classification:
+/// team/pack tag > sim_mirror > plain strategy > plain client id >
+/// unattributed.
+QString attributionKeyFor(const QVariantMap& order)
+{
+    if (isManualRoundTrip(order))
+    {
+        return QStringLiteral("manual");
+    }
+    const QVariantMap anchor = attributionAnchorLeg(order);
+    const QString probes[2] = {
+        anchor.value(QStringLiteral("strategy")).toString(),
+        anchor.value(QStringLiteral("client_order_id")).toString(),
+    };
+    for (const QString& probe : probes)
+    {
+        if (!isUsableStrategyTag(probe))
+        {
+            continue;
+        }
+        const QString key = parsedAttributionTag(probe);
+        if (!key.isEmpty() && key != QStringLiteral("sim_mirror"))
+        {
+            return key;
+        }
+    }
+    for (const QString& probe : probes)
+    {
+        if (isUsableStrategyTag(probe)
+            && parsedAttributionTag(probe) == QStringLiteral("sim_mirror"))
+        {
+            return QStringLiteral("sim_mirror");
+        }
+    }
+    for (const QString& probe : probes)
+    {
+        if (isUsableStrategyTag(probe))
+        {
+            return probe;
+        }
+    }
+    return QStringLiteral("unattributed");
+}
+
+QString attributionFamilyFor(const QString& key)
+{
+    if (key.startsWith(QStringLiteral("xau_team:")))
+    {
+        return QStringLiteral("team");
+    }
+    if (key.startsWith(QStringLiteral("eth_team:")))
+    {
+        return QStringLiteral("eth_team");
+    }
+    if (key.startsWith(QStringLiteral("xau_pack:")))
+    {
+        return QStringLiteral("pack");
+    }
+    if (key == QStringLiteral("sim_mirror"))
+    {
+        return QStringLiteral("sim_mirror");
+    }
+    if (key == QStringLiteral("manual"))
+    {
+        return QStringLiteral("manual");
+    }
+    if (key == QStringLiteral("unattributed") || key.isEmpty())
+    {
+        return QStringLiteral("unattributed");
+    }
+    return QStringLiteral("engine");
 }
 } // namespace
 
@@ -1470,10 +1646,42 @@ QVariantList EngineController::mergedTradeHistory() const
         order[QStringLiteral("unpaired")] =
             group.first.startsWith(QStringLiteral("row:"));
         order[QStringLiteral("legs")] = legs;
-        // Explicit opening-origin bucket for the Daily P&L split. The helper
-        // reads the legs just attached (manual ext_open_ entry, or an orphan
-        // external-close exit) instead of re-deriving prefixes per view.
-        order[QStringLiteral("manual")] = isManualRoundTrip(order);
+        // Requirement #27: prefer the engine's full-table classification
+        // (repeated on every leg of the trip) over local prefix re-derivation.
+        // An orphan leg whose entry is off-page keeps the server class too.
+        const QString serverClass =
+            entry.value(QStringLiteral("attribution_class")).toString();
+        if (!serverClass.isEmpty())
+        {
+            order[QStringLiteral("attribution_class")] = serverClass;
+            order[QStringLiteral("attribution_key")] =
+                entry.value(QStringLiteral("attribution_key")).toString();
+            order[QStringLiteral("attribution_family")] =
+                entry.value(QStringLiteral("attribution_family")).toString();
+            order[QStringLiteral("attribution_source")] =
+                entry.value(QStringLiteral("attribution_source")).toString();
+            order[QStringLiteral("attribution_ambiguous")] =
+                entry.value(QStringLiteral("attribution_ambiguous")).toBool();
+            order[QStringLiteral("manual")] =
+                QStringLiteral("manual") == serverClass;
+            if (entry.contains(QStringLiteral("trip_unpaired")))
+            {
+                order[QStringLiteral("unpaired")] =
+                    entry.value(QStringLiteral("trip_unpaired")).toBool();
+            }
+        }
+        else
+        {
+            // Older engine / hand-built rows: keep the legacy classifier and
+            // expose the same fields so views read one vocabulary.
+            order[QStringLiteral("manual")] = isManualRoundTrip(order);
+            order[QStringLiteral("attribution_class")] =
+                order.value(QStringLiteral("manual")).toBool()
+                    ? QStringLiteral("manual")
+                    : QStringLiteral("strategy");
+            order[QStringLiteral("attribution_key")] = attributionKeyFor(order);
+            order[QStringLiteral("attribution_ambiguous")] = false;
+        }
         orders.append(order);
     }
 
@@ -1510,6 +1718,8 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
         double fees = 0.0;
         double strategyNet = 0.0;  ///< Closed strategy round trips.
         double manualNet = 0.0;    ///< Closed operator manual orders.
+        double ambiguousNet = 0.0; ///< Closed net of ambiguous trips.
+        double openFees = 0.0;     ///< Fees of still-open trips that day.
         int strategyTrades = 0;
         int manualTrades = 0;
     };
@@ -1542,6 +1752,7 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
             != row.value(QStringLiteral("status")).toString())
         {
             bucket.open += 1;
+            bucket.openFees += row.value(QStringLiteral("fees")).toDouble();
             continue;
         }
         const double fees = row.value(QStringLiteral("fees")).toDouble();
@@ -1569,6 +1780,10 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
         {
             bucket.wins += 1;
         }
+        if (row.value(QStringLiteral("attribution_ambiguous")).toBool())
+        {
+            bucket.ambiguousNet += net;
+        }
     }
 
     // Newest day first, matching the history table's order.
@@ -1595,8 +1810,172 @@ QVariantList EngineController::dailyPnl(const QVariantList& orders) const
         row[QStringLiteral("strategyTrades")] = bucket.strategyTrades;
         row[QStringLiteral("manualTrades")] = bucket.manualTrades;
         row[QStringLiteral("fees")] = bucket.fees;
+        row[QStringLiteral("openFees")] = bucket.openFees;
+        row[QStringLiteral("ambiguousNet")] = bucket.ambiguousNet;
         out.append(row);
     }
+    return out;
+}
+
+QVariantMap
+EngineController::attributionBreakdown(const QVariantList& orders) const
+{
+    // Requirement #27: per-strategy / per-manual-origin roll-up over the
+    // merged rows the caller is showing. Closed trips only for the money
+    // split; strategyNet + manualNet == net by construction.
+    struct StrategyAcc
+    {
+        QString key;
+        QString family;
+        int trips = 0;
+        double gross = 0.0;
+        double fees = 0.0;
+        double net = 0.0;
+        bool ambiguous = false;
+    };
+    struct ManualAcc
+    {
+        QString source;
+        int trips = 0;
+        double gross = 0.0;
+        double fees = 0.0;
+        double net = 0.0;
+    };
+
+    int total = 0;
+    int closed = 0;
+    int open = 0;
+    int ambiguousTrips = 0;
+    double ambiguousNet = 0.0;
+    double gross = 0.0;
+    double fees = 0.0;
+    double net = 0.0;
+    double strategyNet = 0.0;
+    double manualNet = 0.0;
+    QMap<QString, StrategyAcc> byStrategy;
+    QMap<QString, ManualAcc> byOrigin;
+
+    for (const QVariant& item : orders)
+    {
+        const QVariantMap row = item.toMap();
+        const double rowFees = row.value(QStringLiteral("fees")).toDouble();
+        const double rowPnl = row.value(QStringLiteral("pnl")).toDouble();
+        const double rowNet =
+            row.contains(QStringLiteral("net_pnl"))
+                ? row.value(QStringLiteral("net_pnl")).toDouble()
+                : rowPnl - rowFees;
+        const bool ambiguous =
+            row.value(QStringLiteral("attribution_ambiguous")).toBool();
+        ++total;
+        if (ambiguous)
+        {
+            ++ambiguousTrips;
+            ambiguousNet += rowNet;
+        }
+        if (QStringLiteral("closed")
+            != row.value(QStringLiteral("status")).toString())
+        {
+            ++open;
+            continue;
+        }
+        ++closed;
+        gross += rowPnl;
+        fees += rowFees;
+        net += rowNet;
+        if (isManualRoundTrip(row))
+        {
+            manualNet += rowNet;
+            QString source = row.value(QStringLiteral("attribution_source")).toString();
+            if (source.isEmpty())
+            {
+                source = QStringLiteral("manual");
+            }
+            ManualAcc& acc = byOrigin[source];
+            acc.source = source;
+            ++acc.trips;
+            acc.gross += rowPnl;
+            acc.fees += rowFees;
+            acc.net += rowNet;
+        }
+        else
+        {
+            strategyNet += rowNet;
+            QString key = row.value(QStringLiteral("attribution_key")).toString();
+            if (key.isEmpty())
+            {
+                key = attributionKeyFor(row);
+            }
+            QString family = row.value(QStringLiteral("attribution_family")).toString();
+            if (family.isEmpty())
+            {
+                family = attributionFamilyFor(key);
+            }
+            StrategyAcc& acc = byStrategy[key];
+            acc.key = key;
+            acc.family = family;
+            ++acc.trips;
+            acc.gross += rowPnl;
+            acc.fees += rowFees;
+            acc.net += rowNet;
+            acc.ambiguous = acc.ambiguous || ambiguous;
+        }
+    }
+
+    QVariantList strategyRows;
+    for (const StrategyAcc& acc : byStrategy)
+    {
+        QVariantMap m;
+        m[QStringLiteral("class")] = QStringLiteral("strategy");
+        m[QStringLiteral("key")] = acc.key;
+        m[QStringLiteral("family")] = acc.family;
+        m[QStringLiteral("trips")] = acc.trips;
+        m[QStringLiteral("gross")] = acc.gross;
+        m[QStringLiteral("fees")] = acc.fees;
+        m[QStringLiteral("net")] = acc.net;
+        m[QStringLiteral("ambiguous")] = acc.ambiguous;
+        strategyRows.append(m);
+    }
+    QVariantList originRows;
+    for (const ManualAcc& acc : byOrigin)
+    {
+        QVariantMap m;
+        m[QStringLiteral("source")] = acc.source;
+        m[QStringLiteral("trips")] = acc.trips;
+        m[QStringLiteral("gross")] = acc.gross;
+        m[QStringLiteral("fees")] = acc.fees;
+        m[QStringLiteral("net")] = acc.net;
+        originRows.append(m);
+    }
+
+    QVariantMap ambiguous;
+    ambiguous[QStringLiteral("trips")] = ambiguousTrips;
+    ambiguous[QStringLiteral("net")] = ambiguousNet;
+
+    // Integer cents prove the split reconciles to the cent: residual is the
+    // rounding drift between net and strategyNet + manualNet.
+    const qint64 centsNet = qRound64(net * 100.0);
+    const qint64 centsStrategy = qRound64(strategyNet * 100.0);
+    const qint64 centsManual = qRound64(manualNet * 100.0);
+    QVariantMap cents;
+    cents[QStringLiteral("net")] = centsNet;
+    cents[QStringLiteral("strategyNet")] = centsStrategy;
+    cents[QStringLiteral("manualNet")] = centsManual;
+    cents[QStringLiteral("residual")] =
+        centsNet - centsStrategy - centsManual;
+
+    QVariantMap out;
+    out[QStringLiteral("trips")] = total;
+    out[QStringLiteral("closed")] = closed;
+    out[QStringLiteral("open")] = open;
+    out[QStringLiteral("gross")] = gross;
+    out[QStringLiteral("fees")] = fees;
+    out[QStringLiteral("net")] = net;
+    out[QStringLiteral("strategyNet")] = strategyNet;
+    out[QStringLiteral("manualNet")] = manualNet;
+    out[QStringLiteral("byStrategy")] = strategyRows;
+    out[QStringLiteral("manualOrigins")] = originRows;
+    out[QStringLiteral("ambiguous")] = ambiguous;
+    out[QStringLiteral("cents")] = cents;
     return out;
 }
 
@@ -1986,6 +2365,11 @@ void EngineController::handleSuccess(qint64 id, const QJsonObject& result)
         m_tradeHistorySummary = result.value(QStringLiteral("summary"))
                                     .toObject()
                                     .toVariantMap();
+        // Requirement #27: full-scope account attribution + reconciliation
+        // from the engine (independent of the 500-row page / local filters).
+        m_accountAttribution = result.value(QStringLiteral("attribution"))
+                                   .toObject()
+                                   .toVariantMap();
         m_historyHasMore = fresh.size() >= m_historyRequestedLimit;
         // A head refresh in the SAME window must not throw away pages loaded
         // with "Load older": keep every loaded row strictly older than the
@@ -3163,6 +3547,7 @@ void EngineController::clearSessionData()
     m_positionsRaw.clear();
     m_tradeHistory.clear();
     m_tradeHistorySummary.clear();
+    m_accountAttribution.clear();
     m_historyDates.clear();
     m_historyHasMore = false;
     m_historyDirty = false;

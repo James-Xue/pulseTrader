@@ -167,10 +167,15 @@ class EngineServices
 
     /// Row-level trade history from the trades database (newest first).
     ///
-    /// Params: `symbol` (empty = all), `limit` (default 200, max 1000).
-    /// Returns `rows` (persisted fills with PnL and fees) and `summary`
+    /// Params: `symbol` (empty = all), `market_type` (empty/"all" = any),
+    /// `limit` (default 200, max 1000), optional `from_ms`/`to_ms` window.
+    /// Returns `rows` (persisted fills with PnL and fees), `summary`
     /// (count / wins / win_rate / net_pnl over every matched row, not just
-    /// the page). Requires PULSE_ENABLE_SQLITE and a wired recorder.
+    /// the page) and, since requirement #27, `attribution`: canonical
+    /// strategy-vs-manual trade/account-level attribution (per-row class/key,
+    /// by_class / by_strategy / by_manual_origin / by_day, and the DB
+    /// reconciliation to the cent). Requires PULSE_ENABLE_SQLITE and a wired
+    /// recorder.
     [[nodiscard]] Result<nlohmann::json>
     tradeHistory(const nlohmann::json &params) const;
 
