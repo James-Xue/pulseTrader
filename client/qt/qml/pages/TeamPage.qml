@@ -635,7 +635,7 @@ ColumnLayout {
                             // One pixel smaller and a tighter indicator gap so
                             // the three boxes fit side by side at the 860 px
                             // window floor without wrapping.
-                            font.pixelSize: Style.fontSizeSmall - 1
+                            font.pixelSize: Style.fontSizeCaption
                             spacing: 6
                             // The master switch is the safe/unsafe gate, not
                             // a direction: it writes immediately and needs no
@@ -654,7 +654,7 @@ ColumnLayout {
                         MacCheckBox {
                             id: syncMirrorBox
                             text: qsTr("Sync")
-                            font.pixelSize: Style.fontSizeSmall - 1
+                            font.pixelSize: Style.fontSizeCaption
                             spacing: 6
                             // A disabled master greys the direction boxes but
                             // keeps their checked state readable, so the stored
@@ -689,7 +689,7 @@ ColumnLayout {
                         MacCheckBox {
                             id: reverseMirrorBox
                             text: qsTr("Reverse")
-                            font.pixelSize: Style.fontSizeSmall - 1
+                            font.pixelSize: Style.fontSizeCaption
                             spacing: 6
                             enabled: root.memberEnabled(modelData)
                             onToggled: {
@@ -893,7 +893,7 @@ ColumnLayout {
                         id: ethOnBox
                         Layout.preferredWidth: 56
                         text: qsTr("On")
-                        font.pixelSize: Style.fontSizeSmall - 1
+                        font.pixelSize: Style.fontSizeCaption
                         spacing: 6
                         onToggled: {
                             if (root.controller) {
@@ -913,7 +913,7 @@ ColumnLayout {
                         id: ethRunBox
                         Layout.preferredWidth: 60
                         text: qsTr("Run")
-                        font.pixelSize: Style.fontSizeSmall - 1
+                        font.pixelSize: Style.fontSizeCaption
                         spacing: 6
                         onToggled: {
                             if (root.controller) {
