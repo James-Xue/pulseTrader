@@ -21,6 +21,21 @@ namespace pulse::client
 ///
 /// Thread affinity: GUI thread only. The derived key lives in memory only
 /// while the account is unlocked and is wiped on sign-out.
+///
+/// Auto-unlock: when a vault exists at construction time and a local password
+/// file is present, the constructor makes one attempt to unlock the vault so
+/// the profile screen can auto-connect on launch without operator input. The
+/// password file defaults to `vault.pass` next to `vault.bin` in the owner-only
+/// application config directory; the PULSE_VAULT_PASSWORD_FILE environment
+/// variable overrides that path when set and non-empty. Only the first line is
+/// read (spaces are kept; trailing CR/LF are stripped). The attempt fails
+/// closed, leaving the vault locked and manual login fully functional, unless
+/// the file is a regular file, is not a symlink, is owned by the current
+/// effective user (POSIX), and has no group/other permission bits. The
+/// password value is never logged or cached: it is used for this one attempt
+/// and discarded. Auto-unlock runs once in the constructor only; signOut()
+/// does not re-trigger it, so after signing out the user stays on the login
+/// page until the next process start.
 class AccountService : public QObject
 {
     Q_OBJECT
@@ -71,7 +86,8 @@ public:
                                     const QString& confirm);
 
     /// Wipe the derived key and every cached secret, returning to the login
-    /// screen. The vault file itself is untouched.
+    /// screen. The vault file itself is untouched. Does not re-trigger the
+    /// constructor-only auto-unlock; the user stays logged out until restart.
     Q_INVOKABLE void signOut();
 
     /// Validate and persist the Gate.io profile. Requires an unlocked vault.
@@ -128,6 +144,11 @@ signals:
 private:
     /// Path of the encrypted vault, created on first use.
     [[nodiscard]] static QString vaultPath();
+
+    /// Best-effort one-shot auto-unlock from the owner-only local password
+    /// file. Called from the constructor when a vault exists; leaves the
+    /// service locked on any failed precondition or decryption.
+    void tryAutoUnlock();
 
     void setError(const QString& message);
     void clearError();

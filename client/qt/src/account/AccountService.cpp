@@ -2,13 +2,20 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileDevice>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStringList>
 #include <QUuid>
+#include <QtGlobal>
 
 #include <algorithm>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 #include "security/SecretStore.hpp"
 
@@ -33,6 +40,26 @@ constexpr char kFollowAccountsKey[] = "follow_accounts";
 constexpr int kFirstFollowerPort = 8083;
 constexpr int kLastFollowerPort = 8099;
 constexpr int kMaxFollowAccounts = 17;
+
+/// Upper bound for the first line of the auto-unlock password file. A longer
+/// line is rejected rather than read into memory without limit.
+constexpr qint64 kMaxPasswordFileBytes = 4096;
+
+/// Path of the local auto-unlock password file: PULSE_VAULT_PASSWORD_FILE when
+/// set and non-empty, otherwise `vault.pass` next to the vault. Only the path
+/// is handled here; no password value is ever logged.
+QString unlockPasswordFilePath(const QString& vaultFilePath)
+{
+    const QByteArray overridePath = qgetenv("PULSE_VAULT_PASSWORD_FILE");
+
+    if (!overridePath.isEmpty())
+    {
+        return QString::fromLocal8Bit(overridePath);
+    }
+
+    return QFileInfo(vaultFilePath).absolutePath()
+        + QStringLiteral("/vault.pass");
+}
 
 QString profileString(const QJsonObject& payload, const char* key)
 {
@@ -178,11 +205,101 @@ AccountService::AccountService(QObject* parent)
     : QObject(parent)
 {
     m_hasAccount = SecretStore::exists(vaultPath());
+
+    if (m_hasAccount)
+    {
+        tryAutoUnlock();
+    }
 }
 
 AccountService::~AccountService()
 {
     SecretStore::wipe(m_key);
+}
+
+void AccountService::tryAutoUnlock()
+{
+    const QString path = unlockPasswordFilePath(vaultPath());
+    const QFileInfo info(path);
+
+    // 1. Fail closed unless this is a plain file, not a symlink, owned by the
+    //    current effective user and inaccessible to group/other. Check the
+    //    link first: exists() and permissions would otherwise follow it to the
+    //    target and validate the wrong file.
+    if (info.isSymLink() || !info.exists() || !info.isFile())
+    {
+        return;
+    }
+
+#ifdef Q_OS_UNIX
+    if (info.ownerId() != static_cast<uint>(::geteuid()))
+    {
+        return;
+    }
+#endif
+
+    const QFileDevice::Permissions permissions = info.permissions();
+
+    if (permissions.testFlag(QFileDevice::ReadGroup)
+        || permissions.testFlag(QFileDevice::WriteGroup)
+        || permissions.testFlag(QFileDevice::ExeGroup)
+        || permissions.testFlag(QFileDevice::ReadOther)
+        || permissions.testFlag(QFileDevice::WriteOther)
+        || permissions.testFlag(QFileDevice::ExeOther))
+    {
+        return;
+    }
+
+    // 2. Read the first line only. Spaces are part of the password; only the
+    //    line terminator (LF or CRLF) is stripped.
+    QFile file(path);
+
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return;
+    }
+
+    QByteArray line = file.readLine(kMaxPasswordFileBytes);
+
+    if (!file.atEnd() && !line.endsWith('\n'))
+    {
+        return;
+    }
+
+    file.close();
+
+    while (line.endsWith('\n') || line.endsWith('\r'))
+    {
+        line.chop(1);
+    }
+
+    if (line.isEmpty())
+    {
+        return;
+    }
+
+    // 3. One decryption attempt with the derived key kept in memory for this
+    //    session. A failure (wrong password, tampered vault, I/O error) is
+    //    silent and leaves manual login available.
+    QString error;
+    QByteArray key;
+    const QString password = QString::fromUtf8(line);
+    SecretStore::wipe(line);
+
+    const auto payload = SecretStore::unlock(vaultPath(), password, key, &error);
+
+    if (!payload.has_value())
+    {
+        SecretStore::wipe(key);
+        return;
+    }
+
+    m_key = key;
+    m_payload = *payload;
+    m_username = payload->value(QStringLiteral("username")).toString();
+    m_unlocked = true;
+    refreshProfile();
+    emit stateChanged();
 }
 
 QString AccountService::vaultPath()

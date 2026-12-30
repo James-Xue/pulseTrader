@@ -4,30 +4,81 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
+#include <QFileDevice>
+#include <QFileInfo>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 
 #include "account/AccountService.hpp"
 
 using pulse::client::AccountService;
 
-/// AccountService profile validation, specifically the market-aware watch
-/// symbol rule.
+namespace
+{
+
+QFileDevice::Permissions ownerReadWrite()
+{
+    return QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+}
+
+QString passwordFilePathIn(const QString& directory)
+{
+    return directory + QStringLiteral("/vault.pass");
+}
+
+bool writePasswordFile(const QString& path, const QByteArray& content,
+                       QFileDevice::Permissions permissions = ownerReadWrite())
+{
+    QFile file(path);
+
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    {
+        return false;
+    }
+
+    if (!file.setPermissions(permissions))
+    {
+        return false;
+    }
+
+    const bool written = (file.write(content) == content.size());
+    file.close();
+    return written;
+}
+
+void resetVaultDirectory(const QString& directory)
+{
+    QDir(directory).removeRecursively();
+    QDir().mkpath(directory);
+    QFile::setPermissions(directory,
+                          QFile::ReadOwner | QFile::WriteOwner
+                              | QFile::ExeOwner);
+}
+
+} // namespace
+
+/// AccountService profile validation and local vault auto-unlock.
 ///
-/// The one-click gold preset writes "XAUUSD", a Gate TradFi CFD name with no
-/// underscore. The old normaliser dropped every token without '_', so the
-/// preset silently produced an empty watchlist and the save was rejected.
-/// These tests pin both sides of the rule: CFD accepts exchange-native names,
-/// spot/futures still require BASE_QUOTE.
+/// The watch-symbol tests pin the market-aware rule: CFD accepts
+/// exchange-native names (XAUUSD), spot/futures still require BASE_QUOTE.
+/// The auto-unlock tests use dummy passwords in temporary test-mode
+/// directories only and cover the owner-only password file preconditions.
 class TestAccountService : public QObject
 {
     Q_OBJECT
 
 private slots:
     void initTestCase();
+    void init();
+    void cleanup();
     void symbolNormalisationIsMarketAware();
     void cfdRejectsGarbageAndEmpty();
     void followAccountsCrud();
     void changePasswordReencryptsVault();
+    void autoUnlocksFromOwnerOnlyPasswordFile();
+    void autoUnlockRejectsUnsafeFile();
+    void autoUnlockRespectsEnvOverride();
 
 private:
     QString m_vaultDirectory;
@@ -40,10 +91,24 @@ void TestAccountService::initTestCase()
     QCoreApplication::setOrganizationName(QStringLiteral("pulseTrader-tests"));
     QCoreApplication::setApplicationName(QStringLiteral("accountservice"));
 
+    // Never inherit an operator override that could point at a real password
+    // file outside the test-mode directory.
+    qunsetenv("PULSE_VAULT_PASSWORD_FILE");
+
     m_vaultDirectory =
         QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
     QVERIFY2(!m_vaultDirectory.isEmpty(), "no writable test config directory");
     QDir(m_vaultDirectory).removeRecursively();
+}
+
+void TestAccountService::init()
+{
+    qunsetenv("PULSE_VAULT_PASSWORD_FILE");
+}
+
+void TestAccountService::cleanup()
+{
+    qunsetenv("PULSE_VAULT_PASSWORD_FILE");
 }
 
 void TestAccountService::symbolNormalisationIsMarketAware()
@@ -241,6 +306,139 @@ void TestAccountService::changePasswordReencryptsVault()
         QCOMPARE(newReader.profileApiKey(), apiKey);
         QCOMPARE(newReader.profileApiSecret(), apiSecret);
     }
+}
+
+void TestAccountService::autoUnlocksFromOwnerOnlyPasswordFile()
+{
+    resetVaultDirectory(m_vaultDirectory);
+
+    const QString password = QStringLiteral("dummy-auto-unlock");
+    {
+        AccountService creator;
+        QVERIFY(!creator.hasAccount());
+        creator.createAccount(QStringLiteral("tester"), password, password);
+        QVERIFY2(creator.unlocked(), qPrintable(creator.lastError()));
+        QVERIFY2(creator.saveProfile(QStringLiteral("mainnet"),
+                                     QStringLiteral("cfd"),
+                                     QStringLiteral("key"),
+                                     QStringLiteral("secret"), QString(),
+                                     QStringLiteral("XAUUSD")),
+                 qPrintable(creator.lastError()));
+    }
+
+    // The dummy password file is owner-only and CRLF-terminated.
+    QVERIFY(writePasswordFile(passwordFilePathIn(m_vaultDirectory),
+                              password.toUtf8() + "\r\n"));
+
+    AccountService service;
+    QVERIFY(service.hasAccount());
+    QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+    QCOMPARE(service.username(), QStringLiteral("tester"));
+    QCOMPARE(service.profileMarket(), QStringLiteral("cfd"));
+    QCOMPARE(service.profileSymbols(), QStringLiteral("XAUUSD"));
+
+    // signOut wipes the session and must not re-run the constructor-only
+    // auto-unlock even though the password file is still on disk.
+    service.signOut();
+    QVERIFY(!service.unlocked());
+    QVERIFY(service.username().isEmpty());
+    QCoreApplication::processEvents();
+    QVERIFY(!service.unlocked());
+}
+
+void TestAccountService::autoUnlockRejectsUnsafeFile()
+{
+    resetVaultDirectory(m_vaultDirectory);
+
+    const QString password = QStringLiteral("dummy-reject");
+    {
+        AccountService creator;
+        creator.createAccount(QStringLiteral("tester"), password, password);
+        QVERIFY2(creator.unlocked(), qPrintable(creator.lastError()));
+    }
+
+    const QString defaultPath = passwordFilePathIn(m_vaultDirectory);
+
+    // 1. Wrong password in a safe file: stays locked, no misleading error.
+    QVERIFY(writePasswordFile(defaultPath,
+                              QByteArrayLiteral("wrong-dummy-password\n")));
+    {
+        AccountService service;
+        QVERIFY(service.hasAccount());
+        QVERIFY(!service.unlocked());
+        QVERIFY(service.lastError().isEmpty());
+    }
+
+    // 2. Group/other-readable file: refused even with the correct password.
+    QVERIFY(writePasswordFile(
+        defaultPath, password.toUtf8() + "\n",
+        ownerReadWrite() | QFileDevice::ReadGroup | QFileDevice::ReadOther));
+    {
+        AccountService service;
+        QVERIFY(!service.unlocked());
+    }
+
+    // 3. Symlink to a 0600 file holding the correct password: refused.
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString target = tempDir.filePath(QStringLiteral("real.pass"));
+    QVERIFY(writePasswordFile(target, password.toUtf8() + "\n"));
+    QVERIFY(QFile::remove(defaultPath));
+    QVERIFY(QFile::link(target, defaultPath));
+    QVERIFY(QFileInfo(defaultPath).isSymLink());
+    {
+        AccountService service;
+        QVERIFY(!service.unlocked());
+    }
+
+    // 4. Empty file: stays locked.
+    QVERIFY(QFile::remove(defaultPath));
+    QVERIFY(writePasswordFile(defaultPath, QByteArray()));
+    {
+        AccountService service;
+        QVERIFY(!service.unlocked());
+    }
+
+    // 5. Missing password file: stays locked, and manual login still works.
+    QVERIFY(QFile::remove(defaultPath));
+    {
+        AccountService service;
+        QVERIFY(!service.unlocked());
+        service.unlock(QStringLiteral("tester"), password);
+        QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+    }
+}
+
+void TestAccountService::autoUnlockRespectsEnvOverride()
+{
+    resetVaultDirectory(m_vaultDirectory);
+
+    // Spaces are part of the password: only the line terminator is stripped.
+    const QString password = QStringLiteral("  dummy-env-pass  ");
+    {
+        AccountService creator;
+        creator.createAccount(QStringLiteral("envtester"), password, password);
+        QVERIFY2(creator.unlocked(), qPrintable(creator.lastError()));
+    }
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString overridePath =
+        tempDir.filePath(QStringLiteral("override.pass"));
+    QVERIFY(writePasswordFile(overridePath, password.toUtf8()));
+
+    // A decoy default file with a wrong password proves the override wins.
+    QVERIFY(writePasswordFile(passwordFilePathIn(m_vaultDirectory),
+                              QByteArrayLiteral("wrong-dummy-password")));
+
+    QVERIFY(qputenv("PULSE_VAULT_PASSWORD_FILE", overridePath.toLocal8Bit()));
+
+    AccountService service;
+    QVERIFY(service.hasAccount());
+    QVERIFY2(service.unlocked(), qPrintable(service.lastError()));
+    QCOMPARE(service.username(), QStringLiteral("envtester"));
+
+    qunsetenv("PULSE_VAULT_PASSWORD_FILE");
 }
 
 QTEST_GUILESS_MAIN(TestAccountService)
