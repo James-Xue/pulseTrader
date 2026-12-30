@@ -182,6 +182,49 @@ class MarketFeed
     ///     "t": 1786740960 } — t is Unix seconds; no volume field exists.
     [[nodiscard]] static std::optional<Kline> parseCfdKline(const nlohmann::json &obj);
 
+    /// Default ceiling for the CFD REST failure backoff (10 s).
+    ///
+    /// 10 s keeps the worst-case quote-recovery lag small (an exchange that
+    /// recovers is polled again within one backoff window) while still cutting
+    /// a timeout storm: a failing bounded-read round already costs up to
+    /// 2 x 4 s, so the 10 s cap spaces failing rounds ~18 s apart instead of
+    /// the unthrottled ~7 s. A 30 s cap would triple the recovery window
+    /// without reducing load enough to justify it.
+    static constexpr std::int64_t kCfdFailureBackoffCapMs = 10000;
+    /// Backoff base: the second consecutive failure waits 2^0 * base = 1 s.
+    static constexpr std::int64_t kCfdFailureBackoffBaseMs = 1000;
+
+    /// Backoff delay for an endpoint with `consecutive_failures` failed poll
+    /// rounds (pure helper, unit-testable).
+    ///
+    /// Returns 0 for fewer than two consecutive failures, otherwise
+    /// min(2^(consecutive_failures - 2) * 1 s, cap_ms): 1 s, 2 s, 4 s, 8 s,
+    /// then the default 10 s cap for 2, 3, 4, 5, 6+ consecutive failures.
+    /// A successful poll resets the counter (see CfdFailureGate).
+    [[nodiscard]] static std::int64_t cfdFailureBackoffMs(
+        int consecutive_failures, std::int64_t cap_ms = kCfdFailureBackoffCapMs);
+
+    /// Per-endpoint consecutive-failure tracker for the CFD poll loop.
+    ///
+    /// The feed keeps one gate for the ticker endpoint and one for the kline
+    /// endpoint. A poll round that fails on any symbol records one failure;
+    /// a fully successful round resets the count. The poll loop consults
+    /// backoffMs() to decide how long to sleep before touching that endpoint
+    /// again.
+    struct CfdFailureGate
+    {
+        int consecutive_failures{ 0 };
+
+        void recordFailure() noexcept { ++consecutive_failures; }
+        void recordSuccess() noexcept { consecutive_failures = 0; }
+
+        [[nodiscard]] std::int64_t backoffMs(
+            std::int64_t cap_ms = kCfdFailureBackoffCapMs) const noexcept
+        {
+            return MarketFeed::cfdFailureBackoffMs(consecutive_failures, cap_ms);
+        }
+    };
+
   private:
     exchange::GateWsClient *m_wsClient; ///< Null for MarketType::Cfd (REST-poll mode).
     exchange::GateRestClient &m_restClient;

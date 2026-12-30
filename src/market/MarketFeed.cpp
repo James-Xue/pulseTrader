@@ -38,6 +38,20 @@ constexpr std::size_t kKlineBufferCapacity = 1000;
 
 } // namespace
 
+std::int64_t MarketFeed::cfdFailureBackoffMs(int consecutive_failures,
+                                             std::int64_t cap_ms)
+{
+    if (consecutive_failures < 2 || cap_ms <= 0)
+    {
+        return 0;
+    }
+    // Clamp the exponent before shifting so an arbitrarily long outage can
+    // never overflow the base: the result is capped at 10 s by default anyway.
+    const int exponent = std::min(consecutive_failures - 2, 30);
+    const std::int64_t raw = kCfdFailureBackoffBaseMs << exponent;
+    return std::min(raw, cap_ms);
+}
+
 MarketFeed::MarketFeed(exchange::GateWsClient *ws_client, exchange::GateRestClient &rest_client,
                        MarketType market_type, std::mutex *rest_mutex)
     : m_wsClient{ ws_client }
@@ -710,7 +724,11 @@ void MarketFeed::pollLoop(std::stop_token stoken)
     // iteration also backfills up to 500 candles (KlineBuffer capacity).
     std::int64_t last_kline_minute = -1;
 
-    const auto fetch_ticker = [this, &stoken](const Symbol &symbol)
+    // Both fetch lambdas return false only when the REST request itself failed
+    // (transport/HTTP error), so pollLoop can count consecutive failures per
+    // endpoint. A 2xx with a missing/malformed payload is not a transport
+    // failure and keeps the historical silent-return behaviour.
+    const auto fetch_ticker = [this, &stoken](const Symbol &symbol) -> bool
     {
         Result<nlohmann::json> res;
         // Bounded read: a transport stall must not hold the feed thread for
@@ -728,18 +746,18 @@ void MarketFeed::pollLoop(std::stop_token stoken)
         }
         if (stoken.stop_requested())
         {
-            return;
+            return true; // Loop is exiting; never counts as an endpoint failure.
         }
         if (!ok(res))
         {
             PULSE_LOG_WARN("market", "CFD ticker poll failed for {}: {}",
                            symbol, error(res).message);
-            return;
+            return false;
         }
         const auto &j = value(res);
         if (!j.contains("data") || !j["data"].is_object())
         {
-            return;
+            return true;
         }
         auto ticker_opt = parseCfdTicker(j["data"], symbol);
         if (ticker_opt)
@@ -752,9 +770,10 @@ void MarketFeed::pollLoop(std::stop_token stoken)
                 m_dataSink->onTicker(ticker_opt->symbol, m_marketType, *ticker_opt);
             }
         }
+        return true;
     };
 
-    const auto fetch_klines = [this, &stoken](const Symbol &symbol)
+    const auto fetch_klines = [this, &stoken](const Symbol &symbol) -> bool
     {
         // Anchor chosen BEFORE the request: the response reflects server
         // state at or after this instant, so any bar whose close_time is
@@ -773,19 +792,19 @@ void MarketFeed::pollLoop(std::stop_token stoken)
         }
         if (stoken.stop_requested())
         {
-            return;
+            return true; // Loop is exiting; never counts as an endpoint failure.
         }
         if (!ok(res))
         {
             PULSE_LOG_WARN("market", "CFD kline poll failed for {}: {}",
                            symbol, error(res).message);
-            return;
+            return false;
         }
         const auto &j = value(res);
         if (!j.contains("data") || !j["data"].is_object()
             || !j["data"].contains("list") || !j["data"]["list"].is_array())
         {
-            return;
+            return true;
         }
         // Parse the whole batch first, then upsert in chronological order.
         //
@@ -868,6 +887,7 @@ void MarketFeed::pollLoop(std::stop_token stoken)
             std::unique_lock<std::shared_mutex> lock(m_klineFetchMutex);
             m_lastKlineFetchMs[symbol] = fetch_start_ms;
         }
+        return true;
     };
 
     // Gate's TradFi ticker endpoint allows 5 qps per IP; 200 ms is the
@@ -892,6 +912,23 @@ void MarketFeed::pollLoop(std::stop_token stoken)
                        kTickerYieldInterval.count());
     }
 
+    // Timeout-storm damping: one failure gate per CFD REST endpoint (ticker
+    // and kline). A poll round that fails on any symbol increments that
+    // endpoint's consecutive-failure count; a fully successful round resets
+    // it. From the second consecutive failure on, the loop sleeps
+    // cfdFailureBackoffMs() (1 s, 2 s, 4 s, 8 s, then the 10 s cap) before
+    // touching the gated endpoint again. During an exchange timeout storm a
+    // bounded read already costs 2 attempts x 4 s, so the unthrottled 200 ms
+    // loop re-entered the client roughly every 7 s; the backoff cuts request
+    // and log volume while the cap keeps quote-recovery latency bounded.
+    // The gates are independent: a failing kline endpoint never stalls a
+    // healthy ticker, and the wall-clock-minute kline check below keeps its
+    // alignment (the backoff sleep wakes early when a new minute starts).
+    CfdFailureGate ticker_gate;
+    CfdFailureGate kline_gate;
+    auto ticker_retry_at = std::chrono::steady_clock::now();
+    auto kline_retry_at = std::chrono::steady_clock::now();
+
     while (!stoken.stop_requested())
     {
         // Ticker: request-latency-bound. The next request is sent as soon as
@@ -901,36 +938,70 @@ void MarketFeed::pollLoop(std::stop_token stoken)
         // another stack's cache (the co-hosted simulated account) disables
         // this, so the two accounts mark against one shared quote. K-lines
         // still poll below at one request per wall-clock minute.
-        if (m_tickerPollingEnabled.load(std::memory_order_relaxed))
+        if (m_tickerPollingEnabled.load(std::memory_order_relaxed)
+            && std::chrono::steady_clock::now() >= ticker_retry_at)
         {
+            bool round_ok = true;
             for (const auto &symbol : m_subscribedSymbols)
             {
-                fetch_ticker(symbol);
+                if (!fetch_ticker(symbol))
+                {
+                    round_ok = false;
+                }
                 if (stoken.stop_requested())
                 {
                     break;
                 }
             }
-            if (stoken.stop_requested())
+            if (!stoken.stop_requested())
             {
-                break;
+                if (round_ok)
+                {
+                    ticker_gate.recordSuccess();
+                    ticker_retry_at = std::chrono::steady_clock::now();
+                }
+                else
+                {
+                    ticker_gate.recordFailure();
+                    ticker_retry_at = std::chrono::steady_clock::now()
+                        + std::chrono::milliseconds(ticker_gate.backoffMs());
+                }
             }
         }
 
         // Klines: once per wall-clock minute (see the alignment note above).
         const auto wall_minute = std::chrono::duration_cast<std::chrono::minutes>(
             std::chrono::system_clock::now().time_since_epoch()).count();
-        if (wall_minute != last_kline_minute)
+        if (wall_minute != last_kline_minute
+            && std::chrono::steady_clock::now() >= kline_retry_at)
         {
+            bool round_ok = true;
             for (const auto &symbol : m_subscribedSymbols)
             {
-                fetch_klines(symbol);
+                if (!fetch_klines(symbol))
+                {
+                    round_ok = false;
+                }
                 if (stoken.stop_requested())
                 {
                     break;
                 }
             }
-            last_kline_minute = wall_minute;
+            if (!stoken.stop_requested())
+            {
+                last_kline_minute = wall_minute;
+                if (round_ok)
+                {
+                    kline_gate.recordSuccess();
+                    kline_retry_at = std::chrono::steady_clock::now();
+                }
+                else
+                {
+                    kline_gate.recordFailure();
+                    kline_retry_at = std::chrono::steady_clock::now()
+                        + std::chrono::milliseconds(kline_gate.backoffMs());
+                }
+            }
         }
 
         // Yield the shared REST mutex for a short window after every cycle,
@@ -942,10 +1013,34 @@ void MarketFeed::pollLoop(std::stop_token stoken)
         // far above the old fixed 500 ms sleep and inside the 5 qps budget.
         // Sleep in short chunks so stop() stays responsive; the mutex is held
         // only per-request above, never during this wait.
-        for (auto slept = std::chrono::milliseconds(0);
-             slept < kTickerYieldInterval && !stoken.stop_requested();
-             slept += std::chrono::milliseconds(50))
+        //
+        // While an endpoint is in failure backoff the same chunked,
+        // stop-token-aware sleep covers the backoff window: the next poll of
+        // that endpoint happens only after its retry instant (at most the
+        // 10 s cap). The loop still wakes early when a new wall-clock minute
+        // starts so the minute-boundary kline refresh keeps its alignment.
+        const auto cycle_start = std::chrono::steady_clock::now();
+        auto next_wake = cycle_start + kTickerYieldInterval;
+        if (m_tickerPollingEnabled.load(std::memory_order_relaxed)
+            && ticker_retry_at > next_wake)
         {
+            next_wake = ticker_retry_at;
+        }
+        if (wall_minute != last_kline_minute && kline_retry_at > cycle_start
+            && kline_retry_at < next_wake)
+        {
+            next_wake = kline_retry_at;
+        }
+        for (auto slept_until = cycle_start;
+             slept_until < next_wake && !stoken.stop_requested();
+             slept_until = std::chrono::steady_clock::now())
+        {
+            const auto minute_now = std::chrono::duration_cast<std::chrono::minutes>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            if (minute_now != wall_minute)
+            {
+                break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
     }

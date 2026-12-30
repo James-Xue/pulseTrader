@@ -521,7 +521,12 @@ Result<nlohmann::json> GateRestClient::request(
             {
                 const auto backoff_ms = std::chrono::milliseconds(
                     backoff_base_ms * (1u << (attempt - 1)));
-                PULSE_LOG_WARN("exchange",
+                // Per-attempt retry detail stays at DEBUG: the final failure
+                // below (ERROR for transport, WARN for HTTP) is the single
+                // visible line per failed request, so a 2-attempt bounded read
+                // in a timeout storm no longer floods the log with one WARN
+                // per attempt on top of the final error and caller warning.
+                PULSE_LOG_DEBUG("exchange",
                         "attempt {}/{} failed (status={}) after {}ms on {} {}, "
                         "retrying in {}ms",
                         attempt,

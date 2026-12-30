@@ -254,3 +254,74 @@ TEST(MarketFeedSink, NullSinkIsSafe)
     EXPECT_EQ(1u, stats.ticker_count);
     EXPECT_EQ(1u, stats.kline_count);
 }
+
+// ---------------------------------------------------------------------------
+// CFD REST failure backoff (timeout-storm damping)
+// ---------------------------------------------------------------------------
+
+TEST(MarketFeedBackoff, DefaultCapAndBase)
+{
+    // 10 s cap (not 30 s): worst-case quote-recovery lag stays small while a
+    // timeout storm is still cut to ~one failing round per 10 s.
+    EXPECT_EQ(10000, MarketFeed::kCfdFailureBackoffCapMs);
+    EXPECT_EQ(1000, MarketFeed::kCfdFailureBackoffBaseMs);
+}
+
+TEST(MarketFeedBackoff, BackoffSequenceFollowsPow2FromSecondFailure)
+{
+    // Fewer than two consecutive failures never delay the next poll round.
+    EXPECT_EQ(0, MarketFeed::cfdFailureBackoffMs(0));
+    EXPECT_EQ(0, MarketFeed::cfdFailureBackoffMs(1));
+
+    // min(2^(n-2) * 1000 ms, 10000 ms) for n = 2, 3, 4, 5, 6, 7.
+    EXPECT_EQ(1000, MarketFeed::cfdFailureBackoffMs(2));
+    EXPECT_EQ(2000, MarketFeed::cfdFailureBackoffMs(3));
+    EXPECT_EQ(4000, MarketFeed::cfdFailureBackoffMs(4));
+    EXPECT_EQ(8000, MarketFeed::cfdFailureBackoffMs(5));
+    EXPECT_EQ(10000, MarketFeed::cfdFailureBackoffMs(6));
+    EXPECT_EQ(10000, MarketFeed::cfdFailureBackoffMs(7));
+
+    // A long outage stays clamped at the cap (no shift overflow / unbounded sleep).
+    EXPECT_EQ(10000, MarketFeed::cfdFailureBackoffMs(100));
+    EXPECT_EQ(10000, MarketFeed::cfdFailureBackoffMs(1000000));
+}
+
+TEST(MarketFeedBackoff, CustomCapAndInvalidInputs)
+{
+    EXPECT_EQ(500, MarketFeed::cfdFailureBackoffMs(2, 500));
+    EXPECT_EQ(500, MarketFeed::cfdFailureBackoffMs(10, 500));
+    EXPECT_EQ(0, MarketFeed::cfdFailureBackoffMs(2, 0));
+    EXPECT_EQ(0, MarketFeed::cfdFailureBackoffMs(-3));
+    // A caller may raise the cap (e.g. 30 s) without changing the ramp.
+    EXPECT_EQ(16000, MarketFeed::cfdFailureBackoffMs(6, 30000));
+    EXPECT_EQ(30000, MarketFeed::cfdFailureBackoffMs(20, 30000));
+}
+
+TEST(MarketFeedBackoff, GateResetsOnSuccess)
+{
+    MarketFeed::CfdFailureGate gate;
+    EXPECT_EQ(0, gate.consecutive_failures);
+    EXPECT_EQ(0, gate.backoffMs());
+
+    gate.recordFailure();
+    EXPECT_EQ(1, gate.consecutive_failures);
+    EXPECT_EQ(0, gate.backoffMs()); // First failure: no backoff yet.
+
+    gate.recordFailure();
+    EXPECT_EQ(2, gate.consecutive_failures);
+    EXPECT_EQ(1000, gate.backoffMs()); // Second consecutive failure: 1 s.
+
+    gate.recordFailure();
+    EXPECT_EQ(2000, gate.backoffMs()); // Third: 2 s.
+
+    // Any successful poll round clears the counter; the next failure starts
+    // the ramp again from zero backoff.
+    gate.recordSuccess();
+    EXPECT_EQ(0, gate.consecutive_failures);
+    EXPECT_EQ(0, gate.backoffMs());
+    gate.recordFailure();
+    EXPECT_EQ(0, gate.backoffMs());
+    gate.recordFailure();
+    EXPECT_EQ(1000, gate.backoffMs());
+    EXPECT_EQ(500, gate.backoffMs(500)); // Cap clamps the 1 s step.
+}
